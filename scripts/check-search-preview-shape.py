@@ -47,27 +47,24 @@ class PreviewWiring(unittest.TestCase):
         code = re.sub(r"//[^\n]*", "", source)
         self.assertNotRegex(code, r"search_find|search_set|select_range|select_all|clipboard|primary_clipboard|vte4")
         opening = function(code, "    pub(crate) fn show_exact_search_preview(")
-        self.assertEqual(code.count("self.search_targets()"), 1)
-        self.assertIn("let Some(owner) = self.search_targets().1 else {", opening)
+        self.assertEqual(code.count("self.search_view()"), 1)
+        self.assertIn("let Some(owner) = self.search_view() else {", opening)
         self.assertNotRegex(code, r"self\.current_(?:terminal|term_view)\(\)")
         # Resolve the captured Find owner once, without changing live Find or
         # falling back to a sibling when a pinned owner is unavailable.
         targets = function(
             (ROOT / "src/ui/search.rs").read_text(),
-            "    pub(super) fn search_targets(",
+            "    pub(super) fn search_view(",
         )
         targets = re.sub(r"//[^\n]*", "", targets)
         self.assertIn("let owner = self.search_owner.borrow();", targets)
-        self.assertIn("owner.as_ref().filter(|owner| owner.pinned)", targets)
-        self.assertIn(".and_then(Weak::upgrade)", targets)
-        self.assertIn(".filter(|view| view.widget().is_mapped())", targets)
         self.assertRegex(
             targets,
-            r"return match view \{\s*"
-            r"Some\(view\) => \(view\.legacy_terminal\(\)\.cloned\(\), Some\(view\)\),\s*"
-            r"None => \(None, None\),\s*\};",
+            r"if let Some\(owner\) = owner\.as_ref\(\)\.filter\(\|owner\| owner\.pinned\) \{\s*"
+            r"return owner\s*\.view\s*\.as_ref\(\)\s*\.and_then\(Weak::upgrade\)"
+            r"\s*\.filter\(\|view\| view\.widget\(\)\.is_mapped\(\)\);\s*\}\s*"
+            r"self\.current_term_view\(\)",
         )
-        self.assertIn("(self.current_terminal(), self.current_term_view())", targets)
         self.assertNotRegex(targets, r"borrow_mut|search_find|search_set|select_range|select_all|clipboard|grab_focus|clear_find|search_apply")
         self.assertEqual(code.count("owner.capture_search_preview()?"), 1)
         self.assertIn("Arc::new(owner.capture_search_preview()?)", source)
