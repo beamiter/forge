@@ -118,48 +118,13 @@ const RETAINED_BYTES: usize = TAIL_BYTES + 4;
 /// Time is O(input bytes); additional normalized storage is exactly 8,196 bytes
 /// on the stack. Heap allocation is only from the bounded returned preview.
 fn from_sgr_text(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let Some(mut special) = memchr::memchr3(0x1b, b'\r', b'\x08', bytes) else {
+    if memchr::memchr3(0x1b, b'\r', b'\x08', input.as_bytes()).is_none() {
         return Some(from_plain(input));
-    };
+    }
 
     let mut tail = NormalizedTail::new();
-    let mut cursor = 0;
-    loop {
-        tail.extend(&bytes[cursor..special]);
-        match bytes[special] {
-            0x1b => {
-                if bytes.get(special + 1) != Some(&b'[') {
-                    return None;
-                }
-                cursor = special + 2;
-                loop {
-                    match bytes.get(cursor).copied() {
-                        Some(b'0'..=b'9' | b';' | b':') => cursor += 1,
-                        Some(b'm') => {
-                            cursor += 1;
-                            break;
-                        }
-                        _ => return None,
-                    }
-                }
-            }
-            b'\r' if bytes.get(special + 1) == Some(&b'\n') => {
-                // Keep the LF, but discard CR exactly as append-only replay
-                // does. The next ordinary-text span includes this LF.
-                cursor = special + 1;
-            }
-            _ => return None,
-        }
-
-        match memchr::memchr3(0x1b, b'\r', b'\x08', &bytes[cursor..]) {
-            Some(offset) => special = cursor + offset,
-            None => {
-                tail.extend(&bytes[cursor..]);
-                return Some(from_plain(tail.as_str()));
-            }
-        }
-    }
+    super::ansi::visit_append_only_sgr_text(input, |text| tail.extend(text.as_bytes()))?;
+    Some(from_plain(tail.as_str()))
 }
 
 struct NormalizedTail {

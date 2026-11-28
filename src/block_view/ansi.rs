@@ -43,6 +43,9 @@ pub(crate) fn skip_escape_sequence(bytes: &[u8], i: usize) -> usize {
             }
             j
         }
+        // An invalid escape consumes one complete scalar, so its continuation
+        // bytes cannot become replacement characters in the plain archive.
+        next if !next.is_ascii() => next_lossy_char(bytes, i + 1).1,
         _ => i + 2,
     }
 }
@@ -241,6 +244,48 @@ pub(crate) fn plain_ansi_replay_prefix(input: &str) -> Option<&str> {
         return None;
     }
     Some(bounded_utf8_prefix(input, MAX_REPLAY_OUTPUT_BYTES))
+}
+
+/// Visit the literal spans of append-only text with color and CRLF. Other
+/// terminal controls need the cursor model. A consumer must discard its
+/// partial result on failure, including when the control follows a long log.
+pub(super) fn visit_append_only_sgr_text(
+    mut remaining: &str,
+    mut visit: impl FnMut(&str),
+) -> Option<()> {
+    while let Some(control) = memchr::memchr3(0x1b, b'\r', b'\x08', remaining.as_bytes()) {
+        let (text, tail) = remaining.split_at(control);
+        visit(text);
+        let consumed = match tail.as_bytes() {
+            [b'\r', b'\n', ..] => 1, // Keep the newline in the next span.
+            [0x1b, b'[', fields @ ..] => {
+                let end = fields
+                    .iter()
+                    .position(|&byte| !matches!(byte, b'0'..=b'9' | b';' | b':'))?;
+                if fields[end] != b'm' {
+                    return None;
+                }
+                end + 3
+            }
+            _ => return None,
+        };
+        remaining = &tail[consumed..];
+    }
+    visit(remaining);
+    Some(())
+}
+
+fn strip_append_only_sgr_text(input: &str) -> Option<(String, bool)> {
+    let mut output = String::with_capacity(input.len().min(MAX_REPLAY_OUTPUT_BYTES));
+    let mut lost = false;
+    visit_append_only_sgr_text(input, |text| {
+        if !lost {
+            let prefix = bounded_utf8_prefix(text, MAX_REPLAY_OUTPUT_BYTES - output.len());
+            output.push_str(prefix);
+            lost = text.len() != prefix.len();
+        }
+    })?;
+    Some((output, lost))
 }
 
 /// Reconstruct the on-screen text a stream of bytes would leave behind, applying
@@ -468,6 +513,9 @@ pub(crate) fn strip_ansi_reporting_loss(input: &str) -> (String, bool) {
 fn strip_ansi_replay(input: &str) -> (String, bool, bool) {
     if let Some(prefix) = plain_ansi_replay_prefix(input) {
         return (prefix.to_owned(), false, prefix.len() < input.len());
+    }
+    if let Some((text, lost)) = strip_append_only_sgr_text(input) {
+        return (text, false, lost);
     }
 
     let outcome = replay_plain_ansi(input);
@@ -1082,6 +1130,16 @@ mod tests {
     }
 
     #[test]
+    fn invalid_escape_consumes_the_entire_multibyte_character() {
+        let input = "before\x1bé\x1b界\x1b🙂 after";
+        assert_eq!(
+            strip_ansi_with_clear_detect(input),
+            ("before after".to_owned(), false)
+        );
+        assert_eq!(collapse_repaint_output(input, 80), "before after");
+    }
+
+    #[test]
     fn erase_line_start_includes_the_cursor_column() {
         for (input, expected) in [
             ("abc\r\x1b[1K", " bc"),
@@ -1163,6 +1221,38 @@ mod tests {
         assert_eq!(bounded_utf8_prefix("ab€cd", 4), "ab");
         assert_eq!(bounded_utf8_prefix("ab€cd", 5), "ab€");
         assert_eq!(bounded_utf8_prefix("ab€cd", usize::MAX), "ab€cd");
+    }
+
+    #[test]
+    fn colored_log_keeps_its_end_past_the_replay_grid_budget() {
+        let rows = "output αβγ 界🙂\n".repeat(110_000);
+        assert!(rows.chars().count() > MAX_REPLAY_CELLS);
+        let input = format!(
+            "\x1b[38:5:1m{}\x1b[mFINAL ERROR\r\n",
+            rows.replace('\n', "\r\n")
+        );
+        let (output, lost) = super::strip_ansi_reporting_loss(&input);
+        assert!(!lost);
+        assert!(output.starts_with(&rows));
+        assert_eq!(&output[rows.len()..], "FINAL ERROR\n");
+    }
+
+    #[test]
+    fn styled_byte_budget_respects_utf8_and_late_cursor_controls() {
+        let body = "界".repeat(MAX_REPLAY_OUTPUT_BYTES / 3 + 1);
+        let input = format!("\x1b[31m{body}\x1b[m\nmust not follow a cut scalar");
+        let (output, lost) = super::strip_ansi_reporting_loss(&input);
+        assert!(lost);
+        assert_eq!(output, bounded_utf8_prefix(&body, MAX_REPLAY_OUTPUT_BYTES));
+
+        let input = format!(
+            "{}\x1b[2Jclean",
+            "colored \x1b[31mtext\x1b[m\r\n".repeat(200)
+        );
+        assert_eq!(
+            strip_ansi_with_clear_detect(&input),
+            ("clean".to_owned(), true)
+        );
     }
 
     #[test]

@@ -26,17 +26,37 @@ def check(root: Path) -> str:
     require("path" not in dep, "production core cannot use a path dependency")
     dev = manifest["dev-dependencies"]["jterm_core"]
     require(all(dev.get(key) == dep.get(key) for key in ("git", "rev", "version")), "test and runtime core pins differ")
+    linux_dependencies = manifest["target"]['cfg(target_os = "linux")']["dependencies"]
+    siblings = {
+        "jterm_gtk_view": manifest["dependencies"]["jterm_gtk_view"],
+        "jterm_runtime": linux_dependencies["jterm_runtime"],
+    }
+    for name, dependency in siblings.items():
+        require(
+            "path" not in dependency and all(dependency.get(key) == dep[key] for key in ("git", "rev")),
+            f"{name} pin differs from Core",
+        )
     configs = [manifest]
     config = root / ".cargo/config.toml"
     if config.exists():
         configs.append(tomllib.loads(config.read_text()))
     for config in configs:
-        require(not any("jterm_core" in entries for entries in config.get("patch", {}).values()), "committed core patch overrides the production pin")
+        require(
+            not any(
+                {"jterm_core", *siblings} & entries.keys()
+                for entries in config.get("patch", {}).values()
+            ),
+            "committed core patch overrides the production pin",
+        )
     packages = tomllib.loads((root / "Cargo.lock").read_text())["package"]
     cores = [package for package in packages if package["name"] == "jterm_core"]
     require(len(cores) == 1, "lockfile must contain exactly one core")
     source = f"git+{dep['git']}?rev={rev}#{rev}"
     require(cores[0].get("source") == source, "locked core source differs from manifest")
+    for name in siblings:
+        locked = [package for package in packages if package["name"] == name]
+        require(len(locked) == 1 and locked[0].get("source") == source,
+                f"locked {name} source differs from Core")
     policy = tomllib.loads((root / "deny.toml").read_text())
     require(f"{dep['git']}?rev={rev}" in policy["sources"]["allow-git"], "dependency policy does not allow the exact core pin")
     flatpak = json.loads((root / "packaging/flatpak/cargo-sources.json").read_text())

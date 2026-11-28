@@ -3,7 +3,9 @@ use super::bounded_bytes::BoundedByteRing;
 use super::*;
 use crate::config::Config;
 use gtk4::Orientation;
-use jterm_core::screen_replay::{CapturedExecutionSource, FinishedDocument};
+use jterm_core::screen_replay::{
+    CapturedExecutionSource, FinishedDocument, FinishedOutputProjection,
+};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -195,20 +197,24 @@ fn estimated_completed_block_retained_bytes(
         .saturating_add(std::mem::size_of::<FinishedBlock>())
 }
 
-/// Upper-bound terminal grid units from the UTF-8/control stream without
-/// parsing it a second time. Every byte is charged as one unit; HT receives an
-/// additional full-row allowance because a one-byte tab may advance to the
-/// right margin after applications modify tab stops. ANSI sparse-cursor
-/// expansion is covered separately by the reconstructed plain-output length.
+/// Estimate up to the retained grid limit. One unit per byte already
+/// reaches the limit for large captures; only smaller inputs need tab counts.
 fn terminal_grid_units_upper_bound(bytes: &[u8], cols: usize) -> usize {
+    let byte_units = bytes.len().min(MAX_FINISHED_VTE_GRID_CELLS);
     let tab_extra = cols.max(1).saturating_sub(1);
-    bytes.iter().fold(bytes.len(), |units, byte| {
-        if *byte == b'\t' {
-            units.saturating_add(tab_extra)
-        } else {
-            units
-        }
-    })
+    if byte_units == MAX_FINISHED_VTE_GRID_CELLS || tab_extra == 0 {
+        return byte_units;
+    }
+    bytes
+        .iter()
+        .fold(byte_units, |units, byte| {
+            if *byte == b'\t' {
+                units.saturating_add(tab_extra)
+            } else {
+                units
+            }
+        })
+        .min(MAX_FINISHED_VTE_GRID_CELLS)
 }
 
 /// Conservative estimate available before the GTK/VTE widget tree exists.
@@ -244,13 +250,13 @@ pub(crate) fn estimated_live_finished_block_retained_bytes(
         cmd_ansi.map_or(0, str::len),
         command
             .len()
-            .max(terminal_grid_units_upper_bound(&command, cols).min(MAX_FINISHED_VTE_GRID_CELLS)),
+            .max(terminal_grid_units_upper_bound(&command, cols)),
         raw_output.len(),
         plain_output.len(),
-        plain_output.len().max(
-            terminal_grid_units_upper_bound(plain_output.as_bytes(), cols)
-                .min(MAX_FINISHED_VTE_GRID_CELLS),
-        ),
+        plain_output.len().max(terminal_grid_units_upper_bound(
+            plain_output.as_bytes(),
+            cols,
+        )),
         cwd.map_or(0, str::len),
         image_pixel_bytes,
     )
@@ -418,16 +424,15 @@ impl BlockData {
             self.prompt.len(),
             self.cmd.len(),
             self.cmd_markup.as_ref().map_or(0, String::len),
-            rendered_command.len().max(
-                terminal_grid_units_upper_bound(&rendered_command, cols)
-                    .min(MAX_FINISHED_VTE_GRID_CELLS),
-            ),
+            rendered_command
+                .len()
+                .max(terminal_grid_units_upper_bound(&rendered_command, cols)),
             self.output.len(),
             self.output.len(),
-            self.output.len().max(
-                terminal_grid_units_upper_bound(self.output.as_bytes(), cols)
-                    .min(MAX_FINISHED_VTE_GRID_CELLS),
-            ),
+            self.output.len().max(terminal_grid_units_upper_bound(
+                self.output.as_bytes(),
+                cols,
+            )),
             self.cwd.as_ref().map_or(0, String::len),
             0,
         )
@@ -797,7 +802,8 @@ pub(crate) struct FinishedBlock {
     pub(crate) copy_output_btn: gtk4::Button,
     pub(crate) rerun_btn: gtk4::Button,
     pub(crate) header_row: gtk4::Box,
-    context_segments: Rc<Vec<(String, String)>>,
+    context_segments: Rc<RefCell<Vec<(String, String)>>>,
+    context_button: gtk4::Button,
     pub(super) more_btn: gtk4::Button,
     pub(crate) action_box: gtk4::Box,
     /// Keyboard affordances shown only while this block is selected.
@@ -910,6 +916,7 @@ impl Clone for FinishedBlock {
             rerun_btn: self.rerun_btn.clone(),
             header_row: self.header_row.clone(),
             context_segments: self.context_segments.clone(),
+            context_button: self.context_button.clone(),
             more_btn: self.more_btn.clone(),
             action_box: self.action_box.clone(),
             selection_hint: self.selection_hint.clone(),
@@ -1165,6 +1172,14 @@ struct OutputVisualRowsCacheEntry {
 /// this rather than the logical line count, otherwise long stack-trace lines
 /// are still pushed into the VTE's private scrollback.
 pub(crate) fn output_visual_row_count(text: &str, cols: i64) -> i64 {
+    output_visual_row_count_with_plain(text, None, cols)
+}
+
+pub(super) fn output_visual_row_count_with_plain(
+    text: &str,
+    stripped: Option<&str>,
+    cols: i64,
+) -> i64 {
     #[cfg(test)]
     OUTPUT_VISUAL_ROW_COUNT_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
     use unicode_width::UnicodeWidthChar;
@@ -1185,6 +1200,8 @@ pub(crate) fn output_visual_row_count(text: &str, cols: i64) -> i64 {
     let rendered;
     let text = if memchr::memchr3(0x1b, b'\r', b'\x08', text.as_bytes()).is_none() {
         text
+    } else if let Some(stripped) = stripped {
+        stripped
     } else {
         rendered = strip_ansi(text);
         rendered.as_str()
@@ -1196,11 +1213,21 @@ pub(crate) fn output_visual_row_count(text: &str, cols: i64) -> i64 {
 
     text.split('\n')
         .map(|line| {
+            let line = line.trim_end_matches('\r');
+            // A glyph cannot occupy more columns than its UTF-8 encoding.
+            // Tabs still need the column walk because they can advance farther.
+            if cols > 1 && line.len() <= cols && !line.as_bytes().contains(&b'\t') {
+                return 1;
+            }
+            if line.len() > cols && line.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+                return line.len().div_ceil(cols) as i64;
+            }
+
             // Preserve the existing conservative estimate for a degenerate
             // one-column grid, where a two-cell glyph cannot fit at all.
             if cols == 1 {
                 let mut width = 0usize;
-                for ch in line.trim_end_matches('\r').chars() {
+                for ch in line.chars() {
                     width += match ch {
                         '\t' => 8 - (width % 8),
                         _ => UnicodeWidthChar::width(ch).unwrap_or(0),
@@ -1211,7 +1238,7 @@ pub(crate) fn output_visual_row_count(text: &str, cols: i64) -> i64 {
 
             let mut rows = 1i64;
             let mut column = 0usize;
-            for ch in line.trim_end_matches('\r').chars() {
+            for ch in line.chars() {
                 if ch == '\t' {
                     // VTE's default tab stops are eight columns apart. HT
                     // stops at the right margin and never triggers autowrap;
@@ -1682,6 +1709,11 @@ fn finished_block_height_for_rows(
         .saturating_add(finished_card_vchrome_px(compact))
 }
 
+pub(super) fn finished_output_display_size(cols: i64) -> (u16, u16) {
+    // Archived fallbacks historically use the terminal replay's 24-row default.
+    (cols.clamp(1, u16::MAX as i64) as u16, 24)
+}
+
 /// Virtualization metadata must follow terminal visual rows rather than logical
 /// newlines. Wide glyphs and long stack-trace lines can wrap many times.
 /// Values `finalize_block` already derived from the very bytes it is about to
@@ -1692,9 +1724,11 @@ fn finished_block_height_for_rows(
 /// a 1.3 MB transcript a second time for a number the caller was already
 /// holding. `None` keeps the old self-sufficient behavior for restore paths
 /// and tests.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct FinishedBlockPrecomputed {
     pub(super) finished_document: Option<Arc<FinishedDocument>>,
+    // This projection belongs to the card. Durable history owns its own text.
+    pub(super) display_projection: Option<FinishedOutputProjection>,
     #[cfg(forge_shared_terminal)]
     pub(crate) document_command: bool,
     #[cfg(forge_shared_terminal)]
@@ -2302,6 +2336,46 @@ pub(super) fn chat_snapshot_foreground() -> gtk4::gdk::RGBA {
     crate::terminal::chat_terminal_colors().0
 }
 
+fn update_context_summary(label: &gtk4::Label, segments: &[(String, String)]) {
+    let text: Vec<_> = segments.iter().map(|(text, _)| text.as_str()).collect();
+    let details: Vec<_> = segments.iter().map(|(_, detail)| detail.as_str()).collect();
+    label.set_text(&text.join(" · "));
+    label.update_property(&[gtk4::accessible::Property::Label(&details.join("; "))]);
+}
+
+fn install_context_tooltip(label: &gtk4::Label, segments: &Rc<RefCell<Vec<(String, String)>>>) {
+    // Setting tooltip text after each lookup makes GTK query the X11 pointer,
+    // including for unmapped history cards. Read the current details on demand.
+    let segments = Rc::downgrade(segments);
+    label.set_has_tooltip(true);
+    label.connect_query_tooltip(move |_, _, _, _, tooltip| {
+        let Some(segments) = segments.upgrade() else {
+            return false;
+        };
+        let segments = segments.borrow();
+        let details: Vec<_> = segments.iter().map(|(_, detail)| detail.as_str()).collect();
+        tooltip.set_text(Some(&details.join("\n")));
+        !details.is_empty()
+    });
+}
+
+fn chat_context_chip(text: &str, detail: &str) -> gtk4::Label {
+    let chip = gtk4::Label::new(Some(text));
+    chip.add_css_class("chat-meta-chip");
+    chip.set_xalign(0.0);
+    chip.set_single_line_mode(true);
+    chip.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+    chip.set_width_chars(1);
+    chip.set_max_width_chars(32);
+    chip.set_has_tooltip(true);
+    let detail = detail.to_owned();
+    chip.connect_query_tooltip(move |_, _, _, _, tooltip| {
+        tooltip.set_text(Some(&detail));
+        true
+    });
+    chip
+}
+
 impl FinishedBlock {
     fn with_cached_stripped_output<R>(
         full_output: &Rc<RefCell<String>>,
@@ -2444,16 +2518,16 @@ impl FinishedBlock {
             prompt.len(),
             cmd.len(),
             cmd_ansi.map_or(0, str::len),
-            cmd_bytes.len().max(
-                terminal_grid_units_upper_bound(&cmd_bytes, cols.max(1) as usize)
-                    .min(MAX_FINISHED_VTE_GRID_CELLS),
-            ),
+            cmd_bytes.len().max(terminal_grid_units_upper_bound(
+                &cmd_bytes,
+                cols.max(1) as usize,
+            )),
             raw_output_bytes,
             output.len(),
-            plain_output_bytes.max(
-                terminal_grid_units_upper_bound(output.as_bytes(), cols.max(1) as usize)
-                    .min(MAX_FINISHED_VTE_GRID_CELLS),
-            ),
+            plain_output_bytes.max(terminal_grid_units_upper_bound(
+                output.as_bytes(),
+                cols.max(1) as usize,
+            )),
             cwd.map_or(0, str::len),
             image_pixel_bytes,
         )
@@ -2649,11 +2723,6 @@ impl FinishedBlock {
                 "Directory: {}",
                 jterm_core::review_input::safe_inline_display(cwd_path, 4096)
             ));
-            if let Some(branch) = git_branch_for(cwd_path) {
-                let branch = jterm_core::review_input::safe_inline_display(&branch, 512);
-                context_parts.push(format!("git · {branch}"));
-                context_details.push(format!("Branch: {branch}"));
-            }
         }
 
         // Selected blocks behave like a lightweight navigation mode. Keep the
@@ -2695,7 +2764,13 @@ impl FinishedBlock {
             context_parts.push(duration.clone());
             context_details.push(format!("Duration: {duration}"));
         }
-        let context_label = gtk4::Label::new(Some(&context_parts.join(" · ")));
+        let context_segments = Rc::new(RefCell::new(
+            context_parts
+                .into_iter()
+                .zip(context_details)
+                .collect::<Vec<_>>(),
+        ));
+        let context_label = gtk4::Label::new(None);
         context_label.add_css_class("block-header-label");
         context_label.add_css_class("block-context-summary");
         context_label.set_hexpand(true);
@@ -2703,10 +2778,8 @@ impl FinishedBlock {
         context_label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
         context_label.set_width_chars(1);
         context_label.set_max_width_chars(48);
-        context_label.set_tooltip_text(Some(&context_details.join("\n")));
-        context_label.update_property(&[gtk4::accessible::Property::Label(
-            &context_details.join("; "),
-        )]);
+        update_context_summary(&context_label, &context_segments.borrow());
+        install_context_tooltip(&context_label, &context_segments);
         let review_button = gtk4::Button::new();
         review_button.set_child(Some(&context_label));
         review_button.set_hexpand(true);
@@ -3034,10 +3107,15 @@ impl FinishedBlock {
                     (Some(document), false, notice)
                 }
                 None => {
-                    let projection = FinishedDocument::project_for_display(
-                        output,
-                        (cols.clamp(1, u16::MAX as i64) as u16, 0),
-                    );
+                    let projection = precomputed
+                        .display_projection
+                        .filter(|_| !repaint_collapsed)
+                        .unwrap_or_else(|| {
+                            FinishedDocument::project_for_display(
+                                output,
+                                finished_output_display_size(cols),
+                            )
+                        });
                     let notice = projection.notice();
                     (
                         Some(Arc::new(projection.document)),
@@ -4290,7 +4368,8 @@ impl FinishedBlock {
             copy_output_btn,
             rerun_btn,
             header_row,
-            context_segments: Rc::new(context_parts.into_iter().zip(context_details).collect()),
+            context_segments,
+            context_button: review_button,
             more_btn,
             action_box,
             selection_hint,
@@ -4555,6 +4634,36 @@ impl FinishedBlock {
         }
     }
 
+    pub(super) fn load_git_context(&self, cwd: Option<&str>, pane: &gtk4::Box, retained: bool) {
+        let Some(cwd) = cwd else {
+            return;
+        };
+        let button = self.context_button.downgrade();
+        let segments = Rc::downgrade(&self.context_segments);
+        super::card_git::request(cwd, pane, self.widget(), retained, move |branch| {
+            let (Some(button), Some(segments)) = (button.upgrade(), segments.upgrade()) else {
+                return;
+            };
+            let branch = jterm_core::review_input::safe_inline_display(branch, 512);
+            let text = format!("git · {branch}");
+            let detail = format!("Branch: {branch}");
+            let mut segments = segments.borrow_mut();
+            // The constructor adds the same recorded cwd as the first segment.
+            segments.insert(1, (text, detail));
+            if let Some(child) = button.child() {
+                if let Some(label) = child.downcast_ref::<gtk4::Label>() {
+                    update_context_summary(label, &segments);
+                } else if let Some(chips) = child.downcast_ref::<gtk4::Box>() {
+                    let (text, detail) = &segments[1];
+                    chips.insert_child_after(
+                        &chat_context_chip(text, detail),
+                        chips.first_child().as_ref(),
+                    );
+                }
+            }
+        });
+    }
+
     /// Native Chat command/result pairing. The VTEs, record identity, actions,
     /// find targets and copy sources are unchanged. Output keeps the full width.
     pub(crate) fn set_chat_layout(&self) {
@@ -4578,16 +4687,8 @@ impl FinishedBlock {
                         jterm_core::reference_shell::METADATA_GAP as i32,
                     );
                     chips.add_css_class("chat-context");
-                    for (text, detail) in self.context_segments.iter() {
-                        let chip = gtk4::Label::new(Some(text));
-                        chip.add_css_class("chat-meta-chip");
-                        chip.set_xalign(0.0);
-                        chip.set_single_line_mode(true);
-                        chip.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
-                        chip.set_width_chars(1);
-                        chip.set_max_width_chars(32);
-                        chip.set_tooltip_text(Some(detail));
-                        chips.append(&chip);
+                    for (text, detail) in self.context_segments.borrow().iter() {
+                        chips.append(&chat_context_chip(text, detail));
                     }
                     button.set_child(Some(&chips));
                 }
@@ -6467,7 +6568,8 @@ mod tests {
         estimated_completed_block_retained_bytes, exit_code_for_shared_surface,
         filter_output_lines, live_organism_alt_transition, live_organism_is_visible,
         terminal_grid_units_upper_bound, terminalize_line_breaks, BlockData, BlockLifecycleHealth,
-        BlockOutcome, FinishedBlock, UNKNOWN_EXIT_NOTE, UNKNOWN_EXIT_SENTINEL,
+        BlockOutcome, FinishedBlock, MAX_FINISHED_VTE_GRID_CELLS, UNKNOWN_EXIT_NOTE,
+        UNKNOWN_EXIT_SENTINEL,
     };
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
@@ -7361,7 +7463,7 @@ mod tests {
         // unresolved, which makes GTK disable the permanent More button.
         assert!(card.more_btn.action_name().is_none());
         assert!(!card.more_btn.is_sensitive(), "unbound More is inactive");
-        view.mount_rebuilt_block(&card);
+        view.mount_rebuilt_block(&card, None);
         let mut child = card.header_row.first_child();
         let mut more = None;
         while let Some(widget) = child {
@@ -7639,6 +7741,7 @@ mod tests {
             None,
             super::FinishedBlockPrecomputed {
                 finished_document: None,
+                display_projection: None,
                 output_rows: Some(rows),
                 output_preview: Some(super::super::fold_preview::from_plain(&output)),
                 #[cfg(forge_shared_terminal)]
@@ -7775,6 +7878,22 @@ mod tests {
         assert_eq!(terminal_grid_units_upper_bound(b"\tX", 80), 81);
         assert_eq!(terminal_grid_units_upper_bound(b"\t\t", 80), 160);
         assert_eq!(terminal_grid_units_upper_bound(b"abc", 80), 3);
+        assert_eq!(terminal_grid_units_upper_bound(b"\t", 0), 1);
+        let mut near_limit = vec![b'a'; MAX_FINISHED_VTE_GRID_CELLS - 1];
+        assert_eq!(
+            terminal_grid_units_upper_bound(&near_limit, 80),
+            near_limit.len()
+        );
+        near_limit[0] = b'\t';
+        assert_eq!(
+            terminal_grid_units_upper_bound(&near_limit, 2),
+            MAX_FINISHED_VTE_GRID_CELLS
+        );
+        near_limit.extend(b"\t\t");
+        assert_eq!(
+            terminal_grid_units_upper_bound(&near_limit, usize::MAX),
+            MAX_FINISHED_VTE_GRID_CELLS
+        );
     }
 
     #[test]

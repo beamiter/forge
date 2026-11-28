@@ -33,7 +33,8 @@ use jterm_core::kitty_keyboard::{
 use jterm_core::parser::ShellMarkerPosition;
 use jterm_core::pty_input::{self, Paste, PasteModes, PastePolicy, UnbracketedMultiline};
 use jterm_core::screen_replay::{
-    CapturedExecutionSource, FinishedDocument, FinishedExecutionSource, RunningExecutionSource,
+    CapturedExecutionSource, FinishedDocument, FinishedExecutionSource, FinishedOutputProjection,
+    RunningExecutionSource,
 };
 use jterm_core::terminal_report::{classify_terminal_report, TerminalReport};
 #[cfg(any(test, forge_legacy_renderer))]
@@ -48,6 +49,7 @@ mod alt_screen;
 mod ansi;
 mod blocks;
 mod bounded_bytes;
+mod card_git;
 mod chat;
 #[cfg(test)]
 mod chat_layout_tests;
@@ -62,9 +64,10 @@ mod developer_block;
 mod developer_dock_tests;
 mod docked_input;
 
-/// Reuse the existing bounded, sanitized HEAD cache for chrome context.
+/// Resolve the current Git locator and read bounded, sanitized HEAD text.
+/// The workspace schedules this on a filesystem worker.
 pub(crate) fn reference_workspace_branch(cwd: &str) -> Option<String> {
-    css::git_branch_for(cwd)
+    css::git_branch_uncached(cwd)
 }
 
 mod export;
@@ -2870,7 +2873,11 @@ fn selection_refusal_releases_selection(state: BlockState) -> bool {
 /// mirrors: on the truncated branch the helper returns the DISPLAYED line
 /// count (kept lines, one blank, the banner), not the total.
 fn plain_output_height_line_count(output_plain: &str, line_limit: usize) -> usize {
-    let total_lines = output_plain.trim().lines().count();
+    let total_lines = output_plain
+        .trim()
+        .lines()
+        .take(line_limit.saturating_add(1))
+        .count();
     if total_lines <= line_limit {
         return total_lines;
     }
@@ -6658,6 +6665,7 @@ pub struct TermView {
     /// on copy/typing/timeout. Kept here so input and copy paths can resume
     /// the feed immediately.
     selection_feed_hold: Rc<SelectionFeedHold>,
+    ordered_reader: Option<OrderedReader>,
     /// The same backend instance driven by [`ReaderCtx`]. Record consumers
     /// query it directly, so `TermView` never infers its data model from an
     /// empty Block-only collection or an optional Unified side channel.
@@ -6666,6 +6674,12 @@ pub struct TermView {
 
 impl Drop for TermView {
     fn drop(&mut self) {
+        if self.persist_history_on_drop.get() {
+            self.finish_in_flight_terminal_read_before_close();
+        }
+        if let Some(reader) = &self.ordered_reader {
+            reader.cancel();
+        }
         if self.persist_history_on_drop.get() {
             if let Err(err) = self.save_history() {
                 log::warn!("save block history on close: {err}");
@@ -7047,6 +7061,8 @@ struct BlockRenderPayload {
     output_with_ansi: String,
     output_plain: String,
     capture_size: (u16, u16),
+    // True when output_plain is exactly strip_ansi(output_with_ansi).
+    plain_from_ansi_strip: bool,
     /// Whether the ANSI replay that produced `output_plain` stopped before the
     /// last captured byte. The text is a prefix then, and nothing in it says
     /// so, so a snapshot taken from it must report the loss.
@@ -7094,6 +7110,7 @@ fn finished_output_notice(
 struct RenderedCapture {
     output_with_ansi: String,
     output_plain: String,
+    plain_from_ansi_strip: bool,
     lost: bool,
     head_dropped: bool,
 }
@@ -7127,6 +7144,7 @@ fn render_captured_output(
         return RenderedCapture {
             output_with_ansi,
             output_plain,
+            plain_from_ansi_strip: true,
             lost,
             head_dropped: false,
         };
@@ -7137,8 +7155,75 @@ fn render_captured_output(
     RenderedCapture {
         output_with_ansi: replay.to_ansi(),
         output_plain: replay.to_plain(),
+        plain_from_ansi_strip: false,
         lost: false,
         head_dropped: replay.head_dropped,
+    }
+}
+
+/// Pure rendering for a just-finished Block. The capture owns durable text
+/// and exact output provenance. The card can replay the same bytes at its own
+/// geometry when the captured document exceeds the display budget.
+struct BlockCardPreparation {
+    projection: FinishedOutputProjection,
+    display_projection: Option<FinishedOutputProjection>,
+    cols: i64,
+    output_rows: i64,
+    preview: String,
+}
+
+impl BlockCardPreparation {
+    fn new(
+        output_with_ansi: &str,
+        stripped: Option<&str>,
+        capture_size: (u16, u16),
+        cols: i64,
+        preproject_display: bool,
+    ) -> Self {
+        let display_size = finished_output_display_size(cols);
+        let (capture_cols, capture_rows) = capture_size;
+        let same_geometry =
+            capture_cols == display_size.0 && (capture_rows == 0 || capture_rows == display_size.1);
+        let projection = FinishedDocument::project_for_display(output_with_ansi, capture_size);
+        let display_projection = (preproject_display
+            && projection.clipped
+            && !same_geometry
+            && !output_has_vertical_repaint(output_with_ansi))
+        .then(|| FinishedDocument::project_for_display(output_with_ansi, display_size));
+        Self {
+            projection,
+            display_projection,
+            cols,
+            output_rows: output_visual_row_count_with_plain(output_with_ansi, stripped, cols),
+            preview: fold_preview::from_output(output_with_ansi),
+        }
+    }
+}
+
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+struct BlockPreparationJob;
+
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+static BLOCK_PREPARATION_INFLIGHT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+impl BlockPreparationJob {
+    fn try_start() -> Option<Self> {
+        // Each worker owns a detached copy of one bounded capture tail.
+        BLOCK_PREPARATION_INFLIGHT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                (used < 2).then_some(used + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+impl Drop for BlockPreparationJob {
+    fn drop(&mut self) {
+        BLOCK_PREPARATION_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -7148,6 +7233,10 @@ fn render_captured_output(
 /// `output_snapshot`, which never builds or memoizes the full card payload.
 trait BlockRenderPayloadAccessor {
     fn materialize(&self) -> &BlockRenderPayload;
+
+    fn take_card_preparation(&self) -> Option<BlockCardPreparation> {
+        None
+    }
 
     /// Bounded plain-text TAIL of the captured output: at most `max_bytes`
     /// raw bytes are decoded and ANSI-stripped, `truncated` reports any byte
@@ -7165,6 +7254,8 @@ trait BlockRenderPayloadAccessor {
 struct LazyBlockRenderPayload {
     execution_source: Option<FinishedExecutionSource>,
     value: OnceCell<BlockRenderPayload>,
+    prepared: RefCell<Option<(RenderedCapture, BlockCardPreparation)>>,
+    card_preparation: RefCell<Option<BlockCardPreparation>>,
     prompt: RefCell<Option<String>>,
     output: RefCell<Option<CapturedFinalizeOutput>>,
     /// The capture ring's wrap marker, read while the ring is still here.
@@ -7184,6 +7275,8 @@ impl LazyBlockRenderPayload {
         };
         Self {
             value: OnceCell::new(),
+            prepared: RefCell::new(None),
+            card_preparation: RefCell::new(None),
             execution_source: None,
             prompt: RefCell::new(Some(prompt)),
             output: RefCell::new(Some(output)),
@@ -7216,14 +7309,19 @@ impl BlockRenderPayloadAccessor for LazyBlockRenderPayload {
                     self.child_winsize,
                 )
             };
-            let rendered = match self
+            let capture = self
                 .output
                 .borrow_mut()
                 .take()
-                .expect("a finalize payload is materialized at most once")
-            {
-                CapturedFinalizeOutput::Foreground(output) => render(&mut output.borrow_mut()),
-                CapturedFinalizeOutput::Background(mut output) => render(&mut output),
+                .expect("a finalize payload is materialized at most once");
+            let rendered = if let Some((rendered, card)) = self.prepared.borrow_mut().take() {
+                self.card_preparation.replace(Some(card));
+                rendered
+            } else {
+                match capture {
+                    CapturedFinalizeOutput::Foreground(output) => render(&mut output.borrow_mut()),
+                    CapturedFinalizeOutput::Background(mut output) => render(&mut output),
+                }
             };
             BlockRenderPayload {
                 execution_source: self.execution_source.clone(),
@@ -7231,11 +7329,16 @@ impl BlockRenderPayloadAccessor for LazyBlockRenderPayload {
                 output_with_ansi: rendered.output_with_ansi,
                 output_plain: rendered.output_plain,
                 capture_size: self.child_winsize,
+                plain_from_ansi_strip: rendered.plain_from_ansi_strip,
                 output_plain_lost_bytes: rendered.lost,
                 output_dropped_front: self.dropped_front,
                 output_head_dropped: rendered.head_dropped,
             }
         })
+    }
+
+    fn take_card_preparation(&self) -> Option<BlockCardPreparation> {
+        self.card_preparation.borrow_mut().take()
     }
 
     fn output_snapshot(&self, max_bytes: usize) -> Option<ZoneOutputSnapshot> {
@@ -7583,6 +7686,11 @@ trait RenderBackend {
     // ── finished blocks ──
     /// Mount a finished command as a history block and reset the live
     /// surface; subsumes the whole ordered finalize sub-step chain.
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    fn prepares_finished_cards(&self) -> bool {
+        false
+    }
+
     fn finalize_block(
         &self,
         record: &CompletedCommandRecord,
@@ -8070,11 +8178,63 @@ impl FoldLayoutSync {
     }
 }
 
+struct PendingPromptFinalize {
+    record: CompletedCommandRecord,
+    payload: LazyBlockRenderPayload,
+    journal_lifecycle: Option<ExecutionLifecycle>,
+    foreground_owner: PtyForeground,
+    #[cfg(test)]
+    execution_id: Option<String>,
+}
+
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+struct PendingOrderedRead {
+    completion: PendingPromptFinalize,
+    events: Vec<ParserEvent>,
+    positions: std::vec::IntoIter<Option<ShellMarkerPosition>>,
+    next_event: usize,
+}
+
+struct OrderedReader {
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    owner: Rc<ReaderCtx>,
+    source: glib::JoinHandle<()>,
+}
+
+impl OrderedReader {
+    fn finish_in_flight_before_close(&self) {
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        {
+            self.owner.closing.set(true);
+            if self.owner.pending_ordered_read.borrow().is_some() {
+                // Resetting the live surface clears its selection. Remove
+                // the hold's continuation before dispatching the current read.
+                self.owner.selection_feed_hold.discard_on_close();
+                self.owner.finish_pending_ordered_read();
+            }
+        }
+    }
+
+    fn cancel(&self) {
+        self.source.abort();
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        {
+            self.owner.closing.set(true);
+            self.owner.pending_ordered_read.borrow_mut().take();
+            self.owner.selection_feed_hold.discard_on_close();
+        }
+    }
+}
+
 /// Captures the shared handles the PTY reader/exit callbacks need, so
 /// `TermView::new` does not carry the reader closure inline. Widget-owning
 /// handles live behind [`ReaderCtx::backend`]; the fields here are the parse
 /// pipeline, the engine state, and the shared lifecycle cells.
 struct ReaderCtx {
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    pending_ordered_read: RefCell<Option<PendingOrderedRead>>,
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    closing: Cell<bool>,
     /// Every widget/surface effect and query goes through this seam.
     backend: Rc<dyn RenderBackend>,
     source_stream_id: uuid::Uuid,
@@ -8568,6 +8728,15 @@ impl ReaderCtx {
     }
 
     fn on_prompt_start(&self, position: Option<ShellMarkerPosition>) {
+        if let Some(pending) = self.prepare_prompt_start(position) {
+            self.commit_prompt_start(pending);
+        }
+    }
+
+    fn prepare_prompt_start(
+        &self,
+        position: Option<ShellMarkerPosition>,
+    ) -> Option<PendingPromptFinalize> {
         self.prompt_identity_output_rc.set(false);
         // Readiness is prompt-scoped. A replacement shell
         // cannot inherit a previous integration's ability
@@ -8583,7 +8752,7 @@ impl ReaderCtx {
         // this same marker.
         let foreground_owner = self.pty_for_init.foreground_owner();
         if state == BlockState::RawFallback && foreground_owner != PtyForeground::Shell {
-            return;
+            return None;
         }
         if state == BlockState::CollectingOutput || state == BlockState::AltScreen {
             // A is an inference boundary only after the interactive shell has
@@ -8591,7 +8760,7 @@ impl ReaderCtx {
             // simultaneously own the shell's process group. Unknown probe
             // results fail closed instead of contaminating the next block.
             if !prompt_boundary_infers_command_end(state, foreground_owner) {
-                return;
+                return None;
             }
             self.watch_reader
                 .command_finished(std::time::Instant::now());
@@ -8753,7 +8922,7 @@ impl ReaderCtx {
                     self.verified_submission
                         .notify_prompt_evidence_invalidated();
                     self.backend.mark_scroll_dirty();
-                    return;
+                    return None;
                 }
             }
 
@@ -8890,105 +9059,131 @@ impl ReaderCtx {
             );
             payload.execution_source = execution_source;
 
-            // jsh owns the command/cwd/status/duration events. The lifecycle
-            // token names the exact Start generation the terminal observed,
-            // while the capture switch confirms that an output consumer is
-            // actually enabled. Both must exist before this path touches the
-            // lazy terminal payload; `submit` repeats its own boundary check in
-            // case the environment changes.
-            submit_lazy_output_to_journal(
+            return Some(PendingPromptFinalize {
+                record,
+                payload,
                 journal_lifecycle,
-                jterm_core::execution_journal::output_capture_enabled(),
-                &payload,
-                submit_captured_output_to_journal,
-            );
-
-            // The take is engine-side and conditional: background
-            // output must not consume the agent identity reserved
-            // for the foreground command's fan-out. Taking before
-            // finalize_block assumes no synchronous GTK
-            // handler installed during finalize (eviction unmaps,
-            // insert_before, connect_actions) queries
-            // agent_command_active(); such a handler would observe
-            // None one step earlier than the pre-extraction code.
-            let agent_generation = if is_background {
-                None
-            } else {
-                self.active_agent_generation_rc.take()
-            };
-            // Correlation trust policy — engine-side, hoisted out of the
-            // backend: whether an approved command keeps its Agent identity
-            // is a security decision, not rendering. The shell must own the
-            // PTY foreground when its block is finalized, or the binding is
-            // dropped as lost (same fail-closed rule as the guards above).
-            let agent_generation = match agent_generation {
-                Some(generation) if foreground_owner != PtyForeground::Shell => {
-                    emit_agent_execution_lost(
-                        &self.agent_execution_lost_cbs,
-                        generation,
-                        "the shell did not own the terminal when the approved command block was finalized",
-                    );
-                    None
-                }
-                resolved => resolved,
-            };
-            #[cfg(test)]
-            chat_shell_tests::metadata_observe(|| {
-                serde_json::json!({
-                    "phase":"record", "execution_id":command_meta.id, "block_id":record.id,
-                    "command":record.cmd, "command_source":format!("{:?}", record.command_source),
-                    "completion_provenance":format!("{:?}", record.completion_provenance),
-                })
+                foreground_owner,
+                #[cfg(test)]
+                execution_id: command_meta.id,
             });
-            self.backend.finalize_block(&record, &payload);
-            // DECISION: the block-finished fan-out is engine policy and now
-            // runs AFTER the whole backend finalize. Pre-split it ran
-            // mid-finalize — after the finished-blocks push, before the menu
-            // and selection installs, the second retention pass, reset_active,
-            // and the deferred scroll pin. Audit of every registered
-            // connect_block_finished consumer: bottom_bar (caches
-            // exit/duration on the root widget, repaints from pane state),
-            // panes' command-history JSONL enqueue (data only), tab_strip
-            // attention (data only), command_correction (drops its own card,
-            // classifies asynchronously), agent_panel and organism
-            // (inline-notice re-pin anchored on the active widget — which
-            // finalize never replaces — plus async session bookkeeping). None
-            // reads pre-reset_active surface state synchronously, so the later
-            // emission point is observationally equivalent; bstate is still
-            // PostCommand here, exactly as at the old emission point.
-            if !is_background {
-                let output_sample = OnceCell::new();
-                for cb in self.block_finished_cbs.borrow().iter() {
-                    match cb {
-                        BlockFinishedCallback::Checkpoint(schedule) => schedule(),
-                        BlockFinishedCallback::Metadata(cb) => cb(
-                            record.cmd.clone(),
-                            record.exit_code,
-                            agent_generation,
-                            record.duration_ms,
-                        ),
-                        BlockFinishedCallback::WithOutput(cb) => cb(
-                            record.cmd.clone(),
-                            record.exit_code,
-                            output_sample
-                                .get_or_init(|| {
-                                    sample_output_for_event(&payload.materialize().output_plain)
-                                })
-                                .clone(),
-                            agent_generation,
-                            record.duration_ms,
-                            record.completion_provenance,
-                        ),
-                    }
+        }
+        self.finish_prompt_start();
+        None
+    }
+
+    fn commit_prompt_start(&self, pending: PendingPromptFinalize) {
+        let PendingPromptFinalize {
+            record,
+            payload,
+            journal_lifecycle,
+            foreground_owner,
+            #[cfg(test)]
+            execution_id,
+        } = pending;
+        let is_background = record.is_background;
+        // jsh owns the command/cwd/status/duration events. The lifecycle
+        // token names the exact Start generation the terminal observed,
+        // while the capture switch confirms that an output consumer is
+        // actually enabled. Both must exist before this path touches the
+        // lazy terminal payload; `submit` repeats its own boundary check in
+        // case the environment changes.
+        submit_lazy_output_to_journal(
+            journal_lifecycle,
+            jterm_core::execution_journal::output_capture_enabled(),
+            &payload,
+            submit_captured_output_to_journal,
+        );
+
+        // The take is engine-side and conditional: background
+        // output must not consume the agent identity reserved
+        // for the foreground command's fan-out. Taking before
+        // finalize_block assumes no synchronous GTK
+        // handler installed during finalize (eviction unmaps,
+        // insert_before, connect_actions) queries
+        // agent_command_active(); such a handler would observe
+        // None one step earlier than the pre-extraction code.
+        let agent_generation = if is_background {
+            None
+        } else {
+            self.active_agent_generation_rc.take()
+        };
+        // Correlation trust policy — engine-side, hoisted out of the
+        // backend: whether an approved command keeps its Agent identity
+        // is a security decision, not rendering. The shell must own the
+        // PTY foreground when its block is finalized, or the binding is
+        // dropped as lost (same fail-closed rule as the guards above).
+        let agent_generation = match agent_generation {
+            Some(generation) if foreground_owner != PtyForeground::Shell => {
+                emit_agent_execution_lost(
+                    &self.agent_execution_lost_cbs,
+                    generation,
+                    "the shell did not own the terminal when the approved command block was finalized",
+                );
+                None
+            }
+            resolved => resolved,
+        };
+        #[cfg(test)]
+        chat_shell_tests::metadata_observe(|| {
+            serde_json::json!({
+                "phase":"record", "execution_id":execution_id, "block_id":record.id,
+                "command":record.cmd, "command_source":format!("{:?}", record.command_source),
+                "completion_provenance":format!("{:?}", record.completion_provenance),
+            })
+        });
+        self.backend.finalize_block(&record, &payload);
+        // DECISION: the block-finished fan-out is engine policy and now
+        // runs AFTER the whole backend finalize. Pre-split it ran
+        // mid-finalize — after the finished-blocks push, before the menu
+        // and selection installs, the second retention pass, reset_active,
+        // and the deferred scroll pin. Audit of every registered
+        // connect_block_finished consumer: bottom_bar (caches
+        // exit/duration on the root widget, repaints from pane state),
+        // panes' command-history JSONL enqueue (data only), tab_strip
+        // attention (data only), command_correction (drops its own card,
+        // classifies asynchronously), agent_panel and organism
+        // (inline-notice re-pin anchored on the active widget — which
+        // finalize never replaces — plus async session bookkeeping). None
+        // reads pre-reset_active surface state synchronously, so the later
+        // emission point is observationally equivalent; bstate is still
+        // PostCommand here, exactly as at the old emission point.
+        if !is_background {
+            let output_sample = OnceCell::new();
+            for cb in self.block_finished_cbs.borrow().iter() {
+                match cb {
+                    BlockFinishedCallback::Checkpoint(schedule) => schedule(),
+                    BlockFinishedCallback::Metadata(cb) => cb(
+                        record.cmd.clone(),
+                        record.exit_code,
+                        agent_generation,
+                        record.duration_ms,
+                    ),
+                    BlockFinishedCallback::WithOutput(cb) => cb(
+                        record.cmd.clone(),
+                        record.exit_code,
+                        output_sample
+                            .get_or_init(|| {
+                                sample_output_for_event(&payload.materialize().output_plain)
+                            })
+                            .clone(),
+                        agent_generation,
+                        record.duration_ms,
+                        record.completion_provenance,
+                    ),
                 }
             }
-            // Keep the engine-owned ring alive through output-sample fan-out:
-            // a metadata-only backend (Unified) legitimately leaves the lazy
-            // payload untouched, while an explicit WithOutput observer must
-            // still be able to materialize it here. Clear only after every
-            // potential consumer has returned.
-            self.live_raw_output_rc.borrow_mut().clear();
         }
+        // Keep the engine-owned ring alive through output-sample fan-out:
+        // a metadata-only backend (Unified) legitimately leaves the lazy
+        // payload untouched, while an explicit WithOutput observer must
+        // still be able to materialize it here. Clear only after every
+        // potential consumer has returned.
+        self.live_raw_output_rc.borrow_mut().clear();
+        self.finish_prompt_start();
+    }
+
+    fn finish_prompt_start(&self) {
         self.bstate_rc.set(BlockState::CollectingPrompt);
         self.engine.borrow_mut().prompt_buf.clear();
         self.verified_submission
@@ -10684,6 +10879,11 @@ impl RenderBackend for BlockBackend {
     /// policy and runs after this returns (see `on_prompt_start`); the ring
     /// clear that used to ride on the tail `reset_active` is likewise the
     /// engine's now.
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    fn prepares_finished_cards(&self) -> bool {
+        true
+    }
+
     fn finalize_block(
         &self,
         record: &CompletedCommandRecord,
@@ -10692,7 +10892,8 @@ impl RenderBackend for BlockBackend {
         // This is the sole production backend which asks for the rendering
         // payload. Every derived widget/persistence value stays on this side
         // of the seam so metadata-only backends pay none of its cost.
-        let payload = payload.materialize();
+        let accessor = payload;
+        let payload = accessor.materialize();
         let block_id = record.id;
         let prompt = payload.prompt.as_str();
         let cmd = record.cmd.as_str();
@@ -10705,36 +10906,50 @@ impl RenderBackend for BlockBackend {
                 capture_size: payload.capture_size,
             }
         });
-        let projection =
-            FinishedDocument::project_for_display(output_with_ansi, payload.capture_size);
-        let finished_document = (!projection.clipped).then(|| {
+        let BlockCardPreparation {
+            projection,
+            display_projection,
+            cols,
+            output_rows,
+            preview,
+        } = accessor.take_card_preparation().unwrap_or_else(|| {
+            BlockCardPreparation::new(
+                output_with_ansi,
+                payload
+                    .plain_from_ansi_strip
+                    .then_some(payload.output_plain.as_str()),
+                payload.capture_size,
+                self.grid_cols(),
+                false,
+            )
+        });
+        let (finished_document, display_projection) = if projection.clipped {
+            let (display_cols, display_rows) = finished_output_display_size(cols);
+            let (capture_cols, capture_rows) = payload.capture_size;
+            let same_geometry =
+                capture_cols == display_cols && (capture_rows == 0 || capture_rows == display_rows);
+            (
+                None,
+                display_projection.or_else(|| same_geometry.then_some(projection)),
+            )
+        } else {
             let mut document = projection.document;
             document.execution_source = output_source
                 .as_ref()
                 .map(|source| source.execution.clone());
-            Arc::new(document)
-        });
+            (Some(Arc::new(document)), None)
+        };
         let output_plain = finished_document.as_ref().map_or_else(
             || payload.output_plain.as_str(),
             |document| &document.archive.text,
         );
         let plain_output_bytes = output_plain.len();
         let block_cwd = record.cwd.as_deref();
-        let cols = self.grid_cols();
         let truncation_limit = { self.config_for_cb.borrow().truncation_threshold_lines as usize };
         // Only the count was ever consumed here. Reaching it through
         // `truncate_plain_output_for_height` built a `Vec<&str>` over every line
         // of the transcript plus a full second copy of it, on the main thread.
         let line_count = plain_output_height_line_count(output_plain, truncation_limit);
-        // One unicode-width walk for the whole finalize, and it must be over the
-        // SAME string the card constructor measures — `output_with_ansi`.
-        // Counting `output_plain` instead would be cheaper (the strip replay is
-        // already paid) but `strip_ansi` is not idempotent: a capture ending in
-        // a lone ESC after cursor motion replays that ESC as a literal cell, and
-        // a second strip then consumes it as the head of an escape sequence.
-        // `new_with_pool` declines this number outright for a transcript it
-        // collapses, because a collapsed frame is a different string again.
-        let output_rows = output_visual_row_count(output_with_ansi, cols);
         let estimated_height = {
             // Copy the scalar inputs before calling the estimator. Keeping a
             // Ref to the live config cell across this call would make a future
@@ -10860,8 +11075,9 @@ impl RenderBackend for BlockBackend {
             .map_or(dynamic_colors, |terminal| terminal.output_colors());
         let mut precomputed = FinishedBlockPrecomputed::documents(&finished_config);
         precomputed.finished_document = finished_document;
+        precomputed.display_projection = display_projection;
         precomputed.output_rows = Some(output_rows);
-        precomputed.output_preview = Some(fold_preview::from_output(output_with_ansi));
+        precomputed.output_preview = Some(preview);
         let finished = FinishedBlock::new_with_pool(
             block_id,
             prompt,
@@ -10898,6 +11114,7 @@ impl RenderBackend for BlockBackend {
         finished
             .widget()
             .insert_before(&self.block_list_rc, Some(self.active_rc.borrow().widget()));
+        finished.load_git_context(block_cwd, &self.block_list_rc, false);
 
         let was_user_scrolled = self.scroll_debouncer.user_scrolled_up.get();
 
@@ -12483,17 +12700,17 @@ impl ReaderCtx {
     }
 
     fn process_watch_input(&self, data: &[u8], origin: Option<watch_batch::ReaderBatchOrigin>) {
-        self.watch_reader
-            .begin_dispatch(origin, std::time::Instant::now());
-        let mut events = self.event_buf.borrow_mut();
-        events.clear();
-        let mut positions = Vec::new();
-        self.parser
-            .borrow_mut()
-            .feed_with_marker_positions(data, &mut events, &mut positions);
-        let mut positions = positions.into_iter();
-        coalesce_bytes_events(&mut events);
-        for event in events.iter() {
+        let (events, positions) = self.begin_watch_input(data, origin);
+        self.dispatch_watch_tail(events, positions.into_iter(), 0);
+    }
+
+    fn dispatch_watch_tail(
+        &self,
+        events: Vec<ParserEvent>,
+        mut positions: std::vec::IntoIter<Option<ShellMarkerPosition>>,
+        first: usize,
+    ) {
+        for event in &events[first..] {
             let position = if event.is_shell_lifecycle() {
                 positions.next().flatten()
             } else {
@@ -12501,11 +12718,169 @@ impl ReaderCtx {
             };
             self.handle_event(event, position);
         }
-        drop(events);
+        self.finish_watch_input(events);
+    }
+
+    fn begin_watch_input(
+        &self,
+        data: &[u8],
+        origin: Option<watch_batch::ReaderBatchOrigin>,
+    ) -> (Vec<ParserEvent>, Vec<Option<ShellMarkerPosition>>) {
+        self.watch_reader
+            .begin_dispatch(origin, std::time::Instant::now());
+        let mut events = self.event_buf.take();
+        let mut positions = Vec::new();
+        self.parser
+            .borrow_mut()
+            .feed_with_marker_positions(data, &mut events, &mut positions);
+        coalesce_bytes_events(&mut events);
+        (events, positions)
+    }
+
+    fn finish_watch_input(&self, mut events: Vec<ParserEvent>) {
+        events.clear();
+        self.event_buf.replace(events);
         if let Some(resize) = &self.pty_winsize.inline_resize {
             resize.note_output();
         }
         self.watch_reader.end_dispatch(std::time::Instant::now());
+    }
+
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    async fn process_ordered_read(
+        self: &Rc<Self>,
+        data: &[u8],
+        read_at: Option<std::time::Instant>,
+    ) {
+        if data.is_empty() {
+            return;
+        }
+        let origin = read_at.and_then(|at| self.watch_reader.fresh_origin(at));
+        if self.selection_feed_hold.try_buffer(data) {
+            return;
+        }
+
+        let (mut events, positions) = self.begin_watch_input(data, origin);
+        let mut positions = positions.into_iter();
+        let mut next_event = 0;
+        while let Some(event) = events.get(next_event) {
+            next_event += 1;
+            let position = if event.is_shell_lifecycle() {
+                positions.next().flatten()
+            } else {
+                None
+            };
+            if !matches!(event, ParserEvent::PromptStart) {
+                self.handle_event(event, position);
+                continue;
+            }
+            let Some(completion) = self.prepare_prompt_start(position) else {
+                continue;
+            };
+            let Some(job) = self.start_ordered_preparation(&completion) else {
+                self.commit_prompt_start(completion);
+                continue;
+            };
+
+            // The view owns the current read while the worker owns only its
+            // capture copy. Shutdown can finish this same Watch dispatch.
+            self.pending_ordered_read.replace(Some(PendingOrderedRead {
+                completion,
+                events,
+                positions,
+                next_event,
+            }));
+            let prepared = job.await;
+            let pending = self.pending_ordered_read.borrow_mut().take();
+            let Some(pending) = pending else {
+                // Close already consumed the accepted completion and its tail.
+                return;
+            };
+            if let Ok(prepared) = prepared {
+                pending.completion.payload.prepared.replace(Some(prepared));
+            }
+            if self.selection_feed_hold.is_holding() {
+                self.pending_ordered_read.replace(Some(pending));
+                let owner = Rc::downgrade(self);
+                self.selection_feed_hold.park_parsed_prefix(move || {
+                    if let Some(owner) = owner.upgrade() {
+                        owner.finish_pending_ordered_read();
+                    }
+                });
+                return;
+            }
+            self.commit_prompt_start(pending.completion);
+            events = pending.events;
+            positions = pending.positions;
+            next_event = pending.next_event;
+        }
+        self.finish_watch_input(events);
+    }
+
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    fn start_ordered_preparation(
+        &self,
+        pending: &PendingPromptFinalize,
+    ) -> Option<gtk4::gio::JoinHandle<(RenderedCapture, BlockCardPreparation)>> {
+        // Large ordinary foreground completions can prepare an immutable copy
+        // during the current read. Closing drains through the same synchronous
+        // handlers used by recovery, reviewed commands and selection replay.
+        const MIN_CAPTURE_FOR_BACKGROUND_PREPARATION: usize = 512 * 1024;
+        let eligible = !self.closing.get()
+            && self.backend.prepares_finished_cards()
+            && !pending.record.is_background
+            && pending.record.completion_provenance == CompletionProvenance::ShellReported
+            && pending.foreground_owner == PtyForeground::Shell
+            && self.active_agent_generation_rc.get().is_none()
+            && self.live_raw_output_rc.borrow().len() >= MIN_CAPTURE_FOR_BACKGROUND_PREPARATION;
+        let job = eligible.then(BlockPreparationJob::try_start).flatten()?;
+
+        let output = self
+            .live_raw_output_rc
+            .borrow_mut()
+            .make_contiguous()
+            .to_vec();
+        let capture_size = pending.payload.child_winsize;
+        let dropped_front = pending.payload.dropped_front;
+        let cols = self.backend.grid_cols();
+
+        Some(gtk4::gio::spawn_blocking(move || {
+            let _job = job;
+            let rendered = render_captured_output(&output, dropped_front, capture_size);
+            let card = BlockCardPreparation::new(
+                &rendered.output_with_ansi,
+                rendered
+                    .plain_from_ansi_strip
+                    .then_some(rendered.output_plain.as_str()),
+                capture_size,
+                cols,
+                true,
+            );
+            (rendered, card)
+        }))
+    }
+
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    fn finish_pending_ordered_read(&self) {
+        let pending = self.pending_ordered_read.borrow_mut().take();
+        if let Some(pending) = pending {
+            self.commit_prompt_start(pending.completion);
+            self.dispatch_watch_tail(pending.events, pending.positions, pending.next_event);
+        }
+    }
+
+    fn handle_reader_exit(&self, status: jterm_core::exit_status::PtyExit) {
+        self.selection_feed_hold.flush_then(|| {
+            self.watch_reader.source_ended(std::time::Instant::now());
+            log::debug!("Shell exited with code {}", status.code);
+            #[cfg(forge_shared_terminal)]
+            if let Some(output) = &self.terminal_output {
+                output.finish(status);
+            }
+            for cb in self.exited_cbs.borrow().iter() {
+                cb(status);
+            }
+        });
     }
 
     fn install_watch_hold(self: &Rc<Self>) {
@@ -12535,7 +12910,7 @@ impl ReaderCtx {
         pty: &Rc<OwnedPty>,
         #[cfg(any(test, forge_legacy_renderer))] live_vte: Option<&Terminal>,
         first_pty_output: Rc<jterm_core::pty_reader::FirstPtyOutput>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<OrderedReader>> {
         // Selection-hold triggers that live on the VTE itself (selection
         // cleared, user typed). Wired before the pipeline closure below
         // captures the shared ctx — and before the view connects its own
@@ -12551,28 +12926,39 @@ impl ReaderCtx {
         let ctx = Rc::new(self);
 
         ctx.install_watch_hold();
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        if pty.uses_shared_session() && ctx.backend.prepares_finished_cards() {
+            let owner = Rc::downgrade(&ctx);
+            let exit_owner = owner.clone();
+            let source = pty.start_ordered_reader(
+                move |data, read_at| {
+                    let owner = owner.clone();
+                    let first_pty_output = first_pty_output.clone();
+                    async move {
+                        if let Some(owner) = owner.upgrade() {
+                            first_pty_output.observe(&data);
+                            owner.process_ordered_read(&data, read_at).await;
+                        }
+                    }
+                },
+                move |status| {
+                    if let Some(owner) = exit_owner.upgrade() {
+                        owner.handle_reader_exit(status);
+                    }
+                },
+            )?;
+            return Ok(Some(OrderedReader { owner: ctx, source }));
+        }
+
         let exit_ctx = ctx.clone();
         pty.start_stamped_reader(
             move |data, read_at| {
                 first_pty_output.observe(&data);
                 ctx.process_fresh_read(&data, read_at);
             },
-            move |status| {
-                exit_ctx.selection_feed_hold.flush_then(|| {
-                    exit_ctx
-                        .watch_reader
-                        .source_ended(std::time::Instant::now());
-                    log::debug!("Shell exited with code {}", status.code);
-                    #[cfg(forge_shared_terminal)]
-                    if let Some(output) = &exit_ctx.terminal_output {
-                        output.finish(status);
-                    }
-                    for cb in exit_ctx.exited_cbs.borrow().iter() {
-                        cb(status);
-                    }
-                });
-            },
-        )
+            move |status| exit_ctx.handle_reader_exit(status),
+        )?;
+        Ok(None)
     }
 }
 
@@ -17116,7 +17502,7 @@ impl TermView {
         // ── Wire PTY → parser → block events ─────────────────────────────
         let render_backend_for_view: Rc<RefCell<Option<Rc<dyn RenderBackend>>>> =
             Rc::new(RefCell::new(None));
-        {
+        let ordered_reader = {
             let active_rc = active.clone();
             #[cfg(any(test, forge_legacy_renderer))]
             let active_vte_rc = active_vte.clone();
@@ -17308,6 +17694,10 @@ impl TermView {
             };
             *render_backend_for_view.borrow_mut() = Some(backend.clone());
             ReaderCtx {
+                #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+                pending_ordered_read: RefCell::new(None),
+                #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+                closing: Cell::new(false),
                 source_stream_id: uuid::Uuid::new_v4(),
                 backend,
                 #[cfg(forge_shared_terminal)]
@@ -17400,8 +17790,8 @@ impl TermView {
                 #[cfg(any(test, forge_legacy_renderer))]
                 active_vte.as_ref(),
                 first_pty_output.clone(),
-            )?;
-        }
+            )?
+        };
         let render_backend = render_backend_for_view
             .borrow_mut()
             .take()
@@ -18571,6 +18961,7 @@ impl TermView {
         );
 
         let term_view = TermView {
+            ordered_reader,
             input_feedback,
             root,
             pane_header,
@@ -19364,10 +19755,11 @@ impl TermView {
     /// card above the current session. Keeping one helper is what stops that
     /// from happening again. Safe on a pooled widget: `WidgetPool::release`
     /// strips the previous card's controllers before the box is reused.
-    fn mount_rebuilt_block(&self, finished: &FinishedBlock) {
+    fn mount_rebuilt_block(&self, finished: &FinishedBlock, cwd: Option<&str>) {
         if self.root.has_css_class("term-chat-root") {
             finished.set_chat_layout();
         }
+        finished.load_git_context(cwd, &self.block_list, true);
         let colors = self.dynamic_colors.get();
         #[cfg(forge_shared_terminal)]
         let colors = self
@@ -19851,8 +20243,18 @@ impl TermView {
         self.pty_winsize.child_winsize()
     }
 
+    pub(crate) fn finish_in_flight_terminal_read_before_close(&self) {
+        if let Some(reader) = &self.ordered_reader {
+            reader.finish_in_flight_before_close();
+        }
+    }
+
     /// Kill the child process.
     pub fn kill(&self) {
+        self.finish_in_flight_terminal_read_before_close();
+        if let Some(reader) = &self.ordered_reader {
+            reader.cancel();
+        }
         self.pty.kill();
     }
 
@@ -20632,7 +21034,7 @@ impl TermView {
                             .upcast::<gtk4::Widget>()
                     });
                 // Decorate before map-time native command measurement.
-                self.mount_rebuilt_block(&finished);
+                self.mount_rebuilt_block(&finished, block.cwd.as_deref());
                 finished
                     .widget()
                     .insert_before(&self.block_list, Some(&sibling));
@@ -20854,7 +21256,7 @@ impl TermView {
                     finished.widget().remove_css_class("block-bookmarked");
                 }
                 // Decorate before map-time native command measurement.
-                self.mount_rebuilt_block(&finished);
+                self.mount_rebuilt_block(&finished, block.cwd.as_deref());
                 finished
                     .widget()
                     .insert_before(&self.block_list, Some(&sibling));
@@ -23722,7 +24124,7 @@ mod tests {
         );
         // A constructed card has no pane-bound actions yet. Use the same
         // wiring as restored cards so More is sensitive to normal GTK picks.
-        view.mount_rebuilt_block(&card);
+        view.mount_rebuilt_block(&card, None);
         let window = gtk4::Window::builder()
             .default_width(700)
             .default_height(300)
@@ -25033,8 +25435,9 @@ mod tests {
             b"\x1b]133;A\x07$ \x1b]133;B\x07rg --color=always x\r\n\x1b]133;C\x07",
         );
         settle(100);
-        // More cells than the line replay keeps: it stops, keeping the head.
-        let mut log = b"\x1b[31mstart\x1b[0m\r\n".to_vec();
+        // A cursor edit selects bounded replay even when the remaining log is
+        // append-only. Once its grid fills, the replay keeps just the head.
+        let mut log = b"\x1b[2K\x1b[31mstart\x1b[0m\r\n".to_vec();
         for line in 0..20_000 {
             log.extend_from_slice(
                 format!("{line:06} a coloured log line long enough to fill the replay budget\r\n")
@@ -31491,6 +31894,10 @@ mod tests {
             };
 
             let ctx = ReaderCtx {
+                #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+                pending_ordered_read: RefCell::new(None),
+                #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+                closing: Cell::new(false),
                 source_stream_id: uuid::Uuid::new_v4(),
                 backend: backend.clone(),
                 #[cfg(forge_shared_terminal)]

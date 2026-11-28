@@ -101,6 +101,20 @@ class PinTests(unittest.TestCase):
                         dev.replace(self.revision, self.stale_revision, 1))
         self.assert_rejected("test and runtime core pins differ")
 
+    def test_runtime_manifest_pin_drift_is_rejected(self):
+        path = self.root / "Cargo.toml"
+        before, runtime = path.read_text().split("jterm_runtime = {", 1)
+        path.write_text(before + "jterm_runtime = {" +
+                        runtime.replace(self.revision, self.stale_revision, 1))
+        self.assert_rejected("jterm_runtime pin differs from Core")
+
+    def test_runtime_lock_pin_drift_is_rejected(self):
+        path = self.root / "Cargo.lock"
+        before, runtime = path.read_text().split('name = "jterm_runtime"', 1)
+        path.write_text(before + 'name = "jterm_runtime"' +
+                        runtime.replace(self.revision, self.stale_revision, 1))
+        self.assert_rejected("locked jterm_runtime source differs from Core")
+
     def test_sibling_override_is_rejected(self):
         (self.root / ".cargo/config.toml").write_text(
             '[patch."https://github.com/beamiter/jterm_core.git"]\n'

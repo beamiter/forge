@@ -7,7 +7,8 @@ use crate::config::{SidebarView, TabPlacement, TerminalMode};
 use gtk4::prelude::*;
 use gtk4::{glib, Orientation};
 use jterm_core::developer_workspace as token;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 #[path = "navigation_drawer.rs"]
 mod navigation_drawer;
 
@@ -15,6 +16,23 @@ const INSPECTOR_CHROME_KEY: &str = "forge-reference-inspector-chrome";
 const OBSERVED_INSPECTOR_KEY: &str = "forge-observed-inspector-model";
 const REVIEW_TASK_KEY: &str = "forge-reference-review-task";
 const COMPOSER_CONTROL_HEIGHT: f64 = 22.0;
+const HIDDEN_WINDOW_STATES: gtk4::gdk::ToplevelState =
+    gtk4::gdk::ToplevelState::MINIMIZED.union(gtk4::gdk::ToplevelState::SUSPENDED);
+
+fn window_toplevel(window: &impl IsA<gtk4::Window>) -> Option<gtk4::gdk::Toplevel> {
+    let window: &gtk4::Window = window.as_ref();
+    window
+        .surface()
+        .and_then(|surface| surface.dynamic_cast::<gtk4::gdk::Toplevel>().ok())
+}
+
+pub(crate) fn workspace_window_visible(window: &impl IsA<gtk4::Window>) -> bool {
+    let window: &gtk4::Window = window.as_ref();
+    // X11 can keep both the GtkWindow and its surface mapped while iconified.
+    window.is_mapped()
+        && window_toplevel(window)
+            .is_none_or(|toplevel| !toplevel.state().intersects(HIDDEN_WINDOW_STATES))
+}
 
 fn composer_control_height(scale: f64) -> i32 {
     COMPOSER_CONTROL_HEIGHT.max(14.0 * scale + 6.0).ceil() as i32
@@ -1319,6 +1337,72 @@ fn context_directory(
     .then(|| path.into())
 }
 
+fn local_git_directory(private: bool, remote: bool, directory: Option<&str>) -> Option<&str> {
+    if private || remote {
+        return None;
+    }
+    directory.filter(|path| std::path::Path::new(path).is_absolute())
+}
+
+type RefreshContext = dyn Fn(bool);
+
+#[derive(Default)]
+struct WorkspaceBranch {
+    directory: Option<String>,
+    result: Option<Option<String>>,
+    pending: bool,
+    refresh_context: Option<Weak<RefreshContext>>,
+}
+
+impl WorkspaceBranch {
+    fn observe(
+        lookup: &Rc<RefCell<Self>>,
+        directory: Option<&str>,
+        poll: bool,
+    ) -> Option<Option<String>> {
+        let mut current = lookup.borrow_mut();
+        let changed = current.directory.as_deref() != directory;
+        if changed {
+            current.directory = directory.map(str::to_owned);
+            current.result = None;
+        }
+        if let Some(directory) = directory.filter(|_| (changed || poll) && !current.pending) {
+            current.pending = true;
+            let lookup = Rc::downgrade(lookup);
+            let directory = directory.to_owned();
+            glib::spawn_future_local(async move {
+                let result = gtk4::gio::spawn_blocking(move || {
+                    let branch = crate::block_view::reference_workspace_branch(&directory);
+                    (directory, branch)
+                })
+                .await;
+                let Some(lookup) = lookup.upgrade() else {
+                    return;
+                };
+                let refresh = {
+                    let mut current = lookup.borrow_mut();
+                    current.pending = false;
+                    let Ok((directory, branch)) = result else {
+                        return;
+                    };
+                    if current.directory.as_deref() != Some(directory.as_str())
+                        || current.result.as_ref() == Some(&branch)
+                    {
+                        return;
+                    }
+                    current.result = Some(branch);
+                    current.refresh_context.as_ref().and_then(Weak::upgrade)
+                };
+                if let Some(refresh) = refresh {
+                    // Revalidate the active pane before displaying the result.
+                    refresh(false);
+                }
+            });
+        }
+        current.result.clone()
+    }
+}
+
 fn set_context_value(stack: &gtk4::Stack, key: &str, value: &str) {
     if let Some(page) = stack.child_by_name("context") {
         if let Some(label) = widget_with_class_any(&page, &format!("reference-context-{key}"))
@@ -1330,6 +1414,17 @@ fn set_context_value(stack: &gtk4::Stack, key: &str, value: &str) {
                 label.set_tooltip_text(Some(&safe));
             }
         }
+    }
+}
+
+fn update_context_label(label: &gtk4::Label, text: &str, tooltip: Option<&str>) {
+    if label.text().as_str() != text {
+        label.set_text(text);
+    }
+    // GTK can query the X11 pointer when resetting a mapped widget's tooltip.
+    let tooltip = tooltip.filter(|text| !text.is_empty());
+    if label.tooltip_text().as_deref() != tooltip {
+        label.set_tooltip_text(tooltip);
     }
 }
 
@@ -2812,17 +2907,22 @@ pub(crate) fn install(
     glib::idle_add_local_once(move || refresh_presentation());
     let context_path = context_label(&ui.side_stack);
     let ui_for_context = Rc::downgrade(ui);
-    let refresh_context: Rc<dyn Fn()> = Rc::new(move || {
+    let branch_lookup = Rc::new(RefCell::new(WorkspaceBranch::default()));
+    let branch_for_context = branch_lookup.clone();
+    let refresh_context: Rc<RefreshContext> = Rc::new(move |poll_branch| {
         let Some(ui) = ui_for_context.upgrade() else {
             return;
         };
+        if !workspace_window_visible(&ui.window) {
+            return;
+        }
         if let Some(button) = &gated_agent_button {
             button.set_sensitive(ui.config.borrow().agent_tasks_enabled);
         }
         refresh_task_overview(&ui);
         if let Some(leaf) = ui.current_pane_leaf() {
             let private = private_session(&ui);
-            let remote = ui.current_pane_leaf().is_some_and(|leaf| leaf.is_remote());
+            let remote = leaf.is_remote();
             let directory = session_directory(&ui);
             let cwd = if private {
                 "Private session".to_string()
@@ -2841,20 +2941,14 @@ pub(crate) fn install(
                     .map(|value| jterm_core::review_input::safe_inline_display(value, 128))
                     .unwrap_or_else(|| "Local workspace".into())
             };
-            workspace_name.set_text(&name);
-            workspace_name.set_tooltip_text(Some(&safe));
-            let branch = if private || remote || directory.is_none() {
-                None
-            } else {
-                crate::block_view::reference_workspace_branch(&cwd)
-            };
-            workspace_branch.set_text(branch.as_deref().unwrap_or("—"));
-            workspace_branch.set_tooltip_text(branch.as_deref());
-            path.set_text(&safe);
-            path.set_tooltip_text(Some(&safe));
+            update_context_label(&workspace_name, &name, Some(&safe));
+            let git_directory = local_git_directory(private, remote, directory.as_deref());
+            let branch = WorkspaceBranch::observe(&branch_for_context, git_directory, poll_branch);
+            let branch_name = branch.as_ref().and_then(|branch| branch.as_deref());
+            update_context_label(&workspace_branch, branch_name.unwrap_or("—"), branch_name);
+            update_context_label(&path, &safe, Some(&safe));
             if let Some(context_path) = &context_path {
-                context_path.set_text(&safe);
-                context_path.set_tooltip_text(Some(&safe));
+                update_context_label(context_path, &safe, Some(&safe));
             }
             let title = ui
                 .notebook
@@ -2880,8 +2974,10 @@ pub(crate) fn install(
                     "Hidden for private session"
                 } else if remote {
                     "Available in the remote terminal"
+                } else if git_directory.is_some() && branch.is_none() {
+                    "—"
                 } else {
-                    branch.as_deref().unwrap_or("Not a Git workspace")
+                    branch_name.unwrap_or("Not a Git workspace")
                 },
             );
             set_context_value(
@@ -2945,14 +3041,12 @@ pub(crate) fn install(
                 }
             }
         } else {
-            workspace_name.set_text("No terminal selected");
-            workspace_name.set_tooltip_text(None);
-            workspace_branch.set_text("—");
-            workspace_branch.set_tooltip_text(None);
+            WorkspaceBranch::observe(&branch_for_context, None, poll_branch);
+            update_context_label(&workspace_name, "No terminal selected", None);
+            update_context_label(&workspace_branch, "—", None);
             path.set_text("No terminal selected");
             if let Some(context_path) = &context_path {
-                context_path.set_text("No terminal selected");
-                context_path.set_tooltip_text(None);
+                update_context_label(context_path, "No terminal selected", None);
             }
             for key in [
                 "session",
@@ -2976,21 +3070,60 @@ pub(crate) fn install(
             }
         }
     });
+    branch_lookup.borrow_mut().refresh_context = Some(Rc::downgrade(&refresh_context));
     let refresh_for_switch = refresh_context.clone();
     ui.notebook.connect_switch_page(move |_, _, _| {
         let refresh = refresh_for_switch.clone();
-        glib::idle_add_local_once(move || refresh());
+        glib::idle_add_local_once(move || refresh(false));
     });
     let refresh_for_title = refresh_context.clone();
-    ui.window.connect_title_notify(move |_| refresh_for_title());
-    let refresh_for_initial = refresh_context.clone();
-    glib::idle_add_local_once(move || refresh_for_initial());
+    ui.window
+        .connect_title_notify(move |_| refresh_for_title(false));
+    let context_on_show = refresh_context.clone();
+    let ui_on_show = Rc::downgrade(ui);
+    let queued = Rc::new(Cell::new(false));
+    let wake = Rc::new(move || {
+        if queued.replace(true) {
+            return;
+        }
+        let queued = queued.clone();
+        let ui_on_show = ui_on_show.clone();
+        let context_on_show = context_on_show.clone();
+        glib::idle_add_local_once(move || {
+            queued.set(false);
+            let Some(ui) = ui_on_show.upgrade() else {
+                return;
+            };
+            if !workspace_window_visible(&ui.window) {
+                return;
+            }
+            ui.refresh_pane_headers();
+            ui.refresh_tab_process_indicators();
+            ui.refresh_bottom_bar();
+            context_on_show(true);
+        });
+    });
+    let wake_on_map = wake.clone();
+    ui.window.connect_map(move |_| wake_on_map());
+    ui.window.connect_realize(move |window| {
+        let Some(toplevel) = window_toplevel(window) else {
+            return;
+        };
+        let was_hidden = Cell::new(toplevel.state().intersects(HIDDEN_WINDOW_STATES));
+        let wake = wake.clone();
+        toplevel.connect_state_notify(move |toplevel| {
+            let hidden = toplevel.state().intersects(HIDDEN_WINDOW_STATES);
+            if was_hidden.replace(hidden) && !hidden {
+                wake();
+            }
+        });
+    });
     let ui_for_poll = Rc::downgrade(ui);
     glib::timeout_add_seconds_local(1, move || {
         if ui_for_poll.upgrade().is_none() {
             return glib::ControlFlow::Break;
         }
-        refresh_context();
+        refresh_context(true);
         glib::ControlFlow::Continue
     });
     if let Some(trace) = std::env::var_os("FORGE_REFERENCE_KEY_TRACE") {

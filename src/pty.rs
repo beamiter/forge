@@ -74,7 +74,7 @@ const CHILD_REAP_ESCALATION_AFTER: std::time::Duration = std::time::Duration::fr
 
 pub struct OwnedPty {
     #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-    shared_session: Option<jterm_gtk_view::PreparedPtySession>,
+    shared_session: Option<crate::ordered_pty::PreparedPtySession>,
     master: std::sync::Arc<std::sync::Mutex<Option<OwnedFd>>>,
     /// Terminal input is written by a dedicated worker. A full PTY kernel buffer
     /// therefore backpressures that worker rather than GTK's main thread.
@@ -996,7 +996,7 @@ impl OwnedPty {
                 #[cfg(all(forge_shared_terminal, target_os = "linux"))]
                 let (master, shared_session) = if use_shared_session {
                     let reap = Arc::clone(&guard);
-                    let session = jterm_gtk_view::PreparedPtySession::start(
+                    let session = crate::ordered_pty::PreparedPtySession::start(
                         master,
                         Arc::clone(&lifecycle),
                         TERMINAL_ESCALATION,
@@ -1448,6 +1448,21 @@ impl OwnedPty {
         if let Ok(mut sender) = self.input_tx.lock() {
             sender.take();
         }
+    }
+
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    pub(crate) fn start_ordered_reader<F>(
+        &self,
+        output: impl FnMut(Vec<u8>, Option<std::time::Instant>) -> F + 'static,
+        on_exit: impl FnOnce(PtyExit) + 'static,
+    ) -> io::Result<glib::JoinHandle<()>>
+    where
+        F: std::future::Future<Output = ()> + 'static,
+    {
+        self.shared_session
+            .as_ref()
+            .ok_or(io::ErrorKind::Unsupported)?
+            .attach_ordered(output, on_exit)
     }
 
     pub(crate) fn start_stamped_reader(

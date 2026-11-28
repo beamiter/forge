@@ -345,8 +345,12 @@ impl PaneLeaf {
     }
 
     pub(crate) fn is_remote(&self) -> bool {
+        Self::widget_is_remote(&self.root_widget())
+    }
+
+    pub(crate) fn widget_is_remote(widget: &gtk4::Widget) -> bool {
         unsafe {
-            self.root_widget()
+            widget
                 .data::<bool>(PANE_REMOTE_DATA_KEY)
                 .is_some_and(|value| *value.as_ref())
         }

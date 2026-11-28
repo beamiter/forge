@@ -81,6 +81,7 @@ pub(crate) struct SelectionFeedHold {
     /// flush: VTE clears the old selection on press before growing the new one.
     dragging: Cell<bool>,
     parked: RefCell<Vec<u8>>,
+    parsed_prefix: RefCell<Option<Box<dyn FnOnce()>>>,
     flush_cb: RefCell<Option<FlushFn>>,
     /// Fires with `true` when the first chunk is actually parked (not on
     /// every drag — a plain click must not flash the indicator) and `false`
@@ -96,6 +97,7 @@ impl SelectionFeedHold {
             holding: Cell::new(false),
             dragging: Cell::new(false),
             parked: RefCell::new(Vec::new()),
+            parsed_prefix: RefCell::new(None),
             flush_cb: RefCell::new(None),
             state_cb: RefCell::new(None),
             release_cb: RefCell::new(None),
@@ -207,6 +209,28 @@ impl SelectionFeedHold {
         }
     }
 
+    pub(super) fn is_holding(&self) -> bool {
+        self.holding.get()
+    }
+
+    /// One suffix from an in-flight reader batch precedes subsequently parked
+    /// raw reads. Releasing the selection runs both in that order.
+    pub(super) fn park_parsed_prefix(&self, resume: impl FnOnce() + 'static) {
+        debug_assert!(self.is_holding());
+        let previous = self.parsed_prefix.replace(Some(Box::new(resume)));
+        debug_assert!(previous.is_none());
+        if self.parked.borrow().is_empty() {
+            self.notify_state(true);
+        }
+    }
+
+    pub(super) fn discard_on_close(&self) {
+        self.holding.set(false);
+        self.dragging.set(false);
+        self.parked.borrow_mut().clear();
+        self.parsed_prefix.borrow_mut().take();
+    }
+
     /// Park `data` if a hold is active. Returns true when the chunk was
     /// consumed (the caller must not process it); the overflow path has then
     /// already flushed everything, this chunk included, in arrival order.
@@ -216,7 +240,7 @@ impl SelectionFeedHold {
         }
         let (first_park, overflow) = {
             let mut parked = self.parked.borrow_mut();
-            let was_empty = parked.is_empty();
+            let was_empty = parked.is_empty() && self.parsed_prefix.borrow().is_none();
             parked.extend_from_slice(data);
             (
                 was_empty && !parked.is_empty(),
@@ -245,16 +269,22 @@ impl SelectionFeedHold {
             return;
         }
         let parked = std::mem::take(&mut *self.parked.borrow_mut());
+        let prefix = self.parsed_prefix.borrow_mut().take();
         if let Some(released) = self.release_cb.borrow().as_ref() {
             released();
         }
-        if parked.is_empty() {
+        if parked.is_empty() && prefix.is_none() {
             self.notify_watch(false);
             return;
         }
         self.notify_state(false);
-        if let Some(flush) = self.flush_cb.borrow().as_ref() {
-            flush(parked);
+        if let Some(prefix) = prefix {
+            prefix();
+        }
+        if !parked.is_empty() {
+            if let Some(flush) = self.flush_cb.borrow().as_ref() {
+                flush(parked);
+            }
         }
         // Replay cannot become a fresh observation, including synchronous fanout.
         self.notify_watch(false);

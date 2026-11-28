@@ -195,6 +195,7 @@ struct State {
     pango_context_id: usize,
     revision: u64,
     pending_frames: crate::gtk_presentation::PendingFrames<FrameDomain>,
+    presentation_retry: crate::gtk_presentation::PresentationRetry,
     frame_sequence: crate::gtk_presentation::FrameSequence<FrameDomain>,
     frame_clock_binding: Option<FrameClockBinding>,
     surface_lease: crate::gtk_presentation::SurfaceLease<gtk::gdk::Surface>,
@@ -243,6 +244,7 @@ fn refresh_frame_clock(state: &Rc<RefCell<State>>, overlay: &gtk::Overlay, body:
         return;
     }
     s.pending_frames.clear();
+    s.presentation_retry = crate::gtk_presentation::PresentationRetry::default();
     s.frame_clock_binding = None;
     s.geometry.0 = -1;
     s.geometry.1 = -1;
@@ -406,6 +408,7 @@ pub(crate) fn install_with_handoffs(
         pango_context_id: 0,
         revision: 0,
         pending_frames: crate::gtk_presentation::PendingFrames::default(),
+        presentation_retry: crate::gtk_presentation::PresentationRetry::default(),
         frame_sequence: crate::gtk_presentation::FrameSequence::default(),
         frame_clock_binding: None,
         surface_lease: crate::gtk_presentation::SurfaceLease::default(),
@@ -1495,9 +1498,7 @@ pub(crate) fn install_with_handoffs(
         if !visible {
             body.set_visible(false);
             s.next = None;
-            if s.client.gate.pending_retirement() {
-                overlay.queue_draw();
-            }
+            s.queue_presentation_probe(&overlay, false, now);
             return gtk::glib::ControlFlow::Continue;
         }
         let Some(surface) = s
@@ -1533,11 +1534,7 @@ pub(crate) fn install_with_handoffs(
             }
             body.set_visible(true);
         }
-        if s.client.gate.body_presentation_pending() {
-            // Retry an actual native frame after unavailable/evicted timing,
-            // including static motion. The timer itself supplies no proof.
-            overlay.queue_draw();
-        }
+        s.queue_presentation_probe(&overlay, true, now);
         gtk::glib::ControlFlow::Continue
     });
 }
@@ -2772,6 +2769,31 @@ fn capture_one_selection(root: &gtk::Widget) -> Option<(String, String)> {
     found
 }
 impl State {
+    fn queue_presentation_probe(
+        &mut self,
+        overlay: &gtk::Overlay,
+        body_visible: bool,
+        now: Instant,
+    ) {
+        let gate = &self.client.gate;
+        let eligible = self.frame_clock_binding.as_ref().is_some_and(|binding| {
+            body_visible
+                || gate
+                    .pending_retirement_boundary()
+                    .is_some_and(|(token, _)| {
+                        self.surface_lease.can_clear(token, &binding.domain.surface)
+                    })
+        });
+        if !eligible {
+            self.presentation_retry = crate::gtk_presentation::PresentationRetry::default();
+        } else if self
+            .presentation_retry
+            .should_probe(gate, body_visible, now)
+        {
+            overlay.queue_draw();
+        }
+    }
+
     fn prune_shell_panes(&mut self, window: &gtk::Window) -> Vec<String> {
         let mut removed = Vec::new();
         self.shell_panes.retain(|pane, entry| {

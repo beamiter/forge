@@ -2677,7 +2677,7 @@ impl TermView {
                         .and_then(crate::block_view::known_output_notice),
                 );
                 // Decorate before map-time native command measurement.
-                self.mount_rebuilt_block(&finished);
+                self.mount_rebuilt_block(&finished, block.cwd.as_deref());
                 finished
                     .widget()
                     .insert_before(&self.block_list, Some(&sibling));

@@ -144,8 +144,12 @@ impl UiState {
                 .and_then(super::PaneNode::from_widget)
                 .map_or(0, |node| node.leaves().len()),
         });
-        self.window.set_title(Some(&content.window_title));
-        if !self.bottom_bar.get_visible() {
+        if self.window.title().as_deref() != Some(content.window_title.as_str()) {
+            self.window.set_title(Some(&content.window_title));
+        }
+        if !self.bottom_bar.get_visible()
+            || !super::reference_shell::workspace_window_visible(&self.window)
+        {
             return;
         }
         // Never wait for Git on GTK's frame thread. The worker refreshes its

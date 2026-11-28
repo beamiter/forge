@@ -664,9 +664,11 @@ impl SessionRow {
             self.meta.set_text(&meta);
             self.meta.set_tooltip_text(Some(&meta));
         }
-        set_label(&self.cwd, &session.cwd.to_string_lossy());
-        self.cwd
-            .set_tooltip_text(Some(&session.cwd.to_string_lossy()));
+        let cwd = session.cwd.to_string_lossy();
+        if self.cwd.text().as_str() != cwd.as_ref() {
+            self.cwd.set_text(&cwd);
+            self.cwd.set_tooltip_text(Some(&cwd));
+        }
     }
 }
 
@@ -3059,7 +3061,15 @@ fn build(
         if let Some(catalog) = catalog {
             manager.accept_catalog(catalog);
         }
-        if auto_scan {
+        // A quiet discovery scan feeds the onscreen catalog and the desktop
+        // reveal entries for already-bound sessions. Leave receipt and
+        // preflight polling above active even when neither needs a new scan.
+        if auto_scan
+            && (super::reference_shell::workspace_window_visible(&window)
+                || !manager.existing.borrow().is_empty()
+                || manager.activation.borrow().is_some()
+                || manager.confirmation.borrow().is_some())
+        {
             manager.refresh_in_background();
         }
         gtk::glib::ControlFlow::Continue

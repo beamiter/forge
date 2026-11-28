@@ -2420,6 +2420,7 @@ pub fn run() -> glib::ExitCode {
                 // PTYs to drain. Keep their panes and session IDs for the save.
                 ui_for_close_request.quit_draining.set(true);
             }
+            crate::state::finish_block_reads_before_close(&notebook_for_close_request);
             let window_after_drain = window.clone();
             if crate::gtk_process::defer_children(window.upcast_ref(),
                 crate::state::terminal_children(&notebook_for_close_request),
@@ -2542,14 +2543,14 @@ pub fn run() -> glib::ExitCode {
             let ui = Rc::clone(&ui);
             let mut refresh_processes = false;
             glib::timeout_add_seconds_local(1, move || {
-                ui.refresh_pane_headers();
                 ui.poll_file_tree_remote_follow();
-                // Process badges historically refreshed every two seconds.
-                // Keep that cadence while sharing one window timer, so moving
-                // the work out of per-tab sources does not double /proc reads.
-                refresh_processes = !refresh_processes;
-                if !refresh_processes {
-                    ui.refresh_tab_process_indicators();
+                if ui::reference_shell::workspace_window_visible(&ui.window) {
+                    ui.refresh_pane_headers();
+                    // Keep process-badge refreshes on their existing two-second cadence.
+                    refresh_processes = !refresh_processes;
+                    if !refresh_processes {
+                        ui.refresh_tab_process_indicators();
+                    }
                 }
                 // Same poll keeps the bottom bar's running/cwd/grid segments
                 // honest for the focused pane.

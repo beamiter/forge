@@ -1158,11 +1158,17 @@ impl RowWidgets {
             .is_some_and(|popup| popup.is_visible())
         {
             if let Some((button, action)) = &self.pin {
-                button.set_label(if row.pinned { "Unpin" } else { "Pin" });
+                let label = if row.pinned { "Unpin" } else { "Pin" };
+                if button.label().as_deref() != Some(label) {
+                    button.set_label(label);
+                }
                 *action.borrow_mut() = organization_action(row, false);
             }
             if let Some((button, action)) = &self.archive {
-                button.set_label(if row.archived { "Restore" } else { "Archive" });
+                let label = if row.archived { "Restore" } else { "Archive" };
+                if button.label().as_deref() != Some(label) {
+                    button.set_label(label);
+                }
                 *action.borrow_mut() = organization_action(row, true);
             }
         }

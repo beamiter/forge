@@ -21,10 +21,9 @@ thread_local! {
 }
 
 thread_local! {
-    /// Cards are built on the GTK thread only, so this needs no lock. Positive
-    /// entries remember only the HEAD locator: HEAD itself is read for every
-    /// card so a branch switch is visible immediately. Negative entries get a
-    /// short TTL because walking a non-repository path is the expensive miss.
+    /// This cache belongs to each worker thread restoring historical cards.
+    /// Positive entries remember the HEAD locator and read its contents again
+    /// for each restore. Negative lookups get a short TTL.
     static GIT_BRANCH_CACHE: RefCell<GitBranchCache> =
         const { RefCell::new(GitBranchCache::new()) };
 }

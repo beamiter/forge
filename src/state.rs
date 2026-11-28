@@ -1907,6 +1907,24 @@ pub(crate) fn kill_all_terminal_children(notebook: &Notebook) {
     }
 }
 
+/// Finish the decoded PTY read before shutdown stops the child that
+/// still owns its shell-marker boundary.
+pub(crate) fn finish_block_reads_before_close(notebook: &Notebook) {
+    for index in 0..notebook.n_pages() {
+        let Some(page) = notebook.nth_page(Some(index)) else {
+            continue;
+        };
+        let Some(node) = PaneNode::from_widget(&page) else {
+            continue;
+        };
+        for leaf in node.leaves() {
+            if let PaneLeaf::Block(view) = leaf {
+                view.finish_in_flight_terminal_read_before_close();
+            }
+        }
+    }
+}
+
 /// Capture every Block pane before teardown. Exit notification is dispatched
 /// through the GLib loop and may not run before `Application::quit`, while the
 /// pane root intentionally owns its controller through qdata. Relying on either
@@ -1921,6 +1939,7 @@ pub(crate) fn save_all_block_histories(notebook: &Notebook) {
         };
         for leaf in node.leaves() {
             if let PaneLeaf::Block(view) = leaf {
+                view.finish_in_flight_terminal_read_before_close();
                 if let Err(error) = view.save_history() {
                     log::warn!("could not queue Block history before shutdown: {error}");
                 }
