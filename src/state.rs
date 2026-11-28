@@ -1011,8 +1011,7 @@ fn serialize_pane_layout_with_tab_state(
             .or_else(|| pane_leaf.as_ref().and_then(PaneLeaf::working_directory));
         #[cfg(any(test, forge_legacy_renderer))]
         let dir = dir.or_else(|| terminal.as_ref().and_then(terminal_working_directory));
-        let dir = dir
-            .unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| "/".to_string()));
+        let dir = dir.unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| "/".to_string()));
 
         // Prefer the identity attached to this exact leaf. The tab-number map
         // remains a compatibility fallback for older/top-level pages.

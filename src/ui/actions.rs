@@ -177,7 +177,11 @@ impl UiState {
         #[cfg(forge_shared_terminal)]
         if matches!(
             action,
-            Action::Copy | Action::Paste | Action::ToggleSearch | Action::ScrollUp | Action::ScrollDown
+            Action::Copy
+                | Action::Paste
+                | Action::ToggleSearch
+                | Action::ScrollUp
+                | Action::ScrollDown
         ) {
             #[cfg(target_os = "linux")]
             if let Some(PaneLeaf::Shared(view)) = self.current_pane_leaf() {
@@ -317,7 +321,8 @@ impl UiState {
                     ));
                     return;
                 }
-                let root = self.current_local_pane_directory()
+                let root = self
+                    .current_local_pane_directory()
                     .map(std::path::PathBuf::from)
                     .filter(|path| path.is_dir())
                     .or_else(|| std::env::current_dir().ok())

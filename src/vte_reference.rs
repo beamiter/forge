@@ -42,13 +42,15 @@ pub(crate) fn hit(terminal: &Terminal, x: f64, y: f64) -> Option<DelimitedRefere
     let selected_row = (row - first) as usize;
     let col = dx.floor() as usize;
     let rows: Vec<_> = lines.iter().map(String::as_str).collect();
-    detect_delimited_references(&rows).into_iter().find(|reference| {
-        reference.spans.iter().any(|(row, bytes)| {
-            *row == selected_row
-                && (lines[*row][..bytes.start].width()..lines[*row][..bytes.end].width())
-                    .contains(&col)
+    detect_delimited_references(&rows)
+        .into_iter()
+        .find(|reference| {
+            reference.spans.iter().any(|(row, bytes)| {
+                *row == selected_row
+                    && (lines[*row][..bytes.start].width()..lines[*row][..bytes.end].width())
+                        .contains(&col)
+            })
         })
-    })
 }
 
 pub(crate) fn web_match(terminal: &Terminal, x: f64, y: f64) -> Option<String> {

@@ -1147,9 +1147,10 @@ impl PreviewState {
     }
 
     pub(super) fn retire_remote(&self, stack: &gtk4::Stack, force: bool) {
-        let retire = self.current.borrow().as_ref().is_some_and(|panel| {
-            panel.remote.is_some() && (force || !panel.source_is_current())
-        });
+        let retire =
+            self.current.borrow().as_ref().is_some_and(|panel| {
+                panel.remote.is_some() && (force || !panel.source_is_current())
+            });
         if retire {
             self.close(stack);
         }

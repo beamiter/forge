@@ -9269,11 +9269,9 @@ impl ReaderCtx {
         let (mut submitted_command, mut command_source) =
             resolve_command_for_block(meta, &reconstructed_command);
         if !reviewed_identity_matches
-            && external_submission
-                .as_deref()
-                .is_some_and(|approved| {
-                    submitted_command == approved || submitted_command.trim() == approved
-                })
+            && external_submission.as_deref().is_some_and(|approved| {
+                submitted_command == approved || submitted_command.trim() == approved
+            })
         {
             submitted_command = UNAVAILABLE_COMMAND_PLACEHOLDER.to_string();
             // The rendered identity failed the review check: the placeholder
@@ -10584,22 +10582,16 @@ impl RenderBackend for BlockBackend {
     fn cursor_and_rows(&self) -> ((i64, i64), i64) {
         match &self.surface {
             #[cfg(forge_shared_terminal)]
-            BlockSurface::Shared(terminal) => {
-                (terminal.cursor_position(), terminal.row_count())
-            }
+            BlockSurface::Shared(terminal) => (terminal.cursor_position(), terminal.row_count()),
             #[cfg(any(test, forge_legacy_renderer))]
-            BlockSurface::Legacy(terminal) => {
-                (terminal.cursor_position(), terminal.row_count())
-            }
+            BlockSurface::Legacy(terminal) => (terminal.cursor_position(), terminal.row_count()),
         }
     }
 
     fn cursor_position_report(&self) -> (i64, i64) {
         match &self.surface {
             #[cfg(forge_shared_terminal)]
-            BlockSurface::Shared(terminal) => {
-                terminal.cursor_position()
-            }
+            BlockSurface::Shared(terminal) => terminal.cursor_position(),
             #[cfg(any(test, forge_legacy_renderer))]
             BlockSurface::Legacy(terminal) => {
                 // Never turned into a reply: this backend leaves DSR 6 to the live VTE
@@ -10636,9 +10628,7 @@ impl RenderBackend for BlockBackend {
     fn command_capture_anchor(&self, provisional: (i64, i64), anchor_rows: i64) -> (i64, i64) {
         match &self.surface {
             #[cfg(forge_shared_terminal)]
-            BlockSurface::Shared(terminal) => {
-                terminal.prompt_anchor(provisional, anchor_rows)
-            }
+            BlockSurface::Shared(terminal) => terminal.prompt_anchor(provisional, anchor_rows),
             #[cfg(any(test, forge_legacy_renderer))]
             BlockSurface::Legacy(terminal) => {
                 let rows = terminal.row_count();
@@ -10661,13 +10651,9 @@ impl RenderBackend for BlockBackend {
     fn live_column_count(&self) -> i64 {
         match &self.surface {
             #[cfg(forge_shared_terminal)]
-            BlockSurface::Shared(terminal) => {
-                i64::from(terminal.grid_size().0)
-            }
+            BlockSurface::Shared(terminal) => i64::from(terminal.grid_size().0),
             #[cfg(any(test, forge_legacy_renderer))]
-            BlockSurface::Legacy(terminal) => {
-                terminal.column_count()
-            }
+            BlockSurface::Legacy(terminal) => terminal.column_count(),
         }
     }
 
@@ -10685,13 +10671,7 @@ impl RenderBackend for BlockBackend {
             }
             #[cfg(any(test, forge_legacy_renderer))]
             BlockSurface::Legacy(terminal) => {
-                capture_vte_text_range(
-                    terminal,
-                    start_row,
-                    start_col,
-                    end_row,
-                    end_col,
-                )
+                capture_vte_text_range(terminal, start_row, start_col, end_row, end_col)
             }
         }
     }
@@ -12553,8 +12533,7 @@ impl ReaderCtx {
     fn install(
         self,
         pty: &Rc<OwnedPty>,
-        #[cfg(any(test, forge_legacy_renderer))]
-        live_vte: Option<&Terminal>,
+        #[cfg(any(test, forge_legacy_renderer))] live_vte: Option<&Terminal>,
         first_pty_output: Rc<jterm_core::pty_reader::FirstPtyOutput>,
     ) -> io::Result<()> {
         // Selection-hold triggers that live on the VTE itself (selection
@@ -15564,7 +15543,9 @@ impl TermView {
             .map_err(io::Error::other)?;
         #[cfg(all(forge_shared_terminal, target_os = "linux", not(test)))]
         if shared_active.is_none() {
-            return Err(io::Error::other("shared terminal launch supplied no active terminal"));
+            return Err(io::Error::other(
+                "shared terminal launch supplied no active terminal",
+            ));
         }
         let shell_integration_token = pty
             .shell_integration_token()
@@ -16313,7 +16294,9 @@ impl TermView {
                     let state = bstate.get();
                     let idle = matches!(
                         state,
-                        BlockState::Idle | BlockState::CollectingPrompt | BlockState::AwaitingCommand
+                        BlockState::Idle
+                            | BlockState::CollectingPrompt
+                            | BlockState::AwaitingCommand
                     );
                     // Where the prompt sits inside the live grid. With the default
                     // reset it starts at the top of a cleared screen, so the card —
@@ -16401,12 +16384,15 @@ impl TermView {
                                 live_visible_rows(live_rows_high_water.get(), viewport_rows)
                             }
                             BlockState::CollectingOutput | BlockState::PostCommand => {
-                                let output_started = !live_raw_output_for_layout.borrow().is_empty();
-                                if block_mode && output_started && !live_force_full_for_layout.get() {
+                                let output_started =
+                                    !live_raw_output_for_layout.borrow().is_empty();
+                                if block_mode && output_started && !live_force_full_for_layout.get()
+                                {
                                     if let Some(old_origin) = live_cursor_origin.get() {
                                         let cursor = vte.cursor_position().1;
                                         if cursor < old_origin {
-                                            if let Some(displayed_origin) = displayed_live_origin(&vte)
+                                            if let Some(displayed_origin) =
+                                                displayed_live_origin(&vte)
                                             {
                                                 if let Some((origin, high)) =
                                                     developer_block::rebased_cursor_high_water(
@@ -16436,16 +16422,18 @@ impl TermView {
                                         output_started,
                                     )
                                 };
-                                let (visible_rows, next_high_water) = live_visible_rows_for_measurement(
-                                    measured,
-                                    output_started,
-                                    live_force_full_for_layout.get(),
-                                    live_rows_high_water.get(),
-                                    viewport_rows,
-                                );
+                                let (visible_rows, next_high_water) =
+                                    live_visible_rows_for_measurement(
+                                        measured,
+                                        output_started,
+                                        live_force_full_for_layout.get(),
+                                        live_rows_high_water.get(),
+                                        viewport_rows,
+                                    );
                                 // Rows below the cursor-derived extent that already hold
                                 // text belong to the card too (see `lowest_drawn_screen_row`).
-                                let (visible_rows, next_high_water) = match live_cursor_origin.get() {
+                                let (visible_rows, next_high_water) = match live_cursor_origin.get()
+                                {
                                     Some(origin)
                                         if output_started && next_high_water < viewport_rows =>
                                     {
@@ -16500,7 +16488,8 @@ impl TermView {
                                     1
                                 };
                                 let drawn = if editor_budget.is_some() {
-                                    chat::editor_caret_rows(&vte).map_or(drawn, |rows| drawn.max(rows))
+                                    chat::editor_caret_rows(&vte)
+                                        .map_or(drawn, |rows| drawn.max(rows))
                                 } else {
                                     drawn
                                 };
@@ -16545,7 +16534,9 @@ impl TermView {
                         let finished = finished_for_layout.borrow();
                         finished
                             .iter()
-                            .filter_map(|block| block.refit_output_to_viewport().map(|h| (block.id, h)))
+                            .filter_map(|block| {
+                                block.refit_output_to_viewport().map(|h| (block.id, h))
+                            })
                             .collect()
                     };
                     if resized.is_empty() {
@@ -16557,7 +16548,8 @@ impl TermView {
                         failure_marker_redraw_for_layout.as_ref(),
                         |block_data| {
                             for (id, height) in resized {
-                                if let Some(data) = block_data.iter_mut().find(|data| data.id == id) {
+                                if let Some(data) = block_data.iter_mut().find(|data| data.id == id)
+                                {
                                     data.estimated_height = height;
                                 }
                             }
@@ -16756,8 +16748,10 @@ impl TermView {
             Rc::new(RefCell::new(vec![]));
         let pty_synced: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         #[cfg(not(any(test, forge_legacy_renderer)))]
-        let submission_surface: Rc<dyn SubmissionSurface> =
-            shared_active.as_ref().expect("shared live terminal").clone();
+        let submission_surface: Rc<dyn SubmissionSurface> = shared_active
+            .as_ref()
+            .expect("shared live terminal")
+            .clone();
         #[cfg(any(test, forge_legacy_renderer))]
         let submission_surface: Rc<dyn SubmissionSurface> = match &active_vte {
             Some(terminal) => Rc::new(VteSubmissionSurface {
@@ -17220,9 +17214,8 @@ impl TermView {
                     }
                 };
                 #[cfg(not(any(test, forge_legacy_renderer)))]
-                let surface = UnifiedSurface::Shared(
-                    shared_active.clone().expect("shared Unified terminal"),
-                );
+                let surface =
+                    UnifiedSurface::Shared(shared_active.clone().expect("shared Unified terminal"));
                 #[cfg(all(forge_shared_terminal, any(test, forge_legacy_renderer)))]
                 let surface = match shared_active.clone() {
                     Some(shared) => UnifiedSurface::Shared(shared),
@@ -17254,7 +17247,9 @@ impl TermView {
             } else {
                 #[cfg(not(any(test, forge_legacy_renderer)))]
                 let surface = BlockSurface::Shared(
-                    shared_active.clone().expect("shared Block or Chat terminal"),
+                    shared_active
+                        .clone()
+                        .expect("shared Block or Chat terminal"),
                 );
                 #[cfg(all(forge_shared_terminal, any(test, forge_legacy_renderer)))]
                 let surface = match shared_active.clone() {
@@ -18822,8 +18817,9 @@ impl TermView {
     fn install_resize_tick(
         &self,
         chat: Option<&chat::ChatPresentation>,
-        #[cfg(any(test, forge_legacy_renderer))]
-        prompt_resize_reanchor: Option<Rc<PromptResizeReanchor>>,
+        #[cfg(any(test, forge_legacy_renderer))] prompt_resize_reanchor: Option<
+            Rc<PromptResizeReanchor>,
+        >,
     ) {
         #[cfg(not(any(test, forge_legacy_renderer)))]
         self.install_shared_resize_tick(chat);
@@ -19168,28 +19164,26 @@ impl TermView {
                 }
             }
             #[cfg(any(test, forge_legacy_renderer))]
-            blocks::ActiveSurface::Legacy(terminal) => {
-                LiveOrganismSurfaceMetrics {
-                    width,
-                    height: visible_height,
-                    cell_width: cell_width.max(1),
-                    cell_height: cell_height.max(1),
-                    right_gutter: LIVE_ORGANISM_RIGHT_GUTTER,
-                    alt_screen: active.live_organism_alt_screen(),
-                    cursor_row: {
-                                let (_, cursor_row) = terminal.cursor_position();
-                        let top_row = gtk4::prelude::ScrollableExt::vadjustment(terminal)
-                            .map(|adjustment| adjustment.value().floor() as i64)
-                            .unwrap_or(0);
-                        let cell_height = terminal.char_height().max(1);
-                        let visible_rows =
-                            ((visible_height as i64) / cell_height).clamp(1, terminal.row_count().max(1));
-                        cursor_row
-                            .saturating_sub(top_row)
-                            .clamp(0, visible_rows.saturating_sub(1)) as i32
-                    },
-                }
-            }
+            blocks::ActiveSurface::Legacy(terminal) => LiveOrganismSurfaceMetrics {
+                width,
+                height: visible_height,
+                cell_width: cell_width.max(1),
+                cell_height: cell_height.max(1),
+                right_gutter: LIVE_ORGANISM_RIGHT_GUTTER,
+                alt_screen: active.live_organism_alt_screen(),
+                cursor_row: {
+                    let (_, cursor_row) = terminal.cursor_position();
+                    let top_row = gtk4::prelude::ScrollableExt::vadjustment(terminal)
+                        .map(|adjustment| adjustment.value().floor() as i64)
+                        .unwrap_or(0);
+                    let cell_height = terminal.char_height().max(1);
+                    let visible_rows = ((visible_height as i64) / cell_height)
+                        .clamp(1, terminal.row_count().max(1));
+                    cursor_row
+                        .saturating_sub(top_row)
+                        .clamp(0, visible_rows.saturating_sub(1)) as i32
+                },
+            },
         }
     }
 
@@ -19785,21 +19779,19 @@ impl TermView {
         let cursor = terminal.cursor_position();
         let suffix_is_empty = (anchor.0 >= 0 && anchor.1 >= 0)
             .then(|| {
-                let suggestion =
-                    click_cursor::suggestion_rgb(&self.config.borrow().palette);
+                let suggestion = click_cursor::suggestion_rgb(&self.config.borrow().palette);
                 click_cursor::verified_suffix_is_empty(terminal, suggestion)
             })
             .flatten();
         let anchor_to_cursor = visible_editor_text(terminal, anchor);
-        let layout_changed = self.prompt_anchor_rows.get() > 0
-            && rows > 0
-            && self.prompt_anchor_rows.get() != rows;
+        let layout_changed =
+            self.prompt_anchor_rows.get() > 0 && rows > 0 && self.prompt_anchor_rows.get() != rows;
         let local_resize_seen =
             self.prompt_anchor_resize_generation.get() != self.pty_resize_generation.get();
         let current_prefix = visible_row_prefix(terminal, cursor);
         let saved_prefix = self.prompt_anchor_prefix.borrow();
-        let prompt_prefix_matches = !saved_prefix.is_empty()
-            && current_prefix.as_deref() == Some(saved_prefix.as_str());
+        let prompt_prefix_matches =
+            !saved_prefix.is_empty() && current_prefix.as_deref() == Some(saved_prefix.as_str());
         drop(saved_prefix);
         let prompt_reflowed = prompt_layout_reflow_can_reanchor(
             layout_changed,
@@ -19902,7 +19894,9 @@ impl TermView {
             #[cfg(forge_shared_terminal)]
             blocks::ActiveSurface::Shared(terminal) => terminal.embedded().pane().window_title(),
             #[cfg(any(test, forge_legacy_renderer))]
-            blocks::ActiveSurface::Legacy(terminal) => terminal.window_title().map(|title| title.to_string()),
+            blocks::ActiveSurface::Legacy(terminal) => {
+                terminal.window_title().map(|title| title.to_string())
+            }
         }
     }
 
@@ -21307,7 +21301,10 @@ impl TermView {
         let config = self.config.borrow();
         #[cfg(not(any(test, forge_legacy_renderer)))]
         let (requested, scale) = (
-            Some(crate::ui::shared_terminal::SharedPane::scaled_font(&config, config.default_font_scale)),
+            Some(crate::ui::shared_terminal::SharedPane::scaled_font(
+                &config,
+                config.default_font_scale,
+            )),
             config.default_font_scale,
         );
         #[cfg(any(test, forge_legacy_renderer))]

@@ -1048,7 +1048,10 @@ pub(super) fn preview_bytes(host: &RemoteHost, path: &Path, limit: u64) -> io::R
         .to_str()
         .filter(|path| path.starts_with('/'))
         .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Choose an absolute remote path")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose an absolute remote path",
+            )
         })?;
     let max_output = limit
         .checked_add(1)
@@ -3971,13 +3974,11 @@ mod tests {
         std::os::unix::fs::symlink(&file, &file_link).unwrap();
         std::os::unix::fs::symlink(&directory, &directory_link).unwrap();
         let fifo = root.join("fifo");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
 
         let good = probe_locally("preview", &[file.to_str().unwrap(), "4"]);
         assert_eq!(good.status, 0);

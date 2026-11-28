@@ -6510,7 +6510,8 @@ impl UiState {
             else {
                 return;
             };
-            let Some((pane_for_run, page_for_run)) = ui_for_run.workflow_input_target(&pane_for_run)
+            let Some((pane_for_run, page_for_run)) =
+                ui_for_run.workflow_input_target(&pane_for_run)
             else {
                 ui_for_run.toast_overlay.add_toast(adw::Toast::new(
                     "Nothing was inserted: the workflow's original pane is no longer available.",

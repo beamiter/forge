@@ -123,10 +123,16 @@ pub fn read_preview(path: &Path) -> io::Result<PreviewContent> {
     read_source(path).map(PreviewContent::Text)
 }
 
-pub(super) fn read_remote(host: &crate::config::RemoteHost, path: &Path) -> io::Result<PreviewContent> {
+pub(super) fn read_remote(
+    host: &crate::config::RemoteHost,
+    path: &Path,
+) -> io::Result<PreviewContent> {
     if is_image(path) {
-        let bytes =
-            super::remote_fs::preview_bytes(host, path, super::local_preview_image::MAX_IMAGE_BYTES)?;
+        let bytes = super::remote_fs::preview_bytes(
+            host,
+            path,
+            super::local_preview_image::MAX_IMAGE_BYTES,
+        )?;
         return super::local_preview_image::decode(&bytes).map(PreviewContent::Image);
     }
     source_text(super::remote_fs::preview_bytes(host, path, MAX_BYTES)?).map(PreviewContent::Text)

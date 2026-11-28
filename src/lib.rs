@@ -7,7 +7,6 @@ compile_error!("Forge's shared GTK terminal requires the Linux PTY runtime");
 
 mod agent_cli;
 mod composer_geometry;
-mod pane_restore;
 #[cfg(test)]
 mod delimited_reference;
 mod gtk_presentation;
@@ -16,6 +15,7 @@ mod gtk_process;
 mod gtk_spawn;
 mod immersive_command;
 mod link_gesture;
+mod pane_restore;
 
 pub mod agent;
 pub(crate) mod agent_task;

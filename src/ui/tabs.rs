@@ -151,7 +151,9 @@ fn terminal_target_is_attached(
     target: &gtk4::Widget,
 ) -> bool {
     (0..notebook.n_pages()).any(|index| {
-        notebook.nth_page(Some(index)).is_some_and(|page| widget_is_within(target, &page))
+        notebook
+            .nth_page(Some(index))
+            .is_some_and(|page| widget_is_within(target, &page))
     }) || retained_zoom.is_some_and(|(original, zoomed)| {
         widget_is_within(target, original) || widget_is_within(target, zoomed)
     })
@@ -649,7 +651,9 @@ impl UiState {
 
     fn owns_terminal_close_target(&self, target: &gtk4::Widget) -> bool {
         let zoom = self.zoom_state.borrow();
-        let retained = zoom.as_ref().map(|state| (&state.swap.original_page, &state.swap.zoomed_page));
+        let retained = zoom
+            .as_ref()
+            .map(|state| (&state.swap.original_page, &state.swap.zoomed_page));
         terminal_target_is_attached(&self.notebook, retained, target)
     }
 
@@ -1866,9 +1870,10 @@ impl UiState {
             let direct_page = notebook_page_named(&ui.notebook, &format!("tab-{current_tab_num}"))
                 .is_some_and(|page| page == dead_leaf);
             let zoomed_dead_leaf = dead_terminal.as_ref().is_some_and(|terminal| {
-                ui.zoom_state.borrow().as_ref().is_some_and(|state| {
-                    state.zoomed_terminal == *terminal
-                })
+                ui.zoom_state
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|state| state.zoomed_terminal == *terminal)
             });
             if !direct_page || zoomed_dead_leaf {
                 // Reconnect-in-place is a whole-page operation. If the user
@@ -2003,8 +2008,7 @@ impl UiState {
                 working_directory
                     .as_deref()
                     .and_then(|cwd| SharedPane::open_hosted_attachment(&config, shell_argv, cwd))
-            } else if remote.is_none()
-                && matches!(terminal_mode, crate::config::TerminalMode::Vte)
+            } else if remote.is_none() && matches!(terminal_mode, crate::config::TerminalMode::Vte)
             {
                 if argv_override.is_some() {
                     SharedPane::open_explicit(&config, shell_argv, working_directory.as_deref())
@@ -3310,8 +3314,16 @@ mod tests {
         let original = gtk4::Box::new(gtk4::Orientation::Vertical, 0).upcast::<gtk4::Widget>();
         original.downcast_ref::<gtk4::Box>().unwrap().append(&a);
         let zoomed = gtk4::Box::new(gtk4::Orientation::Vertical, 0).upcast::<gtk4::Widget>();
-        assert!(terminal_target_is_attached(&notebook, Some((&original, &zoomed)), &a));
-        assert!(terminal_target_is_attached(&notebook, Some((&original, &zoomed)), &zoomed));
+        assert!(terminal_target_is_attached(
+            &notebook,
+            Some((&original, &zoomed)),
+            &a
+        ));
+        assert!(terminal_target_is_attached(
+            &notebook,
+            Some((&original, &zoomed)),
+            &zoomed
+        ));
         assert!(!terminal_target_is_attached(&notebook, None, &a));
     }
 
@@ -3382,7 +3394,10 @@ mod tests {
             connect_remote_launch_status(&PaneLeaf::Shared(failed), move |status| {
                 observed.borrow_mut().push(status);
             });
-            assert!(matches!(statuses.borrow().as_slice(), [ConnStatus::Disconnected]));
+            assert!(matches!(
+                statuses.borrow().as_slice(),
+                [ConnStatus::Disconnected]
+            ));
         }
     }
 
