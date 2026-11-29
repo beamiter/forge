@@ -103,10 +103,10 @@ Unified 运行中的分区元数据同时受 `max_visible_blocks` 与每 pane 12
 
 Unified 的重启历史保留最近至多 64 个分区，命令、cwd 与输出合计最多 4 MiB，实际 JSON 文件最多 8 MiB（包括转义与元数据）。达到上限时先舍弃较旧输出，再舍弃较旧分区；保留下来的截断提示不会伪装成完整输出。
 
-Kitty 支持刻意限定为 direct `a=T` 静态显示（`i`、`c/r/C`，PNG/RGB/RGBA）与 `a=q`
-探针；`a=t`、`I`、crop/z/relative placement、delete/replacement 返回 `ENOTSUP`。
-Unified 遵守这些单元格坐标；Block 保留既有“图片作为完成卡片附件”的 profile，不保证
-`c/r` 原位坐标或 placement replacement，因此不能当作完整 Kitty placement 实现。
+共享终端可显示 Codex CLI 侧栏的 Kitty PNG，包含分片传输、按单元格定位、窗口缩放后重新定位和关闭时删除。
+在 Codex 全屏会话中，点击回复中的图片链接打开预览，按 `Esc` 关闭。`codex --no-alt-screen`
+将会话保留在主屏历史中，侧栏由 Codex 的全屏界面提供。
+Block 的普通命令图片仍可作为完成卡片附件保存。
 
 ### 实验性 ASCII organism
 

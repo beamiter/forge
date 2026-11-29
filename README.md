@@ -794,21 +794,21 @@ Node installations managed by NVM when a desktop launcher supplies a minimal
 `PATH`. The resolved runtime search path applies only to the new CLI process.
 
 
-### Claude / Codex CLI 会话滚动
+### Codex CLI 侧栏与主屏滚动
 
-本地终端默认让 Claude 使用 classic renderer，并让 Codex 使用
-`--no-alt-screen`，将会话输出保留在主屏历史中。可拖动右侧滑轨向上阅读、
-向下回到最新输出；滚动范围受终端的 scrollback 容量限制。
-运行中的 Codex / Claude 会话也支持直接按 `PageUp` / `PageDown` 翻阅，
-相邻页保留两行上下文；滚轮和翻页沿同一条逐帧轨迹移动，触控板与拖动滑轨
-直接跟随手势。向上阅读时，后续输出不会抢回阅读位置。
+Codex 默认按自己的配置选择屏幕模式。在支持侧栏的 Codex 全屏会话中，点击回复里的图片链接可打开原生预览，
+调整窗口后图片会重新定位，按 `Esc` 可关闭侧栏。此功能适用于 Block、Chat、Unified 和普通终端 pane。
+
+`codex --no-alt-screen` 可将会话输出保留在主屏历史中。用 `JTERM_AGENT_SCROLLBACK=1` 启动 Forge 后，
+新 Codex 会话、任务终端和恢复的会话默认使用这个模式。Claude 默认使用 classic renderer。
+可拖动右侧滑轨向上阅读、向下回到最新输出。滚动范围受终端的 scrollback 容量限制。
+运行中的 Codex / Claude 主屏会话也可按 `PageUp` / `PageDown` 翻阅，或用滚轮、触控板和滑轨
+定位。向上阅读时，后续输出不会抢回阅读位置。
 这些快捷键只接管主屏中的交互会话；全屏编辑器、CLI 的全屏 transcript
 和带修饰键的操作继续交给应用。
-新会话、任务终端和恢复的会话采用相同设置，不改写 CLI 配置文件。
-
-Codex 的兼容入口仅加入子进程 PATH；用户自己的 alias/function 仍有优先权。
+Codex 的主屏兼容入口仅加入子进程 PATH。用户自己的 alias/function 仍有优先权。
 `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=0 claude` 可显式使用 Claude 全屏模式；
-用 `JTERM_AGENT_SCROLLBACK=0` 启动终端可关闭上述兼容默认值。
+用 `JTERM_AGENT_SCROLLBACK=0` 启动 Forge 可关闭这些兼容设置。
 
 Click the **Agent Workspace** heading in the sidebar to show or hide its conversations, filters, and tasks. The setting is saved as `agent_workspace_enabled` (default `true`); terminal navigation, active sessions, drafts, and background work stay in place.
 
