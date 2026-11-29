@@ -6,7 +6,7 @@ use unicode_width::UnicodeWidthStr;
 use vte4::{Format, Terminal, TerminalExt};
 
 use jterm_core::link::{
-    detect_delimited_references, detect_quoted_file_references_with_wrapping, DelimitedReference,
+    detect_delimited_references, detect_explicit_file_references_with_wrapping, DelimitedReference,
 };
 
 const CONTEXT_ROWS: i64 = 7;
@@ -86,11 +86,11 @@ pub(crate) fn hit(terminal: &Terminal, x: f64, y: f64) -> Option<DelimitedRefere
     };
     if rows
         .iter()
-        .any(|row| row.contains(['"', '\'', '`', '「', '“']))
+        .any(|row| row.contains(['"', '\'', '`', '「', '“', '<']))
     {
         let soft_wraps = soft_wraps_at(terminal, first, selected_row, &rows);
         if soft_wraps.contains(&true) {
-            if let Some(reference) = detect_quoted_file_references_with_wrapping(&rows, &soft_wraps)
+            if let Some(reference) = detect_explicit_file_references_with_wrapping(&rows, &soft_wraps)
                 .into_iter()
                 .find(&contains_click)
             {
