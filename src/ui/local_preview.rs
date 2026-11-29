@@ -8,6 +8,7 @@ use super::preview_navigation::{match_background, ImageZoom, Occurrence, SourceM
 use super::PaneLeaf;
 use super::{local_preview_file, local_reference, UiState};
 use gtk4::prelude::*;
+use jterm_core::link::SourceLocation;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -71,7 +72,7 @@ fn host_owns_click(terminal: &vte4::Terminal) -> bool {
     }
 }
 
-type PreviewHit = (gtk4::Widget, PathBuf);
+type PreviewHit = (gtk4::Widget, ReadTarget);
 
 #[cfg(forge_shared_terminal)]
 fn shared_text_at(document: &gtk4::TextView, x: f64, y: f64) -> Option<(String, usize)> {
@@ -101,11 +102,9 @@ fn hit(window: &gtk4::Widget, x: f64, y: f64, plain: bool) -> Option<PreviewHit>
             let point =
                 window.compute_point(document, &gtk4::graphene::Point::new(x as f32, y as f32))?;
             let (text, byte) = shared_text_at(document, point.x().into(), point.y().into())?;
-            let reference = jterm_core::link::document_local_reference_at(&text, byte)?;
-            // Only an explicitly delimited span retains these separators.
-            let explicit_literal =
-                reference.contains(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '`'));
-            return candidate(&reference, explicit_literal).map(|path| (picked, path));
+            let reference = jterm_core::link::document_local_source_at(&text, byte)?;
+            return candidate(&reference.target, reference.delimited)
+                .map(|path| (picked, ReadTarget::terminal(path, reference.location)));
         }
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(terminal) = picked.downcast_ref::<vte4::Terminal>() {
@@ -147,6 +146,7 @@ fn legacy_hit(
         return None;
     }
     let explicit_literal = reference.as_ref().is_some_and(|reference| !reference.web);
+    let location = reference.as_ref().and_then(|reference| reference.location);
     let raw = explicit
         .or_else(|| reference.map(|reference| reference.target))
         .or_else(|| {
@@ -157,7 +157,8 @@ fn legacy_hit(
         });
     let owner = terminal.clone().upcast();
     if let Some(raw) = raw {
-        return candidate(&raw, explicit_literal).map(|path| (owner, path));
+        return candidate(&raw, explicit_literal)
+            .map(|path| (owner, ReadTarget::terminal(path, location)));
     }
     // Click-local probing does not register a competing URL/selection matcher.
     thread_local! {
@@ -169,14 +170,64 @@ fn legacy_hit(
             .check_regex_simple_at(point.x().into(), point.y().into(), &[regex.as_ref()?], 0)
             .first()
             .and_then(|raw| candidate(raw, false))
-            .map(|path| (owner, path))
+            .map(|path| (owner, ReadTarget::terminal(path, None)))
     })
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Exact,
+    LiteralFirst,
+    AtLocation(SourceLocation),
+}
+
+impl ReadMode {
+    fn location(self) -> Option<SourceLocation> {
+        match self {
+            Self::AtLocation(location) => Some(location),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 struct ReadTarget {
     path: PathBuf,
-    source_reference: bool,
+    mode: ReadMode,
+}
+
+impl ReadTarget {
+    fn exact(path: PathBuf) -> Self {
+        Self {
+            path,
+            mode: ReadMode::Exact,
+        }
+    }
+
+    fn terminal(path: PathBuf, location: Option<SourceLocation>) -> Self {
+        Self {
+            path,
+            mode: location.map_or(ReadMode::LiteralFirst, ReadMode::AtLocation),
+        }
+    }
+
+    fn is_terminal_reference(&self) -> bool {
+        !matches!(self.mode, ReadMode::Exact)
+    }
+
+    fn confirmation_target(&self) -> String {
+        let Some(location) = self.mode.location() else {
+            return reader::confirmation_target(&self.path);
+        };
+        let coordinates = match location.column {
+            Some(column) => format!("line {}, column {column} (reported)", location.line),
+            None => format!("line {}", location.line),
+        };
+        format!(
+            "Local source location\n{} ({coordinates})",
+            self.path.display()
+        )
+    }
 }
 
 struct RemotePreviewSource {
@@ -225,7 +276,7 @@ struct PreviewPanel {
     active: Cell<bool>,
     loaded: Cell<bool>,
     loading: Cell<bool>,
-    seek: Cell<Option<(u32, Option<u32>)>>,
+    seek: Cell<Option<(usize, Option<usize>)>>,
     pending_scroll: RefCell<Option<gtk4::TickCallbackId>>,
 }
 
@@ -293,11 +344,12 @@ impl PreviewPanel {
     }
 
     fn new(
-        path: PathBuf,
-        from_terminal: bool,
+        target: ReadTarget,
         remote: Option<RemotePreviewSource>,
         close_preview: impl Fn(&Rc<Self>) + 'static,
     ) -> Rc<Self> {
+        let from_terminal = target.is_terminal_reference();
+        let path = &target.path;
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         root.set_margin_top(8);
         root.set_margin_bottom(8);
@@ -512,10 +564,7 @@ impl PreviewPanel {
             active_match_tag,
             picture,
             image_scroll,
-            target: RefCell::new((!relative).then(|| ReadTarget {
-                path: path.clone(),
-                source_reference: from_terminal,
-            })),
+            target: RefCell::new((!relative).then(|| target.clone())),
             remote,
             active: Cell::new(true),
             loaded: Cell::new(false),
@@ -523,46 +572,48 @@ impl PreviewPanel {
             seek: Cell::new(None),
             pending_scroll: RefCell::new(None),
         });
-        panel.show_path(&path);
+        panel.show_path(path);
         if from_terminal && !relative {
-            panel
-                .disclosure
-                .set_text(&reader::confirmation_target(&path));
+            panel.disclosure.set_text(&target.confirmation_target());
         }
         if relative {
             let weak = Rc::downgrade(&panel);
-            let reference = path.clone();
+            let reference = target.clone();
             panel.directory.connect_changed(move |entry| {
                 if let Some(panel) = weak.upgrade() {
-                    let prepared =
-                        local_preview_file::selected_local_path(&reference, entry.text().as_str());
+                    let prepared = local_preview_file::selected_local_path(
+                        &reference.path,
+                        entry.text().as_str(),
+                    );
                     panel.prepare.set_sensitive(prepared.is_ok());
-                    if let Ok(prepared) = prepared {
-                        panel
-                            .disclosure
-                            .set_text(&reader::confirmation_target(&prepared));
+                    if let Ok(path) = prepared {
+                        let prepared = ReadTarget {
+                            path,
+                            mode: reference.mode,
+                        };
+                        panel.disclosure.set_text(&prepared.confirmation_target());
                     } else {
                         panel.disclosure.set_text("");
                     }
                 }
             });
             let weak = Rc::downgrade(&panel);
+            let reference = target;
             panel.prepare.connect_clicked(move |_| {
                 let Some(panel) = weak.upgrade() else {
                     return;
                 };
                 if panel.target.borrow().is_none() {
-                    if let Ok(target) = local_preview_file::selected_local_path(
-                        &path,
+                    if let Ok(path) = local_preview_file::selected_local_path(
+                        &reference.path,
                         panel.directory.text().as_str(),
                     ) {
-                        panel
-                            .disclosure
-                            .set_text(&reader::confirmation_target(&target));
-                        panel.target.replace(Some(ReadTarget {
-                            path: target,
-                            source_reference: true,
-                        }));
+                        let prepared = ReadTarget {
+                            path,
+                            mode: reference.mode,
+                        };
+                        panel.disclosure.set_text(&prepared.confirmation_target());
+                        panel.target.replace(Some(prepared));
                         panel.directory.set_editable(false);
                         panel.prepare.set_sensitive(false);
                         panel.confirm.set_sensitive(true);
@@ -733,7 +784,7 @@ impl PreviewPanel {
     }
 
     fn selected_line(&self) -> Option<usize> {
-        self.seek.get().map(|(line, _)| line as usize)
+        self.seek.get().map(|(line, _)| line)
     }
 
     fn selected_source_line(&self) -> Option<gtk4::glib::GString> {
@@ -819,7 +870,7 @@ impl PreviewPanel {
             .borrow_mut()
             .step(self.selected_line(), previous);
         if let Some(hit) = hit {
-            self.jump_to(hit.line as u32, None, false);
+            self.jump_to(hit.line, None, false);
             self.update_active_match();
             self.scroll_to_line(
                 (hit.line - 1) as i32,
@@ -872,7 +923,7 @@ impl PreviewPanel {
                     }
                 }
                 let _reader = ReleaseReader;
-                let result = if target.source_reference {
+                let result = if matches!(target.mode, ReadMode::LiteralFirst) {
                     reader::read_reference(&target.path)
                 } else {
                     let content = match remote_host {
@@ -882,7 +933,7 @@ impl PreviewPanel {
                     content.map(|content| LoadedPreview {
                         path: target.path,
                         content,
-                        location: None,
+                        location: target.mode.location(),
                     })
                 };
                 let _ = tx.send(result);
@@ -954,10 +1005,7 @@ impl PreviewPanel {
         self.show_path(&preview.path);
         self.loaded.set(true);
         self.copy_path.set_sensitive(true);
-        self.target.replace(Some(ReadTarget {
-            path: preview.path,
-            source_reference: false,
-        }));
+        self.target.replace(Some(ReadTarget::exact(preview.path)));
         self.body.set_visible(true);
         match preview.content {
             PreviewContent::Text(source) => {
@@ -989,12 +1037,7 @@ impl PreviewPanel {
                 }
                 let target = preview
                     .location
-                    .map(|location| {
-                        (
-                            location.line.get(),
-                            location.column.map(|column| column.get()),
-                        )
-                    })
+                    .map(|location| (location.line, location.column))
                     .or(self.seek.get());
                 if source.is_empty() {
                     self.show_status("Empty file");
@@ -1043,7 +1086,7 @@ impl PreviewPanel {
         }
         match self.line.text().trim().parse() {
             Ok(line) => {
-                if (1..=self.text.buffer().line_count() as u32).contains(&line) {
+                if (1..=self.text.buffer().line_count() as usize).contains(&line) {
                     self.matches.borrow_mut().clear_active();
                     self.update_active_match();
                 }
@@ -1053,9 +1096,9 @@ impl PreviewPanel {
         }
     }
 
-    fn jump_to(&self, line: u32, column: Option<u32>, reveal: bool) {
+    fn jump_to(&self, line: usize, column: Option<usize>, reveal: bool) {
         let buffer = self.text.buffer();
-        let count = buffer.line_count() as u32;
+        let count = buffer.line_count() as usize;
         let location = match column {
             Some(column) => format!("Line {line}, column {column} (reported)"),
             None => format!("Line {line}"),
@@ -1194,10 +1237,10 @@ impl PreviewState {
     fn present(
         self: &Rc<Self>,
         stack: &gtk4::Stack,
-        path: PathBuf,
-        from_terminal: bool,
+        target: ReadTarget,
         remote: Option<RemotePreviewSource>,
     ) -> Rc<PreviewPanel> {
+        let from_terminal = target.is_terminal_reference();
         if stack.visible_child_name().as_deref() != Some(PAGE) {
             *self.previous.borrow_mut() = stack
                 .visible_child_name()
@@ -1212,7 +1255,7 @@ impl PreviewState {
         }
         let weak_state = Rc::downgrade(self);
         let weak_stack = stack.downgrade();
-        let panel = PreviewPanel::new(path, from_terminal, remote, move |panel| {
+        let panel = PreviewPanel::new(target, remote, move |panel| {
             if let (Some(state), Some(stack)) = (weak_state.upgrade(), weak_stack.upgrade()) {
                 let still_current = state
                     .current
@@ -1267,17 +1310,15 @@ impl PreviewState {
 }
 
 impl UiState {
-    fn show_terminal_file_preview(&self, origin: &gtk4::Widget, path: PathBuf) {
-        let panel = self
-            .local_preview
-            .present(&self.side_stack, path, true, None);
+    fn show_terminal_file_preview(&self, origin: &gtk4::Widget, target: ReadTarget) {
+        let panel = self.local_preview.present(&self.side_stack, target, None);
         panel.focus_origin.set(Some(origin));
         super::reference_shell::sync_inspector(self, true);
     }
 
     pub(crate) fn preview_file_tree_path(&self, path: PathBuf) {
         self.local_preview
-            .present(&self.side_stack, path, false, None);
+            .present(&self.side_stack, ReadTarget::exact(path), None);
         super::reference_shell::sync_inspector(self, true);
     }
 
@@ -1294,7 +1335,7 @@ impl UiState {
             is_current: Box::new(is_current),
         };
         self.local_preview
-            .present(&self.side_stack, path, false, Some(remote));
+            .present(&self.side_stack, ReadTarget::exact(path), Some(remote));
         super::reference_shell::sync_inspector(self, true);
     }
 
@@ -1305,9 +1346,9 @@ impl UiState {
         crate::link_gesture::install(
             &self.window,
             move |x, y| hit(weak_ui.upgrade()?.window.upcast_ref(), x, y, false),
-            move |(screen, path)| {
+            move |(screen, target)| {
                 if let Some(ui) = weak_owner.upgrade() {
-                    ui.show_terminal_file_preview(&screen, path);
+                    ui.show_terminal_file_preview(&screen, target);
                 }
             },
         );
@@ -1316,7 +1357,7 @@ impl UiState {
         crate::link_gesture::observe_plain_click(
             &self.window,
             move |x, y| hit(weak_ui.upgrade()?.window.upcast_ref(), x, y, true),
-            move |(screen, path)| {
+            move |(screen, target)| {
                 let weak_owner = weak_owner.clone();
                 gtk4::glib::idle_add_local_once(move || {
                     if screen.is_mapped()
@@ -1325,7 +1366,7 @@ impl UiState {
                             .is_some_and(|text| text.buffer().has_selection())
                     {
                         if let Some(ui) = weak_owner.upgrade() {
-                            ui.show_terminal_file_preview(&screen, path);
+                            ui.show_terminal_file_preview(&screen, target);
                         }
                     }
                 });
@@ -1428,7 +1469,7 @@ mod tests {
         };
 
         let reference = fixture.join("source.rs:1400:3");
-        state.present(&stack, reference.clone(), true, None);
+        state.present(&stack, ReadTarget::terminal(reference.clone(), None), None);
         let panel = state.current.borrow().as_ref().unwrap().clone();
         assert!(panel.approval.is_visible() && !panel.loading.get());
         panel.confirm.emit_clicked();
@@ -1506,7 +1547,7 @@ mod tests {
         assert_eq!(panel.target.borrow().as_ref().unwrap().path, path);
         assert_eq!(panel.text.buffer().line_count(), 1602);
 
-        state.present(&stack, reference, false, None);
+        state.present(&stack, ReadTarget::exact(reference), None);
         let exact = state.current.borrow().as_ref().unwrap().clone();
         wait("exact filename read", &|| exact.loaded.get());
         assert_eq!(exact.text.buffer().line_count(), 1);
@@ -1517,7 +1558,7 @@ mod tests {
         image::RgbaImage::from_pixel(640, 480, image::Rgba([24, 80, 130, 255]))
             .save(&image_path)
             .unwrap();
-        state.present(&stack, image_path, false, None);
+        state.present(&stack, ReadTarget::exact(image_path), None);
         let image = state.current.borrow().as_ref().unwrap().clone();
         wait("image read", &|| image.loaded.get());
         assert_eq!(image.status.text(), "640 × 480 pixels");

@@ -1,4 +1,5 @@
 //! Bounded, nonexecuting local source preview. Caller must obtain local-file intent.
+use jterm_core::link::SourceLocation;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -50,7 +51,7 @@ pub enum PreviewContent {
 pub struct LocatedPreviewContent {
     pub content: PreviewContent,
     pub path: std::path::PathBuf,
-    pub location: Option<super::local_reference::SourceLocationCandidate>,
+    pub location: Option<SourceLocation>,
 }
 
 /// Pure disclosure; never probes either candidate before user confirmation.
@@ -102,7 +103,10 @@ fn read_reference_with(
             Ok(LocatedPreviewContent {
                 content,
                 path: target,
-                location: Some(location),
+                location: Some(SourceLocation {
+                    line: location.line.get() as usize,
+                    column: location.column.map(|column| column.get() as usize),
+                }),
             })
         }
         Err(error) => Err(error),
@@ -351,7 +355,7 @@ mod tests {
         std::fs::remove_file(&exact).unwrap();
         let result = read_reference(&exact).unwrap();
         assert_eq!(result.path, base);
-        assert_eq!(result.location.unwrap().line.get(), 12);
+        assert_eq!(result.location.unwrap().line, 12);
         assert!(matches!(result.content, PreviewContent::Text(s) if s == "BASE"));
         std::os::unix::fs::symlink(&base, &exact).unwrap();
         assert!(read_reference(&exact).is_err());
