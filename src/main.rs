@@ -1618,6 +1618,16 @@ pub fn run() -> glib::ExitCode {
         ui::desktop_sessions::install(&ui);
         {
             let owner = Rc::downgrade(&ui);
+            ui.workspace_navigation.root.connect_map(move |_| {
+                // Mapping can happen inside another UI update (e.g. a sidebar rehost).
+                let owner = owner.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(ui) = owner.upgrade().filter(|ui| ui.workspace_navigation.root.is_mapped()) {
+                        ui.sync_workspace_navigation();
+                    }
+                });
+            });
+            let owner = Rc::downgrade(&ui);
             glib::timeout_add_local(std::time::Duration::from_millis(500), move || {
                 let Some(ui) = owner.upgrade() else { return glib::ControlFlow::Break; };
                 ui.sync_workspace_navigation();

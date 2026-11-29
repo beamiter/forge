@@ -555,6 +555,10 @@ struct SessionRow {
     key: String,
     row: gtk::ListBoxRow,
     checked: gtk::CheckButton,
+    labels: Option<SessionRowLabels>,
+}
+
+struct SessionRowLabels {
     title: gtk::Label,
     meta: gtk::Label,
     cwd: gtk::Label,
@@ -567,8 +571,23 @@ fn set_label(label: &gtk::Label, value: &str) {
 }
 
 impl SessionRow {
-    fn new(session: &AgentSession) -> Self {
+    fn new(session: &AgentSession, embedded: bool) -> Self {
         let row = gtk::ListBoxRow::new();
+        let checked = gtk::CheckButton::new();
+        // The embedded list only tracks selection and batch identities.
+        // Navigation owns the rows the user actually sees.
+        let labels = (!embedded).then(|| SessionRowLabels::new(&row, &checked));
+        Self {
+            key: identity(session),
+            row,
+            checked,
+            labels,
+        }
+    }
+}
+
+impl SessionRowLabels {
+    fn new(row: &gtk::ListBoxRow, checked: &gtk::CheckButton) -> Self {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
         content.set_margin_top(10);
         content.set_margin_bottom(10);
@@ -589,7 +608,6 @@ impl SessionRow {
         content.append(&title);
         content.append(&meta);
         content.append(&cwd);
-        let checked = gtk::CheckButton::new();
         checked.set_valign(gtk::Align::Center);
         checked.set_tooltip_text(Some(
             "Select this session for batch changes · Space to toggle",
@@ -600,17 +618,10 @@ impl SessionRow {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         line.set_margin_start(8);
         content.set_hexpand(true);
-        line.append(&checked);
+        line.append(checked);
         line.append(&content);
         row.set_child(Some(&line));
-        Self {
-            key: identity(session),
-            row,
-            checked,
-            title,
-            meta,
-            cwd,
-        }
+        Self { title, meta, cwd }
     }
 
     fn update(
@@ -1101,14 +1112,7 @@ impl Manager {
                 .visible
                 .borrow()
                 .iter()
-                .map(|session| {
-                    let row = SessionRow::new(session);
-                    if self.embedded {
-                        row.checked.set_visible(false);
-                        row.cwd.set_visible(false);
-                    }
-                    row
-                })
+                .map(|session| SessionRow::new(session, self.embedded))
                 .collect();
             for (row, session) in rows.iter().zip(self.visible.borrow().iter()) {
                 self.wire_batch_check(row, (session.provider, session.id.clone()));
@@ -1172,7 +1176,9 @@ impl Manager {
     fn update_rows(&self) {
         let catalog = self.catalog.borrow();
         for (row, session) in self.rows.borrow().iter().zip(self.visible.borrow().iter()) {
-            row.update(session, &catalog, self.library.borrow().snapshot());
+            if let Some(labels) = &row.labels {
+                labels.update(session, &catalog, self.library.borrow().snapshot());
+            }
         }
     }
 
@@ -3159,6 +3165,8 @@ mod native_tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+        let selection_row = sidebar.manager.rows.borrow()[0].row.clone();
+        assert!(selection_row.child().is_none());
         parent.set_child(Some(&sidebar.root));
         parent.present();
         let context = gtk::glib::MainContext::default();
@@ -3604,7 +3612,13 @@ mod native_tests {
             pinned_row,
             "pin marker updates reuse the GTK row"
         );
-        assert!(manager.rows.borrow()[0].title.text().starts_with('★'));
+        assert!(manager.rows.borrow()[0]
+            .labels
+            .as_ref()
+            .unwrap()
+            .title
+            .text()
+            .starts_with('★'));
         assert!(
             received.borrow().is_none(),
             "pinning never launches a session"
@@ -3650,7 +3664,13 @@ mod native_tests {
         assert_eq!(manager.visible.borrow().len(), 1);
         assert_eq!(manager.selected_session().unwrap().id, resumed.id);
         manager.sort.set_selected(3);
-        assert!(manager.rows.borrow()[0].meta.text().contains("Resumed"));
+        assert!(manager.rows.borrow()[0]
+            .labels
+            .as_ref()
+            .unwrap()
+            .meta
+            .text()
+            .contains("Resumed"));
         manager.clear_filters();
 
         manager

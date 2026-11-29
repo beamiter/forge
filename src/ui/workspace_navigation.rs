@@ -576,9 +576,23 @@ impl Navigation {
     pub fn sync(&self, mut rows: Vec<Row>, filter: &Filter) {
         let retired = self.retired_cli.borrow();
         rows.retain(|row| row.shared_id().is_none_or(|id| !retired.contains(id)));
+        drop(retired);
         self.context.poll();
         self.review
             .sync(rows.iter().filter_map(|row| row.source.clone()).collect());
+        self.missions.poll();
+        self.search
+            .set_query(&filter.history_query(), None, filter.archive != 0);
+        self.search.poll();
+        if let Some((_, surface)) = self.scoped_search.borrow().as_ref() {
+            surface.poll();
+        }
+        // Search, reviews and missions can also be open in the main canvas.
+        // Only the conversation list can wait while its sidebar is hidden.
+        if !self.root.is_mapped() {
+            return;
+        }
+        let retired = self.retired_cli.borrow();
         let catalog: Vec<_> = self
             .review
             .catalog_rows()
@@ -640,14 +654,7 @@ impl Navigation {
                 source: Some(source),
             });
         }
-        self.missions.poll();
         rows.extend(self.missions.rows(filter.project.as_deref()));
-        self.search
-            .set_query(&filter.history_query(), None, filter.archive != 0);
-        self.search.poll();
-        if let Some((_, surface)) = self.scoped_search.borrow().as_ref() {
-            surface.poll();
-        }
         let filter_changed = self.last_filter.borrow().as_ref() != Some(filter);
         if filter_changed {
             self.visible_limit.set(120);
@@ -1536,7 +1543,6 @@ mod tests {
         let window = gtk::Window::new();
         window.set_default_size(360, 640);
         window.set_child(Some(&navigation.root));
-        window.present();
         let mut rows: Vec<_> = (0..180)
             .map(|index| {
                 let mut row = row();
@@ -1548,6 +1554,9 @@ mod tests {
                 row
             })
             .collect();
+        navigation.sync(rows.clone(), &Filter::default());
+        assert!(navigation.widgets.borrow().is_empty());
+        window.present();
         navigation.sync(rows.clone(), &Filter::default());
         assert_eq!(navigation.rows.borrow().len(), 120);
         let first = navigation.widgets.borrow()[0].widget.clone();
