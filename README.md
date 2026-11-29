@@ -785,11 +785,9 @@ your selection, and **Copy command** copies the exact resume command. In the
 Tasks panel, **Hide** keeps the worktree and **Hidden tasks (N)** restores a task
 to its previous state; the top-bar Tasks button shows how many tasks need you.
 
-Development builds use the sibling `../jterm_core` checkout. Isolated Nix
-builds unpack the deterministic `packaging/jterm-core-src.tar.gz` snapshot
-beside this application. After shared-core changes, refresh it with
-`scripts/package-shared-core.sh`; its companion SHA-256 file records the exact
-packaged source. Targets and Git internals are excluded.
+Cargo, Nix and Flatpak use the exact `jterm_core` Git revision recorded in
+`Cargo.lock`. After repinning, run `python3 scripts/check-shared-core-pin.py`
+to check the production source metadata.
 
 Resume resolves the CLI executable and its runtime when activated, including
 Node installations managed by NVM when a desktop launcher supplies a minimal

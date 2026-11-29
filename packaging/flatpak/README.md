@@ -29,9 +29,5 @@ installed VTE development libraries. The offline Cargo source manifest may still
 vendor optional legacy crates present in Cargo.lock; vendoring does not enable
 their Cargo feature.
 
-The source manifest and Nix Git output hash match exact core
-`06bbe8c45bab2a51525116f2f4dabb4efc3e9c7e`. Its private candidate tree was
-verified locally using command-scoped Git URL redirection. Public availability
-has not been asserted; public package fetches require that exact revision to be
-available from their configured Git source. The production receipt records the
-independently verified NAR hash without claiming publication.
+The production receipt at `packaging/jterm-core-production.json` records the
+published core revision, its Git tree, and the Nix source NAR hash.
