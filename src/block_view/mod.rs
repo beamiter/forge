@@ -7060,6 +7060,7 @@ struct BlockRenderPayload {
     prompt: String,
     output_with_ansi: String,
     output_plain: String,
+    file_reference_proof: Option<FinishedOutputProjection>,
     capture_size: (u16, u16),
     // True when output_plain is exactly strip_ansi(output_with_ansi).
     plain_from_ansi_strip: bool,
@@ -7110,6 +7111,7 @@ fn finished_output_notice(
 struct RenderedCapture {
     output_with_ansi: String,
     output_plain: String,
+    file_reference_proof: Option<FinishedOutputProjection>,
     plain_from_ansi_strip: bool,
     lost: bool,
     head_dropped: bool,
@@ -7144,6 +7146,7 @@ fn render_captured_output(
         return RenderedCapture {
             output_with_ansi,
             output_plain,
+            file_reference_proof: None,
             plain_from_ansi_strip: true,
             lost,
             head_dropped: false,
@@ -7155,10 +7158,65 @@ fn render_captured_output(
     RenderedCapture {
         output_with_ansi: replay.to_ansi(),
         output_plain: replay.to_plain(),
+        file_reference_proof: None,
         plain_from_ansi_strip: false,
         lost: false,
         head_dropped: replay.head_dropped,
     }
+}
+
+fn render_finished_capture(
+    bytes: &[u8],
+    dropped_front: bool,
+    winsize: (u16, u16),
+) -> RenderedCapture {
+    let mut rendered = render_captured_output(bytes, dropped_front, winsize);
+    if !rendered.plain_from_ansi_strip && !bytes.is_ascii() {
+        let bytes = if dropped_front {
+            jterm_core::screen_replay::resync_ring_head(bytes)
+        } else {
+            bytes
+        };
+        // Replaying to ANSI makes an erased margin indistinguishable from a
+        // printed space. Obtain the file-read restrictions from the capture.
+        let source = FinishedDocument::project_for_display(&String::from_utf8_lossy(bytes), winsize);
+        if source.clipped || !source.document.archive.file_reference_blockers.is_empty() {
+            rendered.file_reference_proof = Some(source);
+        }
+    }
+    rendered
+}
+
+fn project_finished_card(
+    output: &str,
+    geometry: (u16, u16),
+    proof: Option<&FinishedOutputProjection>,
+) -> FinishedOutputProjection {
+    let mut projection = FinishedDocument::project_for_display(output, geometry);
+    if let Some(proof) = proof {
+        let archive = &mut projection.document.archive;
+        let source = &proof.document.archive;
+        if proof.clipped || archive.text != source.text {
+            if !archive.text.is_empty() {
+                archive.file_reference_blockers = vec![0..archive.text.len()];
+            }
+            return projection;
+        }
+        let mut blockers = std::mem::take(&mut archive.file_reference_blockers);
+        blockers.extend(source.file_reference_blockers.iter().cloned());
+        blockers.sort_unstable_by_key(|range| range.start);
+        for range in blockers {
+            match archive.file_reference_blockers.last_mut() {
+                Some(last) if last.end >= range.start => last.end = last.end.max(range.end),
+                _ => archive.file_reference_blockers.push(range),
+            }
+        }
+        // The core history format accepts at most 512 reference blockers.
+        if archive.file_reference_blockers.len() > 512 {
+            archive.file_reference_blockers = vec![0..archive.text.len()];
+        }
+    }
+    projection
 }
 
 /// Pure rendering for a just-finished Block. The capture owns durable text
@@ -7179,17 +7237,18 @@ impl BlockCardPreparation {
         capture_size: (u16, u16),
         cols: i64,
         preproject_display: bool,
+        proof: Option<&FinishedOutputProjection>,
     ) -> Self {
         let display_size = finished_output_display_size(cols);
         let (capture_cols, capture_rows) = capture_size;
         let same_geometry =
             capture_cols == display_size.0 && (capture_rows == 0 || capture_rows == display_size.1);
-        let projection = FinishedDocument::project_for_display(output_with_ansi, capture_size);
-        let display_projection = (preproject_display
+        let projection = project_finished_card(output_with_ansi, capture_size, proof);
+        let display_projection = ((preproject_display || proof.is_some())
             && projection.clipped
             && !same_geometry
             && !output_has_vertical_repaint(output_with_ansi))
-        .then(|| FinishedDocument::project_for_display(output_with_ansi, display_size));
+        .then(|| project_finished_card(output_with_ansi, display_size, proof));
         Self {
             projection,
             display_projection,
@@ -7303,7 +7362,7 @@ impl BlockRenderPayloadAccessor for LazyBlockRenderPayload {
                 .take()
                 .expect("a finalize payload is materialized at most once");
             let render = |ring: &mut BoundedByteRing| {
-                render_captured_output(
+                render_finished_capture(
                     ring.make_contiguous(),
                     self.dropped_front,
                     self.child_winsize,
@@ -7328,6 +7387,7 @@ impl BlockRenderPayloadAccessor for LazyBlockRenderPayload {
                 prompt,
                 output_with_ansi: rendered.output_with_ansi,
                 output_plain: rendered.output_plain,
+                file_reference_proof: rendered.file_reference_proof,
                 capture_size: self.child_winsize,
                 plain_from_ansi_strip: rendered.plain_from_ansi_strip,
                 output_plain_lost_bytes: rendered.lost,
@@ -10927,6 +10987,7 @@ impl RenderBackend for BlockBackend {
                 payload.capture_size,
                 self.grid_cols(),
                 false,
+                payload.file_reference_proof.as_ref(),
             )
         });
         let (finished_document, display_projection) = if projection.clipped {
@@ -12852,7 +12913,7 @@ impl ReaderCtx {
 
         Some(gtk4::gio::spawn_blocking(move || {
             let _job = job;
-            let rendered = render_captured_output(&output, dropped_front, capture_size);
+            let rendered = render_finished_capture(&output, dropped_front, capture_size);
             let card = BlockCardPreparation::new(
                 &rendered.output_with_ansi,
                 rendered
@@ -12861,6 +12922,7 @@ impl ReaderCtx {
                 capture_size,
                 cols,
                 true,
+                rendered.file_reference_proof.as_ref(),
             );
             (rendered, card)
         }))
