@@ -74,7 +74,7 @@ const CHILD_REAP_ESCALATION_AFTER: std::time::Duration = std::time::Duration::fr
 
 pub struct OwnedPty {
     #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-    shared_session: Option<crate::ordered_pty::PreparedPtySession>,
+    shared_session: Option<jterm_gtk_view::PreparedPtySession>,
     master: std::sync::Arc<std::sync::Mutex<Option<OwnedFd>>>,
     /// Terminal input is written by a dedicated worker. A full PTY kernel buffer
     /// therefore backpressures that worker rather than GTK's main thread.
@@ -996,7 +996,7 @@ impl OwnedPty {
                 #[cfg(all(forge_shared_terminal, target_os = "linux"))]
                 let (master, shared_session) = if use_shared_session {
                     let reap = Arc::clone(&guard);
-                    let session = crate::ordered_pty::PreparedPtySession::start(
+                    let session = jterm_gtk_view::PreparedPtySession::start(
                         master,
                         Arc::clone(&lifecycle),
                         TERMINAL_ESCALATION,

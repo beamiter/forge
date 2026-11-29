@@ -32,6 +32,7 @@ fn tab(label_text: String, status: bool, width: i32) -> (ToggleButton, Label, gt
     process_label.add_css_class("tab-process-indicator");
     process_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     process_label.set_max_width_chars(15);
+    process_label.set_visible(false);
 
     // Pin indicator icon
     let pin_icon = gtk4::Image::new();

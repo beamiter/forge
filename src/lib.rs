@@ -276,8 +276,6 @@ pub mod process {
         deserializer.deserialize_any(StoredCommandVisitor)
     }
 }
-#[cfg(all(forge_shared_terminal, target_os = "linux"))]
-mod ordered_pty;
 pub mod pty;
 pub mod redact {
     pub use jterm_core::redact::*;

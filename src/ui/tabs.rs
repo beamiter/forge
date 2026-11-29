@@ -118,6 +118,28 @@ fn tab_process_label(button: &ToggleButton) -> Option<Label> {
     }
 }
 
+fn tab_foreground_process(page: &gtk4::Widget) -> Option<String> {
+    PaneNode::from_widget(page).and_then(|node| {
+        node.leaves()
+            .into_iter()
+            .find_map(|leaf| leaf.foreground_process_name())
+    })
+}
+
+fn update_tab_process_label(label: &Label, process: Option<&str>) {
+    let text = process.unwrap_or_default();
+    if text.is_empty() {
+        // Hide first so clearing an obsolete badge does not affect layout.
+        label.set_visible(false);
+    }
+    if label.text() != text {
+        label.set_text(text);
+    }
+    if !text.is_empty() {
+        label.set_visible(true);
+    }
+}
+
 fn tab_num_for_widget(widget: &gtk4::Widget) -> Option<u32> {
     widget
         .widget_name()
@@ -220,7 +242,12 @@ impl UiState {
                 strip_label.set_text(if private { "Private" } else { &real_title });
             }
             if let Some(process_label) = tab_process_label(&button) {
-                process_label.set_visible(!private);
+                let process = if private {
+                    None
+                } else {
+                    tab_foreground_process(page)
+                };
+                update_tab_process_label(&process_label, process.as_deref());
             }
             break;
         }
@@ -267,25 +294,8 @@ impl UiState {
             let private = page
                 .and_then(tab_private_title_cell)
                 .is_some_and(|flag| flag.get());
-            label.set_visible(!private);
-            if private {
-                label.set_text("");
-                continue;
-            }
-            let process = page.and_then(PaneNode::from_widget).and_then(|node| {
-                node.leaves()
-                    .into_iter()
-                    .find_map(|leaf| leaf.foreground_process_name())
-            });
-            match process {
-                Some(process) => {
-                    if label.text() != process {
-                        label.set_text(&process);
-                    }
-                    label.set_visible(true);
-                }
-                None => label.set_visible(false),
-            }
+            let process = page.filter(|_| !private).and_then(tab_foreground_process);
+            update_tab_process_label(&label, process.as_deref());
         }
     }
 
@@ -872,7 +882,7 @@ impl UiState {
         process_label.add_css_class("tab-process-indicator");
         process_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         process_label.set_max_width_chars(15);
-        process_label.set_visible(!private_title.get());
+        process_label.set_visible(false);
         let pin_icon = gtk4::Image::from_icon_name("bookmark-symbolic");
         pin_icon.add_css_class("tab-pin-icon");
         pin_icon.set_visible(pinned);
@@ -2618,6 +2628,7 @@ impl UiState {
         process_label.add_css_class("tab-process-indicator");
         process_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         process_label.set_max_width_chars(15);
+        process_label.set_visible(false);
 
         // Pin indicator icon
         let pin_icon = gtk4::Image::new();
@@ -3283,6 +3294,29 @@ impl UiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn process_badge_visibility_tracks_only_actual_process_state() {
+        gtk4::init().expect("GTK display");
+        let label = Label::new(None);
+        label.set_visible(false);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let observed = changes.clone();
+        label.connect_notify_local(Some("visible"), move |label, _| {
+            observed.borrow_mut().push(label.is_visible());
+        });
+
+        update_tab_process_label(&label, None);
+        update_tab_process_label(&label, Some("vim"));
+        update_tab_process_label(&label, Some("vim"));
+        assert_eq!(label.text(), "vim");
+        update_tab_process_label(&label, None);
+        update_tab_process_label(&label, None);
+
+        assert!(label.text().is_empty());
+        assert_eq!(changes.borrow().as_slice(), &[true, false]);
+    }
 
     #[test]
     #[ignore = "requires a GTK display"]
