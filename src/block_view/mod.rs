@@ -20282,6 +20282,21 @@ impl TermView {
         self.active.borrow().focus_widget()
     }
 
+    #[cfg(forge_shared_terminal)]
+    pub(crate) fn local_reference_text_at(
+        &self,
+        screen: &gtk4::TextView,
+        x: f64,
+        y: f64,
+    ) -> Option<(String, usize)> {
+        let active = self.active.try_borrow().ok()?;
+        let pane = active.shared_active()?.embedded().pane();
+        if pane.screen() != screen {
+            return None;
+        }
+        pane.local_reference_text_at(x, y)
+    }
+
     #[cfg(any(test, forge_legacy_renderer))]
     pub(crate) fn legacy_terminal(&self) -> Option<&Terminal> {
         self.active_vte.as_ref()

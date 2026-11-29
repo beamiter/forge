@@ -4,12 +4,12 @@ In **Files**, right-click a single file in the local tree and choose
 **Preview file**. The inspector reads that exact filename, including any
 literal colons.
 
-Ctrl+left-click an OSC8 local `file:///` link or an unambiguous absolute Unix
-path (or a relative path such as `src/App.tsx` or a common source filename
-such as `README.md` / `package.json`) in host-owned Block output to open the right inspector's **Local file
-preview** page. No file is read by the click. Confirm **Read local
-file** only when the displayed path belongs to this machine: terminal
-output, including a `file:` URI, does not authenticate a local filesystem.
+Click a file reference in terminal text to open the right inspector's **Local
+file preview** page. This works with unambiguous absolute Unix paths, relative
+paths such as `src/App.tsx`, and common source filenames such as `README.md`
+or `package.json`. Ctrl+left-click also opens the inspector. Confirm
+**Read local file** when the displayed path belongs to this machine. The preview
+reads the file after that confirmation.
 
 Relative paths require an explicitly typed absolute local directory in the sidebar.
 Click **Prepare local target** to freeze the complete path, then separately
@@ -43,10 +43,11 @@ unbounded queue. Closing or replacing the preview retires its result. This is
 not a sandbox/root restriction or a guarantee that concurrently edited content
 is an immutable snapshot.
 
-Unknown live conventional VTE mouse ownership is left to VTE. Live Block output
-is eligible only while its host reports mouse mode off and no alternate screen;
-read-only finished output has no application mouse receiver. Existing OSC8/web
-URLs, ordinary selection, and non-Ctrl clicks retain their existing routing.
+Shared terminal panes accept file references in the current primary screen and
+in finished Block and Chat output. An application that enables mouse reporting
+or uses the alternate screen owns its pointer events. Drag selection and
+explicit OSC 8 links keep their normal behavior. Legacy conventional VTE panes
+keep their existing link handling.
 
 Numeric `:line[:column]` suffixes are first tried as part of the literal filename.
 Only missing path lookup permits the explicitly disclosed source-location fallback;

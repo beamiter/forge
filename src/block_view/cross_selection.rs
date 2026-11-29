@@ -284,7 +284,7 @@ impl CrossSelection {
                 .downcast_ref::<TouchEvent>()
                 .is_some_and(TouchEvent::is_emulating_pointer)
         };
-        let point = || event_point(root, event);
+        let point = || crate::link_gesture::event_point(root, event);
         match event.event_type() {
             EventType::ButtonPress if primary() => {
                 if let Some((x, y)) = point() {
@@ -752,23 +752,6 @@ fn drag_surface_indices<T: PartialEq>(
         surfaces.iter().position(|surface| surface == start)?,
         surfaces.iter().position(|surface| surface == current)?,
     ))
-}
-
-fn event_point(widget: &gtk::Widget, event: &gtk::gdk::Event) -> Option<(f64, f64)> {
-    let (x, y) = event.position()?;
-    let native = widget.native()?;
-    if event.surface() != native.surface() {
-        return None;
-    }
-    let (dx, dy) = native.surface_transform();
-    native
-        .dynamic_cast::<gtk::Widget>()
-        .ok()?
-        .compute_point(
-            widget,
-            &gtk::graphene::Point::new((x - dx) as f32, (y - dy) as f32),
-        )
-        .map(|point| (f64::from(point.x()), f64::from(point.y())))
 }
 
 /// True if `needle` is `haystack` or one of its descendants. GTK's `pick()`

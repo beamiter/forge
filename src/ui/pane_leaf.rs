@@ -75,6 +75,28 @@ impl PaneLeaf {
         }
     }
 
+    #[cfg(forge_shared_terminal)]
+    pub(super) fn local_reference_text_at(
+        &self,
+        screen: &gtk4::TextView,
+        x: f64,
+        y: f64,
+    ) -> Option<(String, usize)> {
+        match self {
+            Self::Block(view) => view.local_reference_text_at(screen, x, y),
+            #[cfg(target_os = "linux")]
+            Self::Shared(view) => {
+                let pane = view.terminal_pane()?;
+                if pane.screen() != screen {
+                    return None;
+                }
+                pane.local_reference_text_at(x, y)
+            }
+            #[cfg(any(test, not(target_os = "linux")))]
+            Self::Vte(_) => None,
+        }
+    }
+
     pub(crate) fn working_directory(&self) -> Option<String> {
         match self {
             Self::Block(view) => {

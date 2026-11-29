@@ -5,7 +5,6 @@ use super::local_preview_file::{
     PreviewContent,
 };
 use super::preview_navigation::{match_background, ImageZoom, Occurrence, SourceMatches};
-#[cfg(any(test, forge_legacy_renderer))]
 use super::PaneLeaf;
 use super::{local_preview_file, local_reference, UiState};
 use gtk4::prelude::*;
@@ -71,21 +70,42 @@ fn host_owns_click(terminal: &vte4::Terminal) -> bool {
     }
 }
 
-fn hit(window: &gtk4::Widget, x: f64, y: f64) -> Option<(usize, PathBuf)> {
+type PreviewHit = (gtk4::Widget, PathBuf);
+
+#[cfg(forge_shared_terminal)]
+fn shared_text_at(document: &gtk4::TextView, x: f64, y: f64) -> Option<(String, usize)> {
+    if let Some(text) = jterm_gtk_view::finished_text_at(document, x, y) {
+        return Some(text);
+    }
+    let ancestors = std::iter::successors(Some(document.clone().upcast()), gtk4::Widget::parent);
+    for widget in ancestors {
+        if let Some(leaf) = PaneLeaf::from_widget(&widget) {
+            return leaf.local_reference_text_at(document, x, y);
+        }
+        if let Some(terminal) = super::shared_terminal::SharedTerminal::from_page(&widget) {
+            return terminal.local_reference_text_at(document, x, y);
+        }
+    }
+    None
+}
+
+fn hit(window: &gtk4::Widget, x: f64, y: f64, plain: bool) -> Option<PreviewHit> {
     let mut picked = window.pick(x, y, gtk4::PickFlags::DEFAULT)?;
     loop {
         #[cfg(forge_shared_terminal)]
         if let Some(document) = picked.downcast_ref::<gtk4::TextView>() {
+            if plain && document.buffer().has_selection() {
+                return None;
+            }
             let point =
                 window.compute_point(document, &gtk4::graphene::Point::new(x as f32, y as f32))?;
-            let (text, byte) =
-                jterm_gtk_view::finished_text_at(document, point.x().into(), point.y().into())?;
+            let (text, byte) = shared_text_at(document, point.x().into(), point.y().into())?;
             let reference = jterm_core::link::document_local_reference_at(&text, byte)?;
-            return candidate(&reference).map(|path| (document.as_ptr() as usize, path));
+            return candidate(&reference).map(|path| (picked, path));
         }
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(terminal) = picked.downcast_ref::<vte4::Terminal>() {
-            return legacy_hit(window, terminal, x, y);
+            return legacy_hit(window, terminal, x, y, plain);
         }
         picked = picked.parent()?;
     }
@@ -97,16 +117,21 @@ fn legacy_hit(
     terminal: &vte4::Terminal,
     x: f64,
     y: f64,
-) -> Option<(usize, PathBuf)> {
-    if !host_owns_click(terminal) {
+    plain: bool,
+) -> Option<PreviewHit> {
+    if !host_owns_click(terminal) || (plain && terminal.has_selection()) {
         return None;
     }
     let point = window.compute_point(terminal, &gtk4::graphene::Point::new(x as f32, y as f32))?;
     // Explicit hyperlinks and the existing URL matcher take priority; never
     // reinterpret a refused remote OSC8 label as a local path.
-    let raw = terminal
+    let explicit = terminal
         .check_hyperlink_at(point.x().into(), point.y().into())
-        .map(|s| s.to_string())
+        .map(|s| s.to_string());
+    if plain && explicit.is_some() {
+        return None;
+    }
+    let raw = explicit
         .or_else(|| {
             crate::vte_reference::hit(terminal, point.x().into(), point.y().into()).map(
                 |reference| {
@@ -124,7 +149,7 @@ fn legacy_hit(
                 .0
                 .map(|s| s.to_string())
         });
-    let owner = terminal.as_ptr() as usize;
+    let owner = terminal.clone().upcast();
     if let Some(raw) = raw {
         return candidate(&raw).map(|path| (owner, path));
     }
@@ -1204,11 +1229,31 @@ impl UiState {
         let weak_owner = weak_ui.clone();
         crate::link_gesture::install(
             &self.window,
-            move |x, y| hit(weak_ui.upgrade()?.window.upcast_ref(), x, y),
+            move |x, y| hit(weak_ui.upgrade()?.window.upcast_ref(), x, y, false),
             move |(_, path)| {
                 if let Some(ui) = weak_owner.upgrade() {
                     ui.show_local_file_preview(path, true);
                 }
+            },
+        );
+        let weak_ui = Rc::downgrade(self);
+        let weak_owner = weak_ui.clone();
+        crate::link_gesture::observe_plain_click(
+            &self.window,
+            move |x, y| hit(weak_ui.upgrade()?.window.upcast_ref(), x, y, true),
+            move |(screen, path)| {
+                let weak_owner = weak_owner.clone();
+                gtk4::glib::idle_add_local_once(move || {
+                    if screen.is_mapped()
+                        && !screen
+                            .downcast_ref::<gtk4::TextView>()
+                            .is_some_and(|text| text.buffer().has_selection())
+                    {
+                        if let Some(ui) = weak_owner.upgrade() {
+                            ui.show_local_file_preview(path, true);
+                        }
+                    }
+                });
             },
         );
     }
