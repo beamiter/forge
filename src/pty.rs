@@ -705,6 +705,15 @@ fn block_mode_child_env() -> jterm_core::child_env::ChildEnv<'static> {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) const GRAPHICS_TERM_PROGRAM: (&str, &str) = ("TERM_PROGRAM", "forge-kitty");
+
+#[cfg(target_os = "linux")]
+pub(crate) const GRAPHICS_CHILD_ENV: [(&str, &str); 4] = {
+    let [term, vte, color] = jterm_gtk_view::INTERACTIVE_CHILD_ENV;
+    [term, vte, color, GRAPHICS_TERM_PROGRAM]
+};
+
 /// Requested working directory the child may actually start in.
 ///
 /// A restored session names the directory the tab last ran in, and that
@@ -773,7 +782,7 @@ impl OwnedPty {
         enable_shell_token: bool,
     ) -> io::Result<Self> {
         let mut environment = env_extra.to_vec();
-        environment.extend(jterm_gtk_view::INTERACTIVE_CHILD_ENV);
+        environment.extend(GRAPHICS_CHILD_ENV);
         Self::spawn_inner(argv, cwd, &environment, enable_shell_token, true)
     }
 
@@ -1344,15 +1353,24 @@ impl OwnedPty {
     /// Apply one size without waiting for another master-fd user. The lock
     /// remains held through ioctl, so close cannot recycle the descriptor.
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        self.resize_with_pixels(cols, rows, (0, 0))
+    }
+
+    pub(crate) fn resize_with_pixels(
+        &self,
+        cols: u16,
+        rows: u16,
+        pixels: (u16, u16),
+    ) -> io::Result<()> {
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
         if let Some(session) = &self.shared_session {
-            let result = session.resize(cols, rows);
+            let result = session.resize_with_pixels(cols, rows, pixels);
             if result.is_ok() {
                 self.resize_error_reported.store(0, Ordering::Relaxed);
             }
             return result;
         }
-        self.resize_with(cols, rows, |fd, ws| {
+        self.resize_with(cols, rows, pixels, |fd, ws| {
             // SAFETY: the locked OwnedFd remains alive and ws is initialized.
             if unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, ws) } == -1 {
                 Err(io::Error::last_os_error())
@@ -1366,6 +1384,7 @@ impl OwnedPty {
         &self,
         cols: u16,
         rows: u16,
+        pixels: (u16, u16),
         apply: impl FnOnce(RawFd, &libc::winsize) -> io::Result<()>,
     ) -> io::Result<()> {
         let guard = self.master.try_lock().map_err(|error| match error {
@@ -1380,8 +1399,8 @@ impl OwnedPty {
         let ws = libc::winsize {
             ws_row: rows,
             ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
+            ws_xpixel: pixels.0,
+            ws_ypixel: pixels.1,
         };
         let result = apply(fd.as_raw_fd(), &ws);
         if result.is_ok() {
@@ -2340,6 +2359,16 @@ impl jterm_gtk_view::Pty for OwnedPty {
 
     fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
         OwnedPty::resize(self, cols, rows).map_err(|error| error.to_string())
+    }
+
+    fn resize_with_pixels(
+        &self,
+        cols: u16,
+        rows: u16,
+        pixels: Option<(u16, u16)>,
+    ) -> Result<(), String> {
+        Self::resize_with_pixels(self, cols, rows, pixels.unwrap_or_default())
+            .map_err(|error| error.to_string())
     }
 
     fn stop(&self) {

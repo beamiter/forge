@@ -1,6 +1,6 @@
 # forge shell integration for bash.
 # Source from ~/.bashrc, for example:
-#   [[ $TERM_PROGRAM == forge ]] && source /path/to/forge.bash
+#   [[ $TERM_PROGRAM == forge || $TERM_PROGRAM == forge-kitty ]] && source /path/to/forge.bash
 
 [[ -n ${__FORGE_BASH_LOADED:-} ]] && return 0
 __FORGE_BASH_LOADED=1
@@ -201,7 +201,7 @@ __forge_prompt_command() {
 
 unset PROMPT_COMMAND
 PROMPT_COMMAND=__forge_prompt_command
-export TERM_PROGRAM=forge
+[[ ${TERM_PROGRAM:-} == forge-kitty ]] || export TERM_PROGRAM=forge
 # Capture at top-level: ordinary Bash functions hide a non-inherited DEBUG
 # trap from `trap -p`. Only inspect once at the prompt/command boundary.
 __forge_active_traps=

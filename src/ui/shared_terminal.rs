@@ -301,7 +301,7 @@ impl SharedPane {
                 SharedTerminal::runtime_environment(
                     argv,
                     config.vim9.auto_gui,
-                    &jterm_gtk_view::INTERACTIVE_CHILD_ENV,
+                    &crate::pty::GRAPHICS_CHILD_ENV,
                 )
             },
         )
@@ -317,7 +317,7 @@ impl SharedPane {
                 SharedTerminal::runtime_environment(
                     argv,
                     config.vim9.auto_gui,
-                    &jterm_gtk_view::INTERACTIVE_CHILD_ENV,
+                    &crate::pty::GRAPHICS_CHILD_ENV,
                 )
             },
         );
@@ -365,7 +365,7 @@ impl SharedPane {
         let runtime = SharedTerminal::runtime_environment(
             argv,
             config.vim9.auto_gui,
-            &jterm_gtk_view::INTERACTIVE_CHILD_ENV,
+            &crate::pty::GRAPHICS_CHILD_ENV,
         )
         .and_then(|environment| RuntimeShell::spawn_pane_command(&launch, cwd, None, environment))
         .map(Some);
@@ -375,7 +375,7 @@ impl SharedPane {
                 SharedTerminal::runtime_environment(
                     argv,
                     config.vim9.auto_gui,
-                    &jterm_gtk_view::INTERACTIVE_CHILD_ENV,
+                    &crate::pty::GRAPHICS_CHILD_ENV,
                 )
             });
         Self::from_runtime(config, &launch, runtime, None, false)
@@ -398,10 +398,12 @@ impl SharedPane {
         } else {
             Vec::new()
         };
-        let extra: Vec<_> = vim
-            .iter()
-            .chain(env_extra)
-            .map(|(name, value)| (name.as_str(), value.as_str()))
+        let extra: Vec<_> = std::iter::once(crate::pty::GRAPHICS_TERM_PROGRAM)
+            .chain(
+                vim.iter()
+                    .chain(env_extra)
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
+            )
             .collect();
         let argv = crate::agent_cli::inline_argv(argv);
         let launch = if host_pin.is_some() {
@@ -431,7 +433,7 @@ impl SharedPane {
     }
 
     fn open_host_command(config: &Config, argv: &[String], cwd: Option<&str>) -> Option<Rc<Self>> {
-        let environment = &jterm_gtk_view::INTERACTIVE_CHILD_ENV;
+        let environment = &crate::pty::GRAPHICS_CHILD_ENV;
         let launch = crate::host::wrap_argv(argv, cwd, environment);
         #[cfg(all(forge_shared_terminal, not(test)))]
         let runtime = SharedTerminal::runtime_environment(argv, config.vim9.auto_gui, environment)

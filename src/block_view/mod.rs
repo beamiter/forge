@@ -9984,6 +9984,12 @@ impl ReaderCtx {
         // finished block. Non-G APC payloads keep the silent
         // consume today's libvte would apply.
         if payload.first() == Some(&b'G') {
+            #[cfg(forge_shared_terminal)]
+            if self.terminal_output.as_ref().is_some_and(|output| {
+                output.apply_kitty_screen(payload, self.bstate_rc.get() == BlockState::AltScreen)
+            }) {
+                return;
+            }
             let status = if self.bstate_rc.get() == BlockState::AltScreen {
                 self.backend.reset_kitty_pipeline();
                 kitty_graphics::FeedStatus::Skipped
@@ -15897,10 +15903,8 @@ impl TermView {
         }
         let argv: Vec<&str> = argv_vec.iter().map(String::as_str).collect();
 
-        // Only this pane's own variables belong here. `TERM_PROGRAM` (which the
-        // documented `[[ $TERM_PROGRAM == forge ]] && source ...` rc gate reads)
-        // and the `LESS=R` pager default come from `child_env` inside the PTY
-        // spawner, so the fork site and the Flatpak host bridge cannot drift.
+        // Only this pane's own variables belong here. The PTY spawner sets
+        // the terminal profile and pager default for local and bridged shells.
         let vim_environment = crate::vim9_ide::shell_environment(shell_argv, config.vim9.auto_gui);
         let mut env_extra: Vec<(&str, &str)> = vim_environment
             .iter()

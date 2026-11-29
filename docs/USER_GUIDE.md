@@ -70,10 +70,10 @@ Block 后端可在没有集成脚本时工作，但加载脚本后能通过 OSC 
 
 ```bash
 # ~/.bashrc
-[[ $TERM_PROGRAM == forge ]] && source <(forge --shell-integration bash)
+[[ $TERM_PROGRAM == forge || $TERM_PROGRAM == forge-kitty ]] && source <(forge --shell-integration bash)
 
 # ~/.zshrc
-[[ $TERM_PROGRAM == forge ]] && source <(forge --shell-integration zsh)
+[[ $TERM_PROGRAM == forge || $TERM_PROGRAM == forge-kitty ]] && source <(forge --shell-integration zsh)
 ```
 
 fish 和 PowerShell 对应 `fish`、`pwsh`。原生安装还会把四种脚本放到 `${prefix}/share/forge/shell-integration/`。其他终端会忽略这些 OSC 序列。
@@ -82,7 +82,7 @@ Flatpak 的交互 shell 运行在宿主机，宿主 rc 不应直接引用沙箱�
 `/app/share`。bash/zsh 可在对应 rc 中使用
 `source <(flatpak run io.github.beamiter.forge --shell-integration bash)`；fish
 使用 `flatpak run io.github.beamiter.forge --shell-integration fish | source`。
-两种后端都会在读取 rc 前注入 `TERM_PROGRAM=forge`，因此可继续用该变量做条件保护。
+支持 Kitty 图片的首选后端会在读取 rc 前注入 `TERM_PROGRAM=forge-kitty`。上述条件同时支持 `forge`。
 
 ## 3. 终端模式与 Pane
 

@@ -43,7 +43,7 @@ mount namespace. Load the embedded script through the installed application ID
 instead. For bash, add this to the host `~/.bashrc`:
 
 ```bash
-if [[ $TERM_PROGRAM == forge ]]; then
+if [[ $TERM_PROGRAM == forge || $TERM_PROGRAM == forge-kitty ]]; then
     source <(flatpak run io.github.beamiter.forge --shell-integration bash)
 fi
 ```

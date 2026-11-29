@@ -24,7 +24,7 @@ Flatpak terminals launch the interactive shell on the host, where the sandbox's
 host rc instead:
 
 ```bash
-[[ $TERM_PROGRAM == forge ]] && \
+[[ $TERM_PROGRAM == forge || $TERM_PROGRAM == forge-kitty ]] && \
     source <(flatpak run io.github.beamiter.forge --shell-integration bash)
 ```
 

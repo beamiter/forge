@@ -1,6 +1,6 @@
 # forge shell integration for fish.
 # Source from ~/.config/fish/config.fish, for example:
-#   if test "$TERM_PROGRAM" = forge; source /path/to/forge.fish; end
+#   if contains -- "$TERM_PROGRAM" forge forge-kitty; source /path/to/forge.fish; end
 
 if set -q __forge_fish_loaded
     return 0
@@ -51,4 +51,4 @@ if not functions -q __forge_orig_prompt
 end
 
 __forge_report_cwd
-set -gx TERM_PROGRAM forge
+test "$TERM_PROGRAM" = forge-kitty; or set -gx TERM_PROGRAM forge

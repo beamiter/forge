@@ -7,8 +7,8 @@ use crate::{
 };
 use gtk4::prelude::*;
 use jterm_gtk_view::{
-    EmbeddedTerminal, FindFrame, FindMatch, FindRegion, FindSnapshot, Pty, PtyExit, TerminalOutput,
-    TerminalProfile, Theme, TranscriptAnchor, TranscriptView,
+    EmbeddedTerminal, FindFrame, FindMatch, FindRegion, FindSnapshot, KittyScreenRouting, Pty,
+    PtyExit, TerminalOutput, TerminalProfile, Theme, TranscriptAnchor, TranscriptView,
 };
 use std::{
     cell::{Cell, OnceCell},
@@ -32,6 +32,7 @@ pub(super) struct SharedActiveTerminal {
 pub(super) struct ActiveTerminalOutput {
     runtime: TerminalOutput<Transport>,
     directory_report: OnceCell<DirectoryReport>,
+    kitty: KittyScreenRouting,
 }
 
 impl ActiveTerminalOutput {
@@ -56,7 +57,12 @@ impl ActiveTerminalOutput {
         self.runtime.finish(status);
     }
 
+    pub(super) fn apply_kitty_screen(&self, payload: &[u8], alternate: bool) -> bool {
+        self.kitty.forward(payload, alternate, |bytes| self.apply(bytes))
+    }
+
     pub(super) fn reset_prompt(&self, preserve_scrollback: bool) {
+        self.kitty.reset();
         self.apply(if preserve_scrollback {
             b"\x1b[0m"
         } else {
@@ -114,10 +120,21 @@ impl Pty for Transport {
     }
 
     fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
-        self.pty.resize(cols, rows).map_err(|error| {
-            self.resize_error.set(Some(error.kind()));
-            error.to_string()
-        })
+        self.resize_with_pixels(cols, rows, None)
+    }
+
+    fn resize_with_pixels(
+        &self,
+        cols: u16,
+        rows: u16,
+        pixels: Option<(u16, u16)>,
+    ) -> Result<(), String> {
+        self.pty
+            .resize_with_pixels(cols, rows, pixels.unwrap_or_default())
+            .map_err(|error| {
+                self.resize_error.set(Some(error.kind()));
+                error.to_string()
+            })
     }
 
     fn stop(&self) {
@@ -178,6 +195,7 @@ impl SharedActiveTerminal {
             output: Rc::new(ActiveTerminalOutput {
                 runtime,
                 directory_report: OnceCell::new(),
+                kitty: KittyScreenRouting::default(),
             }),
             transcript,
             output_start: Cell::new(None),

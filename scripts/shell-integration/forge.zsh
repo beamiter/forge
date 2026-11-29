@@ -1,6 +1,6 @@
 # forge shell integration for zsh.
 # Source from ~/.zshrc, for example:
-#   [[ $TERM_PROGRAM == forge ]] && source /path/to/forge.zsh
+#   [[ $TERM_PROGRAM == forge || $TERM_PROGRAM == forge-kitty ]] && source /path/to/forge.zsh
 
 [[ -n ${__FORGE_ZSH_LOADED:-} ]] && return 0
 __FORGE_ZSH_LOADED=1
@@ -75,4 +75,4 @@ fi
 autoload -Uz add-zsh-hook
 add-zsh-hook preexec __forge_preexec
 add-zsh-hook precmd __forge_precmd
-export TERM_PROGRAM=forge
+[[ ${TERM_PROGRAM:-} == forge-kitty ]] || export TERM_PROGRAM=forge

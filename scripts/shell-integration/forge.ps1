@@ -1,6 +1,6 @@
 # forge shell integration for Windows PowerShell 5+ and pwsh 7+.
 # Source from $PROFILE, for example:
-#   if ($env:TERM_PROGRAM -eq 'forge') { . /path/to/forge.ps1 }
+#   if ($env:TERM_PROGRAM -in 'forge', 'forge-kitty') { . /path/to/forge.ps1 }
 
 if ($script:__forge_loaded) { return }
 $script:__forge_loaded = $true
@@ -90,4 +90,4 @@ if (Get-Module -ListAvailable PSReadLine) {
     }
 }
 
-$env:TERM_PROGRAM = 'forge'
+if ($env:TERM_PROGRAM -ne 'forge-kitty') { $env:TERM_PROGRAM = 'forge' }
