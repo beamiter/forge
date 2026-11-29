@@ -26077,9 +26077,9 @@ mod tests {
     /// both snapshot constructors have to say it.
     #[test]
     fn zone_snapshot_reports_an_aborted_ansi_replay_as_truncated() {
-        // Colour leaves the no-control fast path, so the replay actually runs.
+        // The backspace forces cursor replay on this otherwise append-only log.
         let raw = format!(
-            "\x1b[32mbuilding\x1b[0m\r\n{}\r\nERROR: build failed\r\n",
+            "\x1b[32mbuildinX\x08g\x1b[0m\r\n{}\r\nERROR: build failed\r\n",
             "w".repeat(20_000)
         );
 

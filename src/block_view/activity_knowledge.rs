@@ -221,7 +221,7 @@ mod tests {
     fn proof_loss_observers_cover_real_forge_edges_without_synthetic_activity() {
         let source = include_str!("mod.rs");
         let prompt = source
-            .split_once("    fn on_prompt_start(&self) {")
+            .split_once("    fn on_prompt_start(")
             .unwrap()
             .1
             .split_once("    fn on_prompt_end(&self)")
