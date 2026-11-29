@@ -51,6 +51,10 @@ LOCK_SOURCE="${SCRIPT_DIR}/share/doc/forge/Cargo.lock"
 BUILDINFO_SOURCE="${SCRIPT_DIR}/share/doc/forge/BUILDINFO"
 LICENSE_MIT_SOURCE="${SCRIPT_DIR}/share/doc/forge/LICENSE-MIT"
 LICENSE_APACHE_SOURCE="${SCRIPT_DIR}/share/doc/forge/LICENSE-APACHE"
+GTK_RUNTIME_SOURCE="${SCRIPT_DIR}/lib/forge/gtk-runtime"
+GTK_RUNTIME_DIR="${PREFIX}/lib/forge"
+GTK_COPYRIGHT_SOURCE="${SCRIPT_DIR}/share/doc/forge/Gtk4-COPYRIGHT"
+GTK_LIBRARY_SOURCE=""
 INSTALL_TEMP=""
 
 die() {
@@ -80,7 +84,9 @@ install_file_atomic() {
     local mode="$1" source="$2" dest="$3" directory basename
     directory="${dest%/*}"
     basename="${dest##*/}"
-    install -d -m 0755 -- "${directory}"
+    if [[ "${4:-}" != precreated ]]; then
+        install -d -m 0755 -- "${directory}"
+    fi
     INSTALL_TEMP="$(mktemp "${directory}/.${basename}.install.XXXXXX")" \
         || die "cannot create temporary file beside ${dest}"
     install -m "${mode}" -- "${source}" "${INSTALL_TEMP}" \
@@ -88,6 +94,87 @@ install_file_atomic() {
     mv -fT -- "${INSTALL_TEMP}" "${dest}" \
         || die "cannot atomically replace ${dest}"
     INSTALL_TEMP=""
+}
+
+read_gtk_runtime() {
+    local file="$1" version digest
+    [[ -f "$file" && -r "$file" && ! -L "$file" ]] || return 1
+    { IFS= read -r version && IFS= read -r digest; } <"$file" || return 1
+    [[ "$version" =~ ^version=4\.14\.5\+ds-0ubuntu0\.[0-9]+\+jterm[1-9][0-9]*$ &&
+       "$digest" =~ ^sha256=[0-9a-f]{64}$ ]] || return 1
+    cmp -s -- "$file" <(printf '%s\n' "$version" "$digest") || return 1
+    printf '%s\n' "${version#version=}" "${digest#sha256=}"
+}
+
+lock_private_gtk() {
+    # Keep the directory descriptor open until the installer exits. The
+    # uninstaller uses the same directory as its advisory lock.
+    exec {GTK_RUNTIME_LOCK}<"$GTK_RUNTIME_DIR" || die 'cannot open private GTK directory'
+    flock "$GTK_RUNTIME_LOCK" || die 'cannot lock private GTK directory'
+}
+
+check_private_gtk() {
+    local runtime base dependency installed directory checksum
+    runtime=$(read_gtk_runtime "$GTK_RUNTIME_SOURCE") \
+        || die 'invalid private GTK runtime manifest'
+    GTK_RUNTIME_DIGEST=${runtime#*$'\n'}
+    base=${runtime%$'\n'*}
+    base=${base%+jterm*}
+    [[ $(uname -m) == x86_64 ]] || die 'private GTK requires amd64 Ubuntu Noble'
+    for dependency in libgtk-4-1:amd64 libgtk-4-common; do
+        installed=$(dpkg-query -W -f '${db:Status-Status} ${Version}' "$dependency" 2>/dev/null) || installed=""
+        [[ "$installed" == "installed $base" ]] \
+            || die "private GTK requires installed $dependency $base. Use the standard bundle for other versions"
+    done
+
+    GTK_LIBRARY_SOURCE="${GTK_RUNTIME_SOURCE%/*}/gtk-$GTK_RUNTIME_DIGEST/libgtk-4.so.1"
+    GTK_LIBRARY_DIR="$GTK_RUNTIME_DIR/gtk-$GTK_RUNTIME_DIGEST"
+    GTK_LIBRARY_RECEIPT="$GTK_LIBRARY_DIR/.forge-gtk-runtime"
+    for directory in "${PREFIX}/lib" "$GTK_RUNTIME_DIR" "$GTK_LIBRARY_DIR"; do
+        [[ ! -L "$directory" && ( -d "$directory" || ! -e "$directory" ) ]] \
+            || die "private GTK path must be a real directory: $directory"
+    done
+    require_source_file "$GTK_LIBRARY_SOURCE"
+    require_source_file "$GTK_COPYRIGHT_SOURCE"
+    checksum=$(sha256sum <"$GTK_LIBRARY_SOURCE")
+    [[ "${checksum%% *}" == "$GTK_RUNTIME_DIGEST" ]] || die 'private GTK library failed SHA-256 verification'
+
+    (umask 022 && mkdir -p -- "$GTK_RUNTIME_DIR")
+    lock_private_gtk
+    if [[ -e "$GTK_LIBRARY_DIR/libgtk-4.so.1" || -L "$GTK_LIBRARY_DIR/libgtk-4.so.1" ]]; then
+        if [[ ! -f "$GTK_LIBRARY_DIR/libgtk-4.so.1" || -L "$GTK_LIBRARY_DIR/libgtk-4.so.1" ]] ||
+            ! cmp -s -- "$GTK_LIBRARY_SOURCE" "$GTK_LIBRARY_DIR/libgtk-4.so.1"; then
+            die "private GTK destination contains a different file: $GTK_LIBRARY_DIR/libgtk-4.so.1"
+        fi
+    fi
+    if [[ -e "$GTK_RUNTIME_DIR/gtk-runtime" || -L "$GTK_RUNTIME_DIR/gtk-runtime" ]]; then
+        read_gtk_runtime "$GTK_RUNTIME_DIR/gtk-runtime" >/dev/null \
+            || die 'existing private GTK manifest has an unrecognized format'
+    fi
+    if [[ -e "$DOC_DIR/Gtk4-COPYRIGHT" || -L "$DOC_DIR/Gtk4-COPYRIGHT" ]]; then
+        [[ -f "$DOC_DIR/Gtk4-COPYRIGHT" && ! -L "$DOC_DIR/Gtk4-COPYRIGHT" ]] \
+            || die 'private GTK copyright path contains an unrecognized file'
+        if [[ ! -f "$GTK_RUNTIME_DIR/gtk-runtime" ]] &&
+            ! cmp -s -- "$GTK_COPYRIGHT_SOURCE" "$DOC_DIR/Gtk4-COPYRIGHT"; then
+            die 'private GTK copyright destination already contains a different file'
+        fi
+    fi
+    if [[ -e "$GTK_LIBRARY_RECEIPT" || -L "$GTK_LIBRARY_RECEIPT" ]]; then
+        installed=$(read_gtk_runtime "$GTK_LIBRARY_RECEIPT") \
+            || die 'existing private GTK receipt has an unrecognized format'
+        [[ "${installed#*$'\n'}" == "$GTK_RUNTIME_DIGEST" ]] \
+            || die 'existing private GTK receipt has a different digest'
+    fi
+}
+
+install_private_gtk() {
+    (umask 022 && mkdir -p -- "$GTK_LIBRARY_DIR")
+    if [[ ! -e "$GTK_LIBRARY_DIR/libgtk-4.so.1" ]]; then
+        install_file_atomic 0644 "$GTK_RUNTIME_SOURCE" "$GTK_LIBRARY_RECEIPT" precreated
+        install_file_atomic 0644 "$GTK_LIBRARY_SOURCE" "$GTK_LIBRARY_DIR/libgtk-4.so.1" precreated
+    fi
+    install_file_atomic 0644 "$GTK_RUNTIME_SOURCE" "$GTK_RUNTIME_DIR/gtk-runtime" precreated
+    install_file_atomic 0644 "$GTK_COPYRIGHT_SOURCE" "$DOC_DIR/Gtk4-COPYRIGHT"
 }
 
 desktop_exec_value() {
@@ -250,8 +337,18 @@ for source in "${SHELL_SOURCES[@]}"; do
 done
 bash "${WORKFLOW_HELPER_SOURCE}" --check "${WORKFLOW_SOURCE_DIR}"
 validate_desktop_exec_path "${BIN_DIR}/forge"
+if [[ -e "$GTK_RUNTIME_SOURCE" || -L "$GTK_RUNTIME_SOURCE" ||
+      -e "$GTK_COPYRIGHT_SOURCE" || -L "$GTK_COPYRIGHT_SOURCE" ]]; then
+    check_private_gtk
+elif [[ ! -L "${PREFIX}/lib" && ! -L "$GTK_RUNTIME_DIR" ]] &&
+    read_gtk_runtime "$GTK_RUNTIME_DIR/gtk-runtime" >/dev/null; then
+    lock_private_gtk
+fi
 
 printf 'Installing forge for %s...\n' "${USER:-the current user}"
+if [[ -n "${GTK_LIBRARY_SOURCE:-}" ]]; then
+    install_private_gtk
+fi
 install_file_atomic 0755 "${BINARY_SOURCE}" "${BIN_DIR}/forge"
 install_file_atomic 0755 "${SUPPORT_SOURCE}" "${BIN_DIR}/forge-support-bundle"
 

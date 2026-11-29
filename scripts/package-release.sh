@@ -65,6 +65,9 @@ fi
 
 APP_ID="io.github.beamiter.forge"
 PACKAGE_NAME="forge-${VERSION}-${TARGET}"
+if [[ -n "${JTERM_GTK_X11_DEB:-}" ]]; then
+    PACKAGE_NAME+="-noble-gtk"
+fi
 ARCHIVE_NAME="${PACKAGE_NAME}.tar.gz"
 STAGE_DIR="$(mktemp -d)"
 PACKAGE_ROOT="${STAGE_DIR}/${PACKAGE_NAME}"
@@ -78,6 +81,9 @@ cleanup() {
 trap cleanup EXIT
 
 install -Dm0755 "${BINARY}" "${PACKAGE_ROOT}/bin/forge"
+if [[ -n "${JTERM_GTK_X11_DEB:-}" ]]; then
+    bash scripts/package-private-gtk.sh "${JTERM_GTK_X11_DEB}" "${TARGET}" "${PACKAGE_ROOT}"
+fi
 install -Dm0755 scripts/support-bundle.sh "${PACKAGE_ROOT}/bin/forge-support-bundle"
 install -Dm0755 packaging/install-release.sh "${PACKAGE_ROOT}/install.sh"
 install -Dm0644 scripts/install-config.sh "${PACKAGE_ROOT}/libexec/install-config.sh"

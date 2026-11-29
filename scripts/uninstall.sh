@@ -14,6 +14,7 @@ PREFIX="${HOME_DIR}/.local"
 BIN_DIR=""
 PURGE_CONFIG=0
 DRY_RUN=0
+GTK_RUNTIME_LOCK=""
 
 usage() {
     cat <<'USAGE'
@@ -135,6 +136,50 @@ validate_staging_removal_target() {
     done
 }
 
+private_gtk_digest() {
+    local file="$1" version digest
+    [[ -f "$file" && -r "$file" && ! -L "$file" ]] || return 1
+    { IFS= read -r version && IFS= read -r digest; } <"$file" || return 1
+    [[ "$version" =~ ^version=4\.14\.5\+ds-0ubuntu0\.[0-9]+\+jterm[1-9][0-9]*$ &&
+       "$digest" =~ ^sha256=[0-9a-f]{64}$ ]] || return 1
+    cmp -s -- "$file" <(printf '%s\n' "$version" "$digest") || return 1
+    printf '%s\n' "${digest#sha256=}"
+}
+
+lock_private_gtk() {
+    local root="${DESTDIR}${PREFIX}/lib/forge"
+    [[ "$BIN_DIR" == "${PREFIX}/bin" && -d "$root" &&
+       ! -L "$root" && ! -L "${root%/*}" ]] || return 0
+    validate_staging_removal_target "$root/gtk-runtime"
+    exec {GTK_RUNTIME_LOCK}<"$root" || die 'cannot open private GTK directory'
+    flock "$GTK_RUNTIME_LOCK" || die 'cannot lock private GTK directory'
+}
+
+remove_private_gtk() {
+    local root="${DESTDIR}${PREFIX}/lib/forge"
+    local runtime receipt digest library checksum
+    [[ -n "$GTK_RUNTIME_LOCK" ]] || return 0
+    for runtime in "$root"/gtk-*; do
+        [[ -d "$runtime" && ! -L "$runtime" ]] || continue
+        receipt="$runtime/.forge-gtk-runtime"
+        digest=$(private_gtk_digest "$receipt") || continue
+        [[ "${runtime##*/}" == "gtk-$digest" ]] || continue
+        library="$runtime/libgtk-4.so.1"
+        if [[ -e "$library" || -L "$library" ]]; then
+            [[ -f "$library" && ! -L "$library" ]] || continue
+            checksum=$(sha256sum <"$library")
+            [[ "${checksum%% *}" == "$digest" ]] || continue
+            remove_file "$library"
+        fi
+        remove_file "$receipt"
+        remove_dir_if_empty "$runtime"
+    done
+    if private_gtk_digest "$root/gtk-runtime" >/dev/null; then
+        remove_file "$root/gtk-runtime"
+        remove_file "${DESTDIR}${PREFIX}/share/doc/forge/Gtk4-COPYRIGHT"
+    fi
+}
+
 while (($# > 0)); do
     case "$1" in
         --prefix)
@@ -207,6 +252,8 @@ if ((PURGE_CONFIG == 1)); then
     validate_staging_removal_target "${DESTDIR}${STATE_HOME}/forge"
 fi
 
+lock_private_gtk
+
 # Remove only the compatibility link created by the default-path migration.
 LEGACY_BINARY="${DESTDIR}${HOME_DIR}/.cargo/bin/forge"
 if [[ "${BIN_DIR}" == "${HOME_DIR}/.local/bin" && -L "${LEGACY_BINARY}" ]] \
@@ -216,6 +263,7 @@ fi
 
 remove_file "${DESTDIR}${BIN_DIR}/forge"
 remove_file "${DESTDIR}${BIN_DIR}/forge-support-bundle"
+remove_private_gtk
 SHARE_DIR="${DESTDIR}${PREFIX}/share"
 remove_file "${SHARE_DIR}/applications/${APP_ID}.desktop"
 remove_file "${SHARE_DIR}/metainfo/${APP_ID}.metainfo.xml"
