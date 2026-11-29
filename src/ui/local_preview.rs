@@ -24,7 +24,7 @@ pub(crate) struct PreviewState {
     previous: RefCell<String>,
 }
 
-fn candidate(raw: &str) -> Option<PathBuf> {
+fn candidate(raw: &str, explicit_literal: bool) -> Option<PathBuf> {
     if raw.len() > local_reference::MAX_REFERENCE_BYTES {
         return None;
     }
@@ -35,7 +35,8 @@ fn candidate(raw: &str) -> Option<PathBuf> {
     };
     let parsed = local_reference::parse_candidate(&path)?;
     let path = PathBuf::from(&parsed.exact_path);
-    let plausible = path.is_absolute()
+    let plausible = explicit_literal
+        || path.is_absolute()
         || parsed.exact_path.contains('/')
         || super::local_preview_tokens::is_bare_source_name(&parsed.exact_path);
     (plausible
@@ -101,7 +102,10 @@ fn hit(window: &gtk4::Widget, x: f64, y: f64, plain: bool) -> Option<PreviewHit>
                 window.compute_point(document, &gtk4::graphene::Point::new(x as f32, y as f32))?;
             let (text, byte) = shared_text_at(document, point.x().into(), point.y().into())?;
             let reference = jterm_core::link::document_local_reference_at(&text, byte)?;
-            return candidate(&reference).map(|path| (picked, path));
+            // Only an explicitly delimited span retains these separators.
+            let explicit_literal =
+                reference.contains(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '`'));
+            return candidate(&reference, explicit_literal).map(|path| (picked, path));
         }
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(terminal) = picked.downcast_ref::<vte4::Terminal>() {
@@ -131,18 +135,20 @@ fn legacy_hit(
     if plain && explicit.is_some() {
         return None;
     }
+    let reference = if explicit.is_none() {
+        crate::vte_reference::hit(terminal, point.x().into(), point.y().into())
+    } else {
+        None
+    };
+    if reference
+        .as_ref()
+        .is_some_and(|reference| reference.blocked)
+    {
+        return None;
+    }
+    let explicit_literal = reference.as_ref().is_some_and(|reference| !reference.web);
     let raw = explicit
-        .or_else(|| {
-            crate::vte_reference::hit(terminal, point.x().into(), point.y().into()).map(
-                |reference| {
-                    if reference.blocked {
-                        String::new()
-                    } else {
-                        reference.target
-                    }
-                },
-            )
-        })
+        .or_else(|| reference.map(|reference| reference.target))
         .or_else(|| {
             terminal
                 .check_match_at(point.x().into(), point.y().into())
@@ -151,7 +157,7 @@ fn legacy_hit(
         });
     let owner = terminal.clone().upcast();
     if let Some(raw) = raw {
-        return candidate(&raw).map(|path| (owner, path));
+        return candidate(&raw, explicit_literal).map(|path| (owner, path));
     }
     // Click-local probing does not register a competing URL/selection matcher.
     thread_local! {
@@ -162,7 +168,7 @@ fn legacy_hit(
         terminal
             .check_regex_simple_at(point.x().into(), point.y().into(), &[regex.as_ref()?], 0)
             .first()
-            .and_then(|raw| candidate(raw))
+            .and_then(|raw| candidate(raw, false))
             .map(|path| (owner, path))
     })
 }
@@ -1332,6 +1338,19 @@ mod tests {
     use super::*;
     #[test]
     fn candidates_are_not_remote_uris_or_relative_cwd_guesses() {
+        let candidate = |raw| super::candidate(raw, false);
+        for name in ["Read Me.md:3:2", "O'Brien.rs:2:3"] {
+            assert!(candidate(name).is_none());
+            assert_eq!(super::candidate(name, true), Some(PathBuf::from(name)));
+        }
+        for value in [
+            "$HOME.md",
+            "../file.md",
+            "https://example.test/a.md",
+            "a\nb.md",
+        ] {
+            assert!(super::candidate(value, true).is_none(), "{value:?}");
+        }
         for name in ["README.md", "package.json", "App.tsx:12:3"] {
             assert_eq!(
                 candidate(name),
