@@ -137,4 +137,4 @@ native review navigation and the final complete delivery remain separate work.
 
 ## SQLite security core update
 
-The compiled harness and collector now require core `bdccc3797cf770d4f90e2b07c5790d051e7d9e21`. The old, unfrozen `frozen-candidates.json` example is historical and is not an accepted current source set. Prepare a new complete five-repository candidate set and validate its exact digest before any acceptance run. This dependency update does not establish native acceptance or rewrite historical evidence.
+The compiled harness and collector now require core `cf56839b3b53c3ab507df7f7c59304076694e7d7`. The old, unfrozen `frozen-candidates.json` example is historical and is not an accepted current source set. Prepare a new complete five-repository candidate set and validate its exact digest before any acceptance run. This dependency update does not establish native acceptance or rewrite historical evidence.

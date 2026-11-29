@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "frozen": false,
-  "core": "bdccc3797cf770d4f90e2b07c5790d051e7d9e21",
+  "core": "cf56839b3b53c3ab507df7f7c59304076694e7d7",
   "state_dir": "",
   "mission_id": "",
   "mission_revision": 0,
   "repositories": [
     {
       "full_name": "beamiter/jterm_core",
-      "revision": "bdccc3797cf770d4f90e2b07c5790d051e7d9e21",
+      "revision": "cf56839b3b53c3ab507df7f7c59304076694e7d7",
       "baseline": "",
       "path": ""
     },
