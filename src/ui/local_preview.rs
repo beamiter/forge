@@ -181,6 +181,7 @@ struct RemotePreviewSource {
 
 struct PreviewPanel {
     root: gtk4::Box,
+    focus_origin: gtk4::glib::WeakRef<gtk4::Widget>,
     path: gtk4::Label,
     approval: gtk4::ScrolledWindow,
     disclosure: gtk4::Label,
@@ -255,6 +256,36 @@ fn scroll_body() -> gtk4::ScrolledWindow {
 }
 
 impl PreviewPanel {
+    fn owns_focus(&self) -> bool {
+        self.root
+            .root()
+            .and_then(|root| gtk4::prelude::RootExt::focus(&root))
+            .is_some_and(|widget| widget.is_ancestor(&self.root))
+    }
+
+    fn focus_on_first_map(self: &Rc<Self>, relative: bool) {
+        let weak = Rc::downgrade(self);
+        let first = Cell::new(true);
+        self.root.connect_map(move |_| {
+            if !first.replace(false) {
+                return;
+            }
+            let weak = weak.clone();
+            gtk4::glib::idle_add_local_once(move || {
+                if let Some(panel) = weak
+                    .upgrade()
+                    .filter(|panel| panel.active.get() && panel.root.is_mapped())
+                {
+                    if relative {
+                        panel.directory.grab_focus();
+                    } else {
+                        panel.confirm.grab_focus();
+                    }
+                }
+            });
+        });
+    }
+
     fn new(
         path: PathBuf,
         from_terminal: bool,
@@ -442,6 +473,7 @@ impl PreviewPanel {
 
         let panel = Rc::new(Self {
             root,
+            focus_origin: gtk4::glib::WeakRef::new(),
             path: path_label,
             approval,
             disclosure,
@@ -543,21 +575,44 @@ impl PreviewPanel {
         });
         let weak = Rc::downgrade(&panel);
         let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let escape_pressed = Rc::new(Cell::new(false));
+        let esc = escape_pressed.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk4::gdk::Key::Escape {
-                if let Some(panel) = weak.upgrade() {
-                    close_preview(&panel);
-                    return gtk4::glib::Propagation::Stop;
-                }
+            if key != gtk4::gdk::Key::Escape {
+                return gtk4::glib::Propagation::Proceed;
             }
-            gtk4::glib::Propagation::Proceed
+            esc.set(true);
+            gtk4::glib::Propagation::Stop
+        });
+        keys.connect_key_released(move |_, key, _, _| {
+            if key != gtk4::gdk::Key::Escape || !escape_pressed.replace(false) {
+                return;
+            }
+            // The terminal regains focus after the physical key-up, so a
+            // held Escape cannot repeat into the terminal after dismissal.
+            let weak = weak.clone();
+            let close = close_preview.clone();
+            gtk4::glib::idle_add_local_once(move || {
+                if let Some(panel) = weak.upgrade().filter(|panel| panel.owns_focus()) {
+                    close(&panel);
+                }
+            });
         });
         panel.root.add_controller(keys);
+        if from_terminal {
+            panel.focus_on_first_map(relative);
+        }
         for button in [&panel.confirm, &panel.reload] {
             let weak = Rc::downgrade(&panel);
-            button.connect_clicked(move |_| {
+            let close = close.clone();
+            button.connect_clicked(move |button| {
                 if let Some(panel) = weak.upgrade() {
+                    let had_focus = button.has_focus();
                     panel.read();
+                    if had_focus && (!button.is_mapped() || !button.is_sensitive()) {
+                        close.grab_focus();
+                    }
                 }
             });
         }
@@ -1136,7 +1191,7 @@ impl PreviewState {
         path: PathBuf,
         from_terminal: bool,
         remote: Option<RemotePreviewSource>,
-    ) {
+    ) -> Rc<PreviewPanel> {
         if stack.visible_child_name().as_deref() != Some(PAGE) {
             *self.previous.borrow_mut() = stack
                 .visible_child_name()
@@ -1169,6 +1224,7 @@ impl PreviewState {
         if !from_terminal {
             panel.read();
         }
+        panel
     }
 
     pub(super) fn retire_remote(&self, stack: &gtk4::Stack, force: bool) {
@@ -1184,6 +1240,10 @@ impl PreviewState {
     fn close(&self, stack: &gtk4::Stack) {
         let retired = self.current.borrow_mut().take();
         if let Some(retired) = retired {
+            let focus_origin = retired
+                .owns_focus()
+                .then(|| retired.focus_origin.upgrade())
+                .flatten();
             let previous = self.previous.borrow();
             if stack.child_by_name(&previous).is_some() {
                 stack.set_visible_child_name(&previous);
@@ -1191,19 +1251,28 @@ impl PreviewState {
             retired.active.set(false);
             retired.cancel_scroll();
             stack.remove(&retired.root);
+            if let Some(origin) =
+                focus_origin.filter(|origin| origin.is_mapped() && origin.root() == stack.root())
+            {
+                origin.grab_focus();
+            }
         }
     }
 }
 
 impl UiState {
-    fn show_local_file_preview(&self, path: PathBuf, from_terminal: bool) {
-        self.local_preview
-            .present(&self.side_stack, path, from_terminal, None);
+    fn show_terminal_file_preview(&self, origin: &gtk4::Widget, path: PathBuf) {
+        let panel = self
+            .local_preview
+            .present(&self.side_stack, path, true, None);
+        panel.focus_origin.set(Some(origin));
         super::reference_shell::sync_inspector(self, true);
     }
 
     pub(crate) fn preview_file_tree_path(&self, path: PathBuf) {
-        self.show_local_file_preview(path, false);
+        self.local_preview
+            .present(&self.side_stack, path, false, None);
+        super::reference_shell::sync_inspector(self, true);
     }
 
     pub(super) fn preview_remote_file_tree_path(
@@ -1230,9 +1299,9 @@ impl UiState {
         crate::link_gesture::install(
             &self.window,
             move |x, y| hit(weak_ui.upgrade()?.window.upcast_ref(), x, y, false),
-            move |(_, path)| {
+            move |(screen, path)| {
                 if let Some(ui) = weak_owner.upgrade() {
-                    ui.show_local_file_preview(path, true);
+                    ui.show_terminal_file_preview(&screen, path);
                 }
             },
         );
@@ -1250,7 +1319,7 @@ impl UiState {
                             .is_some_and(|text| text.buffer().has_selection())
                     {
                         if let Some(ui) = weak_owner.upgrade() {
-                            ui.show_local_file_preview(path, true);
+                            ui.show_terminal_file_preview(&screen, path);
                         }
                     }
                 });
