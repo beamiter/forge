@@ -1066,16 +1066,27 @@ pub(crate) fn block_css(config: &Config) -> String {
         }}
         .block-output-scrollbar trough {{
             min-width: 8px;
-            border-radius: 4px;
-            background-color: rgba({fg_r},{fg_g},{fg_b},0.06);
+            border-radius: 999px;
+            background-color: transparent;
+            transition: background-color 160ms ease;
+        }}
+        .block-output-scrollbar:hover trough {{
+            background-color: rgba({fg_r},{fg_g},{fg_b},0.07);
         }}
         .block-output-scrollbar slider {{
-            min-width: 6px;
-            border-radius: 4px;
-            background-color: rgba({fg_r},{fg_g},{fg_b},0.38);
-            transition: background-color 120ms ease;
+            min-width: 4px;
+            min-height: 24px;
+            border-radius: 999px;
+            background-color: rgba({fg_r},{fg_g},{fg_b},0.30);
+            transition: background-color 140ms ease, min-width 180ms ease;
         }}
+        .block-output-scrollbar:hover slider,
         .block-output-scrollbar slider:hover {{
+            min-width: 6px;
+            background-color: rgba({fg_r},{fg_g},{fg_b},0.52);
+        }}
+        .block-output-scrollbar slider:active {{
+            min-width: 6px;
             background-color: rgba({acc_r},{acc_g},{acc_b},0.78);
         }}
         .block-prompt-chevron {{

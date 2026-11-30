@@ -31,9 +31,12 @@ window.forge-window.reference-shell .developer-block-canvas .developer-command-e
 window.forge-window.reference-shell .developer-block-canvas .developer-command-terminal { background:transparent; padding:0; margin:0; }
 window.forge-window.reference-shell .developer-block-canvas .developer-command-output { background:#0e1621; }
 window.forge-window.reference-shell .developer-block-canvas .developer-output-gutter { color:#637d9c; }
-window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar trough { background-color:alpha(#91a4bf,.08); }
-window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar slider { background-color:alpha(#91a4bf,.38); }
-window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar slider:hover { background-color:#6b97f0; }
+window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar trough { background-color:transparent; transition:background-color 160ms ease; }
+window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar:hover trough { background-color:alpha(#91a4bf,.08); }
+window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar slider { min-width:4px; border-radius:999px; background-color:alpha(#91a4bf,.28); transition:background-color 140ms ease, min-width 180ms ease; }
+window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar:hover slider,
+window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar slider:hover { min-width:6px; background-color:alpha(#91a4bf,.54); }
+window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar slider:active { min-width:6px; background-color:#6b97f0; }
 window.forge-window.reference-shell .developer-block-canvas .block-active { margin:0; padding:0; background:#0e1621; border:1px solid #293c57; border-radius:10px; outline:0; box-shadow:none; transition:border-color 140ms ease, box-shadow 140ms ease; }
 window.forge-window.reference-shell .reference-developer-active .reference-canvas-header { background:#101c30; border-color:#293c57; color:#d5deec; }
 window.forge-window.reference-shell .reference-developer-active .reference-canvas-title { color:#d5deec; }

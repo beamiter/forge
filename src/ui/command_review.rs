@@ -194,12 +194,14 @@ impl CommandReviewCard {
         actions.add_css_class("command-review-actions");
         actions.set_halign(gtk4::Align::End);
         let copy = Button::with_label("Copy");
+        copy.add_css_class("command-review-secondary");
         copy.set_tooltip_text(Some("Copy the command without inserting or running it"));
         actions.append(&copy);
         let auxiliary = spec.auxiliary_label.map(|label| {
             let label =
                 jterm_core::review_input::safe_inline_display(&label, MAX_REVIEW_LABEL_BYTES);
             let button = Button::with_label(&label);
+            button.add_css_class("command-review-secondary");
             actions.append(&button);
             button
         });
@@ -207,6 +209,7 @@ impl CommandReviewCard {
             let label =
                 jterm_core::review_input::safe_inline_display(&label, MAX_REVIEW_LABEL_BYTES);
             let button = Button::with_label(&label);
+            button.add_css_class("command-review-secondary");
             actions.append(&button);
             button
         });
@@ -222,11 +225,29 @@ impl CommandReviewCard {
         {
             let entry = entry.clone();
             let feedback = feedback.clone();
+            let copy_gen = Rc::new(Cell::new(0u64));
             copy.connect_clicked(move |button| {
                 button.clipboard().set_text(&entry.text());
                 feedback.set_text("Copied. Nothing was inserted or run.");
                 feedback.remove_css_class("error");
                 feedback.set_visible(true);
+                let next_gen = copy_gen.get().wrapping_add(1);
+                copy_gen.set(next_gen);
+                button.set_label("Copied ✓");
+                button.add_css_class("command-review-copied");
+                let weak_btn = button.downgrade();
+                let copy_gen = copy_gen.clone();
+                gtk4::glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(1500),
+                    move || {
+                        if copy_gen.get() == next_gen {
+                            if let Some(btn) = weak_btn.upgrade() {
+                                btn.set_label("Copy");
+                                btn.remove_css_class("command-review-copied");
+                            }
+                        }
+                    },
+                );
             });
         }
 

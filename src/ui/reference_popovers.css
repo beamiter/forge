@@ -138,12 +138,30 @@ window.forge-window.reference-shell popover scrollbar trough,
 }
 window.forge-window.reference-shell popover scrollbar slider,
 .forge-workspace-dialog popover scrollbar slider {
-    background: alpha(@POPUP_MUTED@, .45);
-    border-radius: 4px;
+    min-width: 6px;
+    min-height: 24px;
+    background: rgba(225, 233, 246, 0.26);
+    border-radius: 999px;
+    transition: background-color 140ms ease, min-width 180ms ease, min-height 180ms ease, opacity 200ms ease;
 }
+window.forge-window.reference-shell popover scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider,
+.forge-workspace-dialog popover scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider {
+    min-width: 3px;
+    background: rgba(225, 233, 246, 0.22);
+}
+window.forge-window.reference-shell popover scrollbar.overlay-indicator.hovering slider,
+.forge-workspace-dialog popover scrollbar.overlay-indicator.hovering slider,
 window.forge-window.reference-shell popover scrollbar slider:hover,
 .forge-workspace-dialog popover scrollbar slider:hover {
-    background: @POPUP_MUTED@;
+    min-width: 6px;
+    background: rgba(225, 233, 246, 0.48);
+}
+window.forge-window.reference-shell popover scrollbar.overlay-indicator.dragging slider,
+.forge-workspace-dialog popover scrollbar.overlay-indicator.dragging slider,
+window.forge-window.reference-shell popover scrollbar slider:active,
+.forge-workspace-dialog popover scrollbar slider:active {
+    min-width: 6px;
+    background: rgba(92, 126, 240, 0.72);
 }
 window.forge-window.reference-shell popover.forge-popup entry,
 .forge-workspace-dialog popover.forge-popup entry,

@@ -7066,7 +7066,58 @@ impl UiState {
         super::reference_shell::style_workspace_dialog(&dialog);
         let header_bar = adw::HeaderBar::new();
 
-        let body = gtk4::Box::new(Orientation::Vertical, 8);
+        if !view.cmd.is_empty() {
+            let copy_cmd_btn = Button::with_label("Copy command");
+            copy_cmd_btn.set_tooltip_text(Some("Copy the command to clipboard"));
+            let cmd_text = view.cmd.clone();
+            let copy_gen = Rc::new(Cell::new(0u64));
+            copy_cmd_btn.connect_clicked(move |btn| {
+                btn.clipboard().set_text(&cmd_text);
+                let next_gen = copy_gen.get().wrapping_add(1);
+                copy_gen.set(next_gen);
+                btn.set_label("Copied ✓");
+                btn.add_css_class("dialog-copied-feedback");
+                let weak_btn = btn.downgrade();
+                let copy_gen = copy_gen.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                    if copy_gen.get() == next_gen {
+                        if let Some(b) = weak_btn.upgrade() {
+                            b.set_label("Copy command");
+                            b.remove_css_class("dialog-copied-feedback");
+                        }
+                    }
+                });
+            });
+            header_bar.pack_end(&copy_cmd_btn);
+        }
+
+        let copy_out_btn = Button::with_label("Copy output");
+        copy_out_btn.set_tooltip_text(Some("Copy captured output snapshot to clipboard"));
+        copy_out_btn.set_sensitive(!view.output.is_empty());
+        {
+            let out_text = view.output.clone();
+            let copy_gen = Rc::new(Cell::new(0u64));
+            copy_out_btn.connect_clicked(move |btn| {
+                btn.clipboard().set_text(&out_text);
+                let next_gen = copy_gen.get().wrapping_add(1);
+                copy_gen.set(next_gen);
+                btn.set_label("Copied ✓");
+                btn.add_css_class("dialog-copied-feedback");
+                let weak_btn = btn.downgrade();
+                let copy_gen = copy_gen.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                    if copy_gen.get() == next_gen {
+                        if let Some(b) = weak_btn.upgrade() {
+                            b.set_label("Copy output");
+                            b.remove_css_class("dialog-copied-feedback");
+                        }
+                    }
+                });
+            });
+        }
+        header_bar.pack_end(&copy_out_btn);
+
+        let body = gtk4::Box::new(Orientation::Vertical, 10);
         body.set_margin_start(16);
         body.set_margin_end(16);
         body.set_margin_top(12);
@@ -7076,22 +7127,31 @@ impl UiState {
             let command = Label::new(Some(&view.cmd));
             command.set_xalign(0.0);
             command.set_wrap(true);
+            command.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
             command.set_selectable(true);
-            command.add_css_class("monospace");
+            command.add_css_class("workflow-preview-code");
             body.append(&command);
         }
 
+        let meta_row = gtk4::Box::new(Orientation::Horizontal, 8);
         let status = Label::new(Some(&record_snapshot_status_line(&view)));
         status.set_xalign(0.0);
-        status.add_css_class("dim-label");
-        body.append(&status);
+        let status_class = match (view.is_background, view.exit_code) {
+            (true, _) | (false, None) => "snapshot-status-muted",
+            (false, Some(0)) => "snapshot-status-ok",
+            (false, Some(_)) => "snapshot-status-err",
+        };
+        status.add_css_class(status_class);
+        meta_row.append(&status);
 
         if let Some(note) = view.truncation_note() {
             let note_label = Label::new(Some(&note));
             note_label.set_xalign(0.0);
-            note_label.add_css_class("dim-label");
-            body.append(&note_label);
+            note_label.set_wrap(true);
+            note_label.add_css_class("workflow-missing-hint");
+            meta_row.append(&note_label);
         }
+        body.append(&meta_row);
 
         #[cfg(forge_shared_terminal)]
         body.append(jterm_gtk_view::DocumentView::new(&view.output).widget());
@@ -7102,22 +7162,31 @@ impl UiState {
             text.buffer().set_text(&view.output);
             text.set_editable(false);
             text.set_monospace(true);
-            text.set_top_margin(8);
-            text.set_bottom_margin(8);
-            text.set_left_margin(8);
-            text.set_right_margin(8);
+            text.set_top_margin(10);
+            text.set_bottom_margin(10);
+            text.set_left_margin(12);
+            text.set_right_margin(12);
             let scrolled = ScrolledWindow::builder()
                 .hscrollbar_policy(gtk4::PolicyType::Automatic)
                 .vscrollbar_policy(gtk4::PolicyType::Automatic)
                 .vexpand(true)
                 .child(&text)
                 .build();
+            scrolled.add_css_class("snapshot-output-frame");
             body.append(&scrolled);
         }
+
+        let footer = gtk4::Box::new(Orientation::Horizontal, 8);
+        footer.add_css_class("dialog-footer-hints");
+        let footer_hint = Label::new(Some("Select text or copy from header · Esc Close"));
+        footer_hint.set_xalign(0.0);
+        footer_hint.set_hexpand(true);
+        footer.append(&footer_hint);
 
         let toolbar_view = adw::ToolbarView::new();
         toolbar_view.add_top_bar(&header_bar);
         toolbar_view.set_content(Some(&body));
+        toolbar_view.add_bottom_bar(&footer);
         dialog.set_child(Some(&toolbar_view));
 
         let key_controller = EventControllerKey::new();

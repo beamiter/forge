@@ -178,11 +178,25 @@ dialog.forge-workspace-dialog {
     background: transparent;
 }
 .forge-workspace-dialog scrollbar slider {
-    background: alpha(@POPUP_MUTED@, .45);
-    border-radius: 4px;
+    min-width: 6px;
+    min-height: 24px;
+    background: rgba(225, 233, 246, 0.24);
+    border-radius: 999px;
+    transition: background-color 140ms ease, min-width 180ms ease, min-height 180ms ease, opacity 200ms ease;
 }
+.forge-workspace-dialog scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider {
+    min-width: 3px;
+    background: rgba(225, 233, 246, 0.20);
+}
+.forge-workspace-dialog scrollbar.overlay-indicator.hovering slider,
 .forge-workspace-dialog scrollbar slider:hover {
-    background: @POPUP_MUTED@;
+    min-width: 6px;
+    background: rgba(225, 233, 246, 0.44);
+}
+.forge-workspace-dialog scrollbar.overlay-indicator.dragging slider,
+.forge-workspace-dialog scrollbar slider:active {
+    min-width: 6px;
+    background: rgba(92, 126, 240, 0.72);
 }
 
 /* Complete the native controls used by Preferences. Keep shell chrome on
@@ -327,4 +341,41 @@ dialog.forge-workspace-dialog {
 }
 .forge-workspace-dialog .history-command-row .title {
     font-family: "DejaVu Sans Mono", monospace;
+}
+.forge-workspace-dialog .snapshot-status-ok {
+    font-family: "DejaVu Sans Mono", monospace;
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #12352e;
+    border: 1px solid #2c7a64;
+    color: #39dda0;
+}
+.forge-workspace-dialog .snapshot-status-err {
+    font-family: "DejaVu Sans Mono", monospace;
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #3b222e;
+    border: 1px solid #764454;
+    color: #ff7a84;
+}
+.forge-workspace-dialog .snapshot-status-muted {
+    font-family: "DejaVu Sans Mono", monospace;
+    font-size: 10px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: @INSPECTOR_CARD@;
+    border: 1px solid @DARK_BORDER@;
+    color: #a9bddb;
+}
+.forge-workspace-dialog .snapshot-output-frame {
+    background: #0d1522;
+    border: 1px solid #2e405c;
+    border-radius: 8px;
+}
+.forge-workspace-dialog preferencesgroup > box > box > label.heading {
+    color: #9ab0ce;
+    font-size: 11px;
+    letter-spacing: 0.4px;
 }

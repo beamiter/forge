@@ -870,7 +870,8 @@ pub fn run() -> glib::ExitCode {
              .top-bar { padding: 2px 4px; }
              .hidden-tabs > header { min-height: 0; border: none; background: none; padding: 0; margin: 0; }
              .hidden-tabs > header > * { min-height: 0; min-width: 0; padding: 0; margin: 0; }
-             .terminal-box scrollbar slider { min-width: 6px; border-radius: 3px; }
+             .terminal-box scrollbar slider { min-width: 6px; min-height: 24px; border-radius: 999px; transition: background-color 140ms ease, min-width 180ms ease; }
+             .terminal-box scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider { min-width: 3px; }
              .terminal-box scrollbar { padding: 0; }
              .tab-activity { font-style: italic; }
              @keyframes bell-flash { 0% { opacity: 1.0; } 50% { opacity: 0.5; } 100% { opacity: 1.0; } }

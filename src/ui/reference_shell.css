@@ -107,14 +107,73 @@ window.reference-shell decoration { border: 0; padding: 0; margin: 0; border-rad
 .reference-shell .reference-context-path { color: #cfdbef; font-size: 11px; }
 .reference-shell .reference-inspector progressbar trough { min-height: 4px; background: #34445c; border-radius: 999px; }
 .reference-shell .reference-inspector progressbar progress { background: #648bef; border-radius: 999px; }
+/* Breathing overlay scrollbars synced from Anvil across all workspace surfaces:
+   slim resting hairline that smoothly expands into a 6px capsule on hover/drag. */
 .reference-shell .reference-inspector scrollbar,
 .reference-shell .reference-inspector scrollbar trough,
 .reference-shell .reference-navigation scrollbar,
-.reference-shell .reference-navigation scrollbar trough { background: transparent; }
+.reference-shell .reference-navigation scrollbar trough,
+.reference-shell .developer-block-canvas scrollbar,
+.reference-shell .developer-block-canvas scrollbar trough,
+.reference-shell .ai-panel scrollbar,
+.reference-shell .ai-panel scrollbar trough,
+.reference-shell .tasks-panel scrollbar,
+.reference-shell .tasks-panel scrollbar trough,
+.workspace-surface scrollbar,
+.workspace-surface scrollbar trough { background: transparent; }
 .reference-shell .reference-inspector scrollbar slider,
-.reference-shell .reference-navigation scrollbar slider { background: alpha(#879bb9, .32); border-radius: 4px; }
+.reference-shell .reference-navigation scrollbar slider,
+.reference-shell .developer-block-canvas scrollbar slider,
+.reference-shell .ai-panel scrollbar slider,
+.reference-shell .tasks-panel scrollbar slider,
+.workspace-surface scrollbar slider {
+    min-width: 6px;
+    min-height: 24px;
+    border-radius: 999px;
+    background: rgba(145, 164, 191, 0.26);
+    transition: background-color 140ms ease, min-width 180ms ease, min-height 180ms ease, opacity 200ms ease;
+}
+.reference-shell .reference-inspector scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider,
+.reference-shell .reference-navigation scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider,
+.reference-shell .developer-block-canvas scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider,
+.reference-shell .ai-panel scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider,
+.reference-shell .tasks-panel scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider,
+.workspace-surface scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider {
+    min-width: 3px;
+    min-height: 24px;
+    border-radius: 999px;
+    background: rgba(145, 164, 191, 0.22);
+}
+.reference-shell .reference-inspector scrollbar.overlay-indicator.hovering slider,
+.reference-shell .reference-navigation scrollbar.overlay-indicator.hovering slider,
+.reference-shell .developer-block-canvas scrollbar.overlay-indicator.hovering slider,
+.reference-shell .ai-panel scrollbar.overlay-indicator.hovering slider,
+.reference-shell .tasks-panel scrollbar.overlay-indicator.hovering slider,
+.workspace-surface scrollbar.overlay-indicator.hovering slider,
 .reference-shell .reference-inspector scrollbar slider:hover,
-.reference-shell .reference-navigation scrollbar slider:hover { background: alpha(#b9d2ff, .62); }
+.reference-shell .reference-navigation scrollbar slider:hover,
+.reference-shell .developer-block-canvas scrollbar slider:hover,
+.reference-shell .ai-panel scrollbar slider:hover,
+.reference-shell .tasks-panel scrollbar slider:hover,
+.workspace-surface scrollbar slider:hover {
+    min-width: 6px;
+    background: rgba(145, 164, 191, 0.48);
+}
+.reference-shell .reference-inspector scrollbar.overlay-indicator.dragging slider,
+.reference-shell .reference-navigation scrollbar.overlay-indicator.dragging slider,
+.reference-shell .developer-block-canvas scrollbar.overlay-indicator.dragging slider,
+.reference-shell .ai-panel scrollbar.overlay-indicator.dragging slider,
+.reference-shell .tasks-panel scrollbar.overlay-indicator.dragging slider,
+.workspace-surface scrollbar.overlay-indicator.dragging slider,
+.reference-shell .reference-inspector scrollbar slider:active,
+.reference-shell .reference-navigation scrollbar slider:active,
+.reference-shell .developer-block-canvas scrollbar slider:active,
+.reference-shell .ai-panel scrollbar slider:active,
+.reference-shell .tasks-panel scrollbar slider:active,
+.workspace-surface scrollbar slider:active {
+    min-width: 6px;
+    background: rgba(92, 126, 240, 0.72);
+}
 .reference-shell .reference-inspector .file-tree-box, .reference-shell .reference-inspector .ai-panel, .reference-shell .reference-inspector .tasks-panel { min-width: 0; background: @INSPECTOR@; color: #bdcce4; }
 .reference-shell .reference-inspector .file-tree-header { padding: 4px; }
 .reference-shell .reference-inspector .file-tree-header button { min-width: 18px; padding: 1px; }
@@ -125,9 +184,19 @@ window.reference-shell decoration { border: 0; padding: 0; margin: 0; border-rad
 .reference-shell .term-chat-root { background: transparent; color: #26364c; }
 .reference-shell .term-chat-root .chat-canvas { background: transparent; }
 /* The Chat paper is light regardless of the terminal ANSI palette. Keep its
-   native history rail visible even when the selected terminal theme is dark. */
-.reference-shell .term-chat-root .block-output-scrollbar trough { background-color: alpha(#26364c, .10); }
-.reference-shell .term-chat-root .block-output-scrollbar slider { background-color: alpha(#26364c, .44); }
+   native history rail visible and breathing even when the terminal theme is dark. */
+.reference-shell .term-chat-root scrollbar,
+.reference-shell .term-chat-root scrollbar trough { background: transparent; }
+.reference-shell .term-chat-root scrollbar slider { min-width: 6px; min-height: 24px; border-radius: 999px; background: alpha(#26364c, .26); transition: background-color 140ms ease, min-width 180ms ease, min-height 180ms ease, opacity 200ms ease; }
+.reference-shell .term-chat-root scrollbar.overlay-indicator:not(.dragging):not(.hovering) slider { min-width: 3px; background: alpha(#26364c, .20); }
+.reference-shell .term-chat-root scrollbar.overlay-indicator.hovering slider,
+.reference-shell .term-chat-root scrollbar slider:hover { min-width: 6px; background: alpha(#26364c, .48); }
+.reference-shell .term-chat-root scrollbar.overlay-indicator.dragging slider,
+.reference-shell .term-chat-root scrollbar slider:active { min-width: 6px; background: alpha(@ACCENT@, .80); }
+.reference-shell .term-chat-root .block-output-scrollbar trough { background-color: transparent; transition: background-color 160ms ease; }
+.reference-shell .term-chat-root .block-output-scrollbar:hover trough { background-color: alpha(#26364c, .10); }
+.reference-shell .term-chat-root .block-output-scrollbar slider { background-color: alpha(#26364c, .36); border-radius: 999px; }
+.reference-shell .term-chat-root .block-output-scrollbar:hover slider,
 .reference-shell .term-chat-root .block-output-scrollbar slider:hover { background-color: @ACCENT@; }
 
 .reference-shell .term-chat-root .block-list, .reference-shell .term-chat-root .block-scroll, .reference-shell .term-chat-root .block-active, .reference-shell .term-chat-root .chat-live-anchor { background: transparent; }
@@ -564,3 +633,11 @@ menubutton.eva-companion-dock label { color:inherit; font-size:11px; }
 .workspace-surface button:not(.suggested-action):not(.destructive-action):not(:disabled):hover { background:#283d6f; border-color:#496bba; }
 .workspace-surface button:not(.suggested-action):not(.destructive-action):not(:disabled):active { background:#1f3159; }
 .workspace-surface scrolledwindow,.workspace-surface viewport { background:transparent; }
+
+/* Raised glass-navy toast pills and command-review feedback consistent across family */
+window.forge-window.reference-shell toastoverlay toast { background:#162235; color:#e4ecf8; border:1px solid #394e6e; border-radius:10px; box-shadow:0 6px 20px alpha(#040a14, .36); padding:4px 10px; }
+window.forge-window.reference-shell toastoverlay toast label { color:#e4ecf8; }
+window.forge-window.reference-shell toastoverlay toast button { color:#9bb8ff; border-radius:6px; transition: background-color 110ms ease, color 110ms ease; }
+window.forge-window.reference-shell toastoverlay toast button:hover { background:#24385c; color:#ffffff; }
+window.forge-window.reference-shell button.command-review-copied { background:#12352e; border-color:#2c7a64; color:#39dda0; }
+window.forge-window.reference-shell .command-review-risk.error { background:alpha(#ff646f, .10); border:1px solid alpha(#ff646f, .30); border-radius:6px; padding:4px 8px; }
