@@ -1617,6 +1617,10 @@ pub fn run() -> glib::ExitCode {
 
         *ui.unified_navigation_owner.borrow_mut() = Rc::downgrade(&ui);
         ui::desktop_sessions::install(&ui);
+        #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+        if !launch.safe_mode {
+            ui.install_workspace_task_wake();
+        }
         {
             let owner = Rc::downgrade(&ui);
             ui.workspace_navigation.root.connect_map(move |_| {
@@ -2535,11 +2539,20 @@ pub fn run() -> glib::ExitCode {
                 ui.compose_eva_handoff(handoff);
             }
         });
+        let attention_ui = Rc::downgrade(&ui);
+        let attention_sink: crate::eva_companion::AttentionSink = Rc::new(move |item| {
+            if let Some(ui) = attention_ui.upgrade() {
+                if crate::eva_companion::attention_current(ui.window.upcast_ref(), &item) {
+                    ui.workspace_action(crate::ui::workspace_navigation::Action::Inspect(item.conversation));
+                }
+            }
+        });
         crate::eva_companion::install_with_handoffs(
             window.upcast_ref(),
             &eva_overlay,
             "forge",
             Some(handoff_sink),
+            Some(attention_sink),
         );
         window.set_content(Some(&eva_overlay));
         window.present();

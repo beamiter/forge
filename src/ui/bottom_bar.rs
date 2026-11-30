@@ -125,6 +125,11 @@ impl UiState {
             .and_then(|page| super::tab_display_title(&self.notebook, page))
             .unwrap_or_default();
         let leaf = self.current_pane_leaf();
+        crate::eva_companion::observe_terminal_grid(
+            self.window.upcast_ref(),
+            leaf.as_ref()
+                .map(|leaf| (leaf.root_widget(), leaf.grid_size().0)),
+        );
         let cwd = leaf
             .as_ref()
             .and_then(|leaf| self.pane_working_directory(leaf))

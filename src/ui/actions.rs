@@ -306,6 +306,18 @@ impl UiState {
                 let target = self.organism_greeting_target();
                 self.inspect_ascii_organism_for(&target);
             }
+            Action::PauseEvaCloud => {
+                crate::eva_companion::pause_cloud(self.window.upcast_ref());
+            }
+            Action::AskEva | Action::ExplainWithEva | Action::ShowEvaNeedsYou => {
+                use crate::eva_companion::{open_work_card, WorkCardEntry};
+                let entry = match action {
+                    Action::ExplainWithEva => WorkCardEntry::ExplainSelection,
+                    Action::ShowEvaNeedsYou => WorkCardEntry::NeedsYou,
+                    _ => WorkCardEntry::Ask,
+                };
+                open_work_card(self.window.upcast_ref(), entry);
+            }
             Action::OpenVim9Ide => {
                 if std::env::var_os("FORGE_SAFE_MODE").is_some() {
                     self.toast_overlay

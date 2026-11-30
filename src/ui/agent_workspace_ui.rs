@@ -1,7 +1,7 @@
 //! Native workspace routing. Browsing never sends input into a hidden PTY.
 use super::workspace_navigation::{Action as WorkspaceAction, Row};
 use super::*;
-use gtk4::prelude::{CastNone, WidgetExt};
+use gtk4::prelude::{Cast, CastNone, WidgetExt};
 use libadwaita::prelude::{AdwDialogExt, AlertDialogExt, AlertDialogExtManual};
 
 impl UiState {
@@ -288,6 +288,7 @@ impl UiState {
                 .unwrap_or_else(|_| "default".into())
         );
         let mut owned = std::collections::HashSet::new();
+        let mut attention_rows = Vec::new();
         for task in domain.task_manager.tasks() {
             let Some(metadata) = domain
                 .agent_runtime
@@ -351,6 +352,10 @@ impl UiState {
                 projection.tags.clone_from(&shared.tags);
             }
             let presentation = projection.presentation();
+            attention_rows.push((
+                projection.clone(),
+                crate::eva_companion::attention_project(task),
+            ));
             rows.push(Row {
                 action: WorkspaceAction::Task(task.id, metadata),
                 title: projection.title.clone(),
@@ -386,5 +391,6 @@ impl UiState {
         );
         self.workspace_navigation
             .sync(rows, &self.session_sidebar.filter());
+        crate::eva_companion::set_attention_rows(self.window.upcast_ref(), attention_rows);
     }
 }

@@ -447,7 +447,7 @@ extern "C" fn fd_watch_destroy<F: FnMut() -> bool>(user_data: *mut std::ffi::c_v
     }
 }
 
-fn unix_fd_add_local<F: FnMut() -> bool + 'static>(fd: RawFd, func: F) {
+pub(crate) fn unix_fd_add_local<F: FnMut() -> bool + 'static>(fd: RawFd, func: F) {
     let data = Box::new(FdWatchData { callback: func });
     let ptr = Box::into_raw(data) as *mut std::ffi::c_void;
     unsafe {

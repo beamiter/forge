@@ -30,6 +30,7 @@ pub(crate) mod enter_ownership;
 mod eva_companion;
 mod eva_companion_clip;
 mod eva_companion_paint;
+mod eva_task_attention;
 pub(crate) mod font;
 pub(crate) mod font_zoom;
 pub mod git_meta;

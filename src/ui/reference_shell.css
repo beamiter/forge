@@ -584,11 +584,16 @@ window.forge-window.reference-shell banner.reference-config-banner label { font-
 window.forge-window.reference-shell banner.reference-config-banner button label { font-size: 10px; color: #ff9b9f; }
 
 /* Eva is a native toolbar control, with its own allocated hit area. */
-menubutton.eva-companion-dock > button { min-height:26px; min-width:36px; padding:0 8px; border:1px solid #344864; border-radius:6px; background:#19283c; color:#d5deec; box-shadow:none; transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease; }
-menubutton.eva-companion-dock > button:hover, menubutton.eva-companion-dock > button:checked { background:#283d6f; border-color:#496bba; color:#eff4ff; }
-menubutton.eva-companion-dock > button:active { background:#1f3159; }
-menubutton.eva-companion-dock label { color:inherit; font-size:11px; }
+button.eva-companion-dock { min-height:26px; min-width:36px; padding:0 8px; border:1px solid #344864; border-radius:6px; background:#19283c; color:#d5deec; box-shadow:none; transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease; }
+button.eva-companion-dock:hover { background:#283d6f; border-color:#496bba; color:#eff4ff; }
+button.eva-companion-dock:checked { background:#395ca9; border-color:#7f9def; color:#fff; transition:none; }
+button.eva-companion-dock:active { background:#1f3159; }
+button.eva-companion-dock label { color:inherit; font-size:11px; }
 .eva-companion-card { padding:8px; }
+.eva-work-surface { background:@window_bg_color; color:@window_fg_color; }
+.eva-work-surface dropdown > button { background:@view_bg_color; color:@view_fg_color; border-color:alpha(@view_fg_color,0.24); }
+.eva-work-surface dropdown > button label,.eva-work-surface dropdown > button image { color:@view_fg_color; }
+.eva-work-header { padding:8px; border-bottom:1px solid alpha(@window_fg_color,0.18); }
 
 /* Agent workspace: stable native navigation beside the central transcript. */
 .agent-workspace-navigation searchentry, .agent-workspace-navigation searchentry text { font-family: "DejaVu Sans", sans-serif; font-size: 12px; min-width: 0; }

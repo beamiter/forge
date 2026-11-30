@@ -109,6 +109,8 @@ pub(crate) struct AgentTaskDomain {
     /// The tick always re-arms through this flag so a burst of work cannot
     /// stack multiple timers.
     pub(crate) timer_armed: bool,
+    #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+    workspace_watch: Option<jterm_gtk_view::WorkspaceChangeWatch>,
     /// Mints the per-terminal component of `forge-<pid>-<serial>` task
     /// session identities. Runtime-only like the terminals themselves.
     pub(crate) next_task_terminal_serial: u64,
@@ -131,6 +133,8 @@ impl AgentTaskDomain {
             pending_validation_pins: HashMap::new(),
             panel_visible: false,
             timer_armed: false,
+            #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+            workspace_watch: None,
             next_task_terminal_serial: 0,
         }
     }
@@ -329,11 +333,32 @@ impl UiState {
         });
     }
 
+    #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+    pub(crate) fn install_workspace_task_wake(self: &std::rc::Rc<Self>) {
+        let hint = jterm_core::agent_workspace::native_catalog_hint_path().ok();
+        let ui = std::rc::Rc::downgrade(self);
+        let (watch, wake) = jterm_gtk_view::WorkspaceChangeWatch::watch(hint.as_deref(), move |changed| {
+            if let Some(ui) = ui.upgrade() {
+                if changed {
+                    ui.agent_tasks.borrow_mut().agent_runtime.invalidate_hosted_catalog();
+                }
+                ui.poll_agent_tasks();
+            }
+        });
+        let mut domain = self.agent_tasks.borrow_mut();
+        domain.agent_runtime.set_hosted_reply_wake(wake);
+        domain.workspace_watch = Some(watch);
+    }
+
     /// One nonblocking drain of every task-facing worker: native runtime
     /// events, pending worktree creation, and the diff worker. Rearms the
     /// timer at the cadence current activity justifies.
     pub(crate) fn agent_tasks_tick(&self) {
         self.agent_tasks.borrow_mut().timer_armed = false;
+        self.poll_agent_tasks();
+    }
+
+    fn poll_agent_tasks(&self) {
         let mut keep_fast = false;
 
         // Poll already-owned workers even after opt-out. The policy below
@@ -354,6 +379,10 @@ impl UiState {
                 } = &mut *domain;
                 agent_runtime.poll(task_manager, policy)
             };
+            #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
+            if report.events_drained > 0 {
+                self.sync_workspace_navigation();
+            }
             let outcomes = self
                 .agent_tasks
                 .borrow_mut()
@@ -1149,6 +1178,19 @@ impl UiState {
                     .and_then(|request| request.draft.eva_operation.as_deref())
                 {
                     use gtk4::prelude::*;
+                    #[cfg(feature = "eva-handoff-recovery")]
+                    if let Some(binding) =
+                        crate::eva_companion::handoff_binding(self.window.upcast_ref(), operation)
+                    {
+                        if let Err(error) = self
+                            .agent_tasks
+                            .borrow_mut()
+                            .task_manager
+                            .bind_eva_handoff(task_id, binding)
+                        {
+                            log::warn!("Eva task recovery could not record the origin: {error}");
+                        }
+                    }
                     crate::eva_companion::report_handoff(
                         self.window.upcast_ref(),
                         operation,
