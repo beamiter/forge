@@ -7179,7 +7179,8 @@ fn render_finished_capture(
         };
         // Replaying to ANSI makes an erased margin indistinguishable from a
         // printed space. Obtain the file-read restrictions from the capture.
-        let source = FinishedDocument::project_for_display(&String::from_utf8_lossy(bytes), winsize);
+        let source =
+            FinishedDocument::project_for_display(&String::from_utf8_lossy(bytes), winsize);
         if source.clipped || !source.document.archive.file_reference_blockers.is_empty() {
             rendered.file_reference_proof = Some(source);
         }

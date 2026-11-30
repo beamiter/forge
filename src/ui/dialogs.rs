@@ -6837,10 +6837,7 @@ impl UiState {
             } else {
                 format!("{} *", arg.name)
             };
-            let row = adw::EntryRow::builder()
-                .title(&title)
-                .text(&seed)
-                .build();
+            let row = adw::EntryRow::builder().title(&title).text(&seed).build();
             if first_entry.is_none() {
                 first_entry = Some(row.clone());
             }
