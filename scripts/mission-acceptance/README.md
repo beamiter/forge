@@ -135,6 +135,6 @@ This host contract is one step toward the original V3 acceptance. Four actual
 native applications sharing a visible Mission, real hosted task validation,
 native review navigation and the final complete delivery remain separate work.
 
-## SQLite security core update
+## Current shared core revision
 
-The compiled harness and collector now require core `5da217bd5da6875c34ee1d262b0c6580124e125b`. The old, unfrozen `frozen-candidates.json` example is historical and is not an accepted current source set. Prepare a new complete five-repository candidate set and validate its exact digest before any acceptance run. This dependency update does not establish native acceptance or rewrite historical evidence.
+The compiled harness and collector now require core `a81ef960392d55c2d280c0d1a85e70db6710a5a3`. The old, unfrozen `frozen-candidates.json` example is historical and is not an accepted current source set. Prepare a new complete five-repository candidate set and validate its exact digest before any acceptance run. This dependency update does not establish native acceptance or rewrite historical evidence.
