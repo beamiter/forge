@@ -1431,6 +1431,8 @@ fn update_context_label(label: &gtk4::Label, text: &str, tooltip: Option<&str>) 
 fn context_action(title: &str, key: &'static str) -> gtk4::Button {
     let button = gtk4::Button::with_label(title);
     button.add_css_class(&format!("reference-context-{key}"));
+    let default_title = title.to_string();
+    let copy_generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
     button.connect_clicked(move |button| {
         let Some(ui) = ui_for_widget(button.upcast_ref()) else {
             return;
@@ -1444,6 +1446,24 @@ fn context_action(title: &str, key: &'static str) -> gtk4::Button {
             "copy" => {
                 if let Some(directory) = session_directory(&ui) {
                     button.clipboard().set_text(&directory);
+                    let generation = copy_generation.get().wrapping_add(1);
+                    copy_generation.set(generation);
+                    button.set_label("Copied ✓");
+                    button.add_css_class("reference-copied-feedback");
+                    let weak = button.downgrade();
+                    let gen_ref = copy_generation.clone();
+                    let restore_label = default_title.clone();
+                    gtk4::glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(1600),
+                        move || {
+                            if gen_ref.get() == generation {
+                                if let Some(button) = weak.upgrade() {
+                                    button.set_label(&restore_label);
+                                    button.remove_css_class("reference-copied-feedback");
+                                }
+                            }
+                        },
+                    );
                 }
             }
             "browse" => {

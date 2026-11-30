@@ -114,7 +114,24 @@ fn diff_widget(diff: &CodeDiff) -> gtk4::Box {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    copy.connect_clicked(move |button| button.clipboard().set_text(&full_diff));
+    let copy_generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    copy.connect_clicked(move |button| {
+        button.clipboard().set_text(&full_diff);
+        let generation = copy_generation.get().wrapping_add(1);
+        copy_generation.set(generation);
+        button.set_label("Copied ✓");
+        button.add_css_class("reference-code-copied");
+        let weak = button.downgrade();
+        let gen_ref = copy_generation.clone();
+        gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(1600), move || {
+            if gen_ref.get() == generation {
+                if let Some(button) = weak.upgrade() {
+                    button.set_label("Copy");
+                    button.remove_css_class("reference-code-copied");
+                }
+            }
+        });
+    });
     header.append(&copy);
     let apply = gtk4::Button::with_label("Apply");
     // An edit target and its authorization have not been connected. Even a

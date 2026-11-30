@@ -340,13 +340,37 @@ fn render_rows(list: &ListBox, entries: &[Entry]) {
         if let Some(right) = entry.right.as_deref() {
             let right = jterm_core::review_input::safe_inline_display(right, 4 * 1024);
             let label = Label::new(Some(&right));
+            label.set_valign(gtk4::Align::Center);
             label.add_css_class("dim-label");
+            label.add_css_class("palette-shortcut");
             row.add_suffix(&label);
         }
         list.append(&row);
     }
     if let Some(first) = list.row_at_index(0) {
         list.select_row(Some(&first));
+    }
+}
+
+fn scroll_palette_row_into_view(list: &ListBox, row: &gtk4::ListBoxRow) {
+    let Some(scroll) = list
+        .ancestor(ScrolledWindow::static_type())
+        .and_then(|w| w.downcast::<ScrolledWindow>().ok())
+    else {
+        return;
+    };
+    let Some(bounds) = row.compute_bounds(list) else {
+        return;
+    };
+    let adj = scroll.vadjustment();
+    let top = f64::from(bounds.y());
+    let bottom = f64::from(bounds.y() + bounds.height());
+    let view_top = adj.value();
+    let view_bottom = view_top + adj.page_size();
+    if top < view_top {
+        adj.set_value(top);
+    } else if bottom > view_bottom {
+        adj.set_value((bottom - adj.page_size()).max(adj.lower()));
     }
 }
 
@@ -917,6 +941,54 @@ impl UiState {
             .vexpand(true)
             .child(&list)
             .build();
+        let empty_state = Label::new(Some(
+            "No matching results — try > actions, @ history, : workflows, or ? AI",
+        ));
+        empty_state.set_halign(gtk4::Align::Center);
+        empty_state.set_valign(gtk4::Align::Center);
+        empty_state.set_vexpand(true);
+        empty_state.set_wrap(true);
+        empty_state.set_justify(gtk4::Justification::Center);
+        empty_state.add_css_class("dim-label");
+        empty_state.add_css_class("dialog-empty-state");
+
+        let footer = gtk4::Box::new(Orientation::Horizontal, 10);
+        footer.add_css_class("dialog-footer-hints");
+        let nav_hint = Label::new(Some("↑↓ Navigate  ·  ↵ Run  ·  Esc Close"));
+        nav_hint.set_hexpand(true);
+        nav_hint.set_xalign(0.0);
+        let count_label = Label::new(None);
+        count_label.set_xalign(1.0);
+        count_label.add_css_class("dialog-count");
+        let mode_hint = Label::new(Some("> cmd  @ hist  : flow  ? AI"));
+        mode_hint.set_xalign(1.0);
+        footer.append(&nav_hint);
+        footer.append(&count_label);
+        footer.append(&mode_hint);
+
+        let sync_palette_chrome = {
+            let empty_state = empty_state.downgrade();
+            let scrolled = scrolled.downgrade();
+            let count_label = count_label.downgrade();
+            Rc::new(move |count: usize| {
+                let empty = count == 0;
+                if let Some(label) = empty_state.upgrade() {
+                    label.set_visible(empty);
+                }
+                if let Some(scrolled) = scrolled.upgrade() {
+                    scrolled.set_visible(!empty);
+                }
+                if let Some(label) = count_label.upgrade() {
+                    label.set_text(&match count {
+                        0 => "0 results".to_string(),
+                        1 => "1 result".to_string(),
+                        n => format!("{n} results"),
+                    });
+                }
+            })
+        };
+        sync_palette_chrome(entries.borrow().len());
+
         let body = gtk4::Box::new(Orientation::Vertical, 0);
         filter.set_margin_start(12);
         filter.set_margin_end(12);
@@ -932,7 +1004,9 @@ impl UiState {
         load_status.set_wrap(true);
         load_status.add_css_class("dim-label");
         body.append(&load_status);
+        body.append(&empty_state);
         body.append(&scrolled);
+        body.append(&footer);
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&body));
@@ -945,12 +1019,14 @@ impl UiState {
             let entries = entries.clone();
             let snapshot = snapshot.clone();
             let rendered_query = rendered_query.clone();
+            let sync_palette_chrome = sync_palette_chrome.clone();
             Rc::new(move |query: &str| {
                 if *rendered_query.borrow() == query {
                     return;
                 }
                 let next = ui.gather_palette_entries(query, initial_mode, &snapshot.borrow());
                 render_rows(&list, &next);
+                sync_palette_chrome(next.len());
                 *entries.borrow_mut() = next;
                 *rendered_query.borrow_mut() = query.to_string();
             })
@@ -1034,6 +1110,7 @@ impl UiState {
             let entries = entries.clone();
             let list = list.downgrade();
             let filter = filter.downgrade();
+            let sync_palette_chrome = sync_palette_chrome.clone();
             Rc::new(move || {
                 let (Some(list), Some(filter)) = (list.upgrade(), filter.upgrade()) else {
                     return;
@@ -1049,8 +1126,10 @@ impl UiState {
                 let selected = selected
                     .and_then(|accept| next.iter().position(|entry| entry.accept == accept));
                 render_rows(&list, &next);
+                sync_palette_chrome(next.len());
                 if let Some(row) = selected.and_then(|index| list.row_at_index(index as i32)) {
                     list.select_row(Some(&row));
+                    scroll_palette_row_into_view(&list, &row);
                 }
                 *entries.borrow_mut() = next;
                 *rendered_query.borrow_mut() = query.to_string();
@@ -1138,15 +1217,33 @@ pub(super) fn palette_controller(
             }
             return true.into();
         }
-        if matches!(key, Key::Down | Key::Up) {
-            let current = list.selected_row().map(|row| row.index()).unwrap_or(0);
-            let next = if key == Key::Down {
-                current.saturating_add(1)
-            } else {
-                current.saturating_sub(1)
-            };
-            if let Some(row) = list.row_at_index(next) {
-                list.select_row(Some(&row));
+        let ctrl_only = state.contains(ModifierType::CONTROL_MASK)
+            && !state.intersects(
+                ModifierType::SHIFT_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK,
+            );
+        let step_delta = match key {
+            Key::Down => Some(1),
+            Key::Up => Some(-1),
+            Key::Page_Down => Some(8),
+            Key::Page_Up => Some(-8),
+            Key::n | Key::N if ctrl_only => Some(1),
+            Key::p | Key::P if ctrl_only => Some(-1),
+            Key::Home if ctrl_only => Some(i32::MIN),
+            Key::End if ctrl_only => Some(i32::MAX),
+            _ => None,
+        };
+        if let Some(delta) = step_delta {
+            let mut count = 0i32;
+            while list.row_at_index(count).is_some() {
+                count += 1;
+            }
+            if count > 0 {
+                let current = list.selected_row().map(|row| row.index()).unwrap_or(0);
+                let next = current.saturating_add(delta).clamp(0, count - 1);
+                if let Some(row) = list.row_at_index(next) {
+                    list.select_row(Some(&row));
+                    scroll_palette_row_into_view(&list, &row);
+                }
             }
             return true.into();
         }

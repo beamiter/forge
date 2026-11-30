@@ -335,7 +335,17 @@ window.forge-window.reference-shell searchbar searchentry:focus-within { border-
 window.forge-window.reference-shell searchbar button { min-height:26px; border-radius:6px; border:1px solid #d4e0f0; background:#f8fbff; color:#4f6482; box-shadow:none; transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease; }
 window.forge-window.reference-shell searchbar button:not(:disabled):hover { background:#e6eefb; border-color:#aec4e6; color:#24334b; }
 window.forge-window.reference-shell searchbar button:not(:disabled):active { background:#d6e3f8; }
+window.forge-window.reference-shell searchbar button:checked { background:#dce7fb; border-color:@ACCENT@; color:#264694; }
 window.forge-window.reference-shell searchbar label.dim-label { color:#6c7f9b; opacity:1; }
+window.forge-window.reference-shell .reference-developer-active searchbar > revealer > box { background:#101c30; border-bottom:1px solid #293c57; color:#d5deec; }
+window.forge-window.reference-shell .reference-developer-active searchbar searchentry { background:#0a1322; color:#d5deec; caret-color:#d5deec; border-color:#344864; }
+window.forge-window.reference-shell .reference-developer-active searchbar searchentry text { color:#d5deec; caret-color:#d5deec; }
+window.forge-window.reference-shell .reference-developer-active searchbar searchentry:focus-within { border-color:#4199ff; box-shadow:0 0 0 2px alpha(#4199ff, .22); }
+window.forge-window.reference-shell .reference-developer-active searchbar button { background:#17263d; border-color:#344864; color:#a8bad6; }
+window.forge-window.reference-shell .reference-developer-active searchbar button:not(:disabled):hover { background:#223656; border-color:#4b6ca0; color:#eef4ff; }
+window.forge-window.reference-shell .reference-developer-active searchbar button:not(:disabled):active { background:#1c2e4a; }
+window.forge-window.reference-shell .reference-developer-active searchbar button:checked { background:#283d6f; border-color:@ACCENT@; color:#ffffff; }
+window.forge-window.reference-shell .reference-developer-active searchbar label.dim-label { color:#8fa4c2; opacity:1; }
 window.forge-window.reference-shell .reference-inspector-tabs button { min-width:48px; padding:0; margin:0; }
 window.forge-window.reference-shell .reference-navigation label,
 window.forge-window.reference-shell .reference-navigation button { font-weight:400; }
@@ -362,7 +372,9 @@ window.forge-window.reference-shell .reference-workspace-selector label.referenc
 window.forge-window.reference-shell .reference-code-header button.reference-code-action { min-height:20px; padding:0 6px; border:1px solid #c5d4e8; border-radius:5px; background:#f8fbff; color:#526b8d; transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease; }
 window.forge-window.reference-shell .reference-code-header button.reference-code-action:not(:disabled):hover { background:#e8f0fc; border-color:#9cb7de; color:#283f63; }
 window.forge-window.reference-shell .reference-code-header button.reference-code-action:not(:disabled):active { background:#d9e6fa; }
+window.forge-window.reference-shell .reference-code-header button.reference-code-action.reference-code-copied { background:#e2f3ea; border-color:#9ed0b7; color:#2d7a56; }
 window.forge-window.reference-shell .reference-code-header button.reference-code-action:disabled { filter:none; opacity:1; color:#8795aa; background:#edf2f8; }
+window.forge-window.reference-shell .reference-inspector button.reference-copied-feedback { background:#12352e; border-color:#2c7a64; color:#39dda0; }
 
 window.forge-window.reference-shell .reference-organism-awake { color:#6fd7a1; font-family:"DejaVu Sans",sans-serif; font-size:9px; }
 window.forge-window.reference-shell .reference-organism-speech { background:rgba(22,33,51,0.97); border:1px solid #3f5377; border-radius:10px; padding:5px 7px; }

@@ -1852,6 +1852,82 @@ fn replace_workflow_picker_library(
     selected
 }
 
+fn scroll_dialog_row_into_view(list: &ListBox, row: &gtk4::ListBoxRow) {
+    let Some(scroll) = list
+        .ancestor(ScrolledWindow::static_type())
+        .and_then(|w| w.downcast::<ScrolledWindow>().ok())
+    else {
+        return;
+    };
+    let Some(bounds) = row.compute_bounds(list) else {
+        return;
+    };
+    let adj = scroll.vadjustment();
+    let top = f64::from(bounds.y());
+    let bottom = f64::from(bounds.y() + bounds.height());
+    let view_top = adj.value();
+    let view_bottom = view_top + adj.page_size();
+    if top < view_top {
+        adj.set_value(top);
+    } else if bottom > view_bottom {
+        adj.set_value((bottom - adj.page_size()).max(adj.lower()));
+    }
+}
+
+fn substitute_preview_placeholders(template: &str, bindings: &[(&str, &str)]) -> String {
+    let bytes = template.as_bytes();
+    let mut out = String::with_capacity(template.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                if let Some(rel_end) = template[i + 2..].find("}}") {
+                    let end = i + 2 + rel_end;
+                    let name = template[i + 2..end].trim();
+                    if let Some((_, value)) = bindings.iter().find(|(key, _)| *key == name) {
+                        out.push_str(value);
+                        i = end + 2;
+                        continue;
+                    }
+                    out.push_str(&template[i..end + 2]);
+                    i = end + 2;
+                    continue;
+                }
+            } else if let Some(rel_end) = template[i + 1..].find('}') {
+                let end = i + 1 + rel_end;
+                let name = template[i + 1..end].trim();
+                if let Some((_, value)) = bindings.iter().find(|(key, _)| *key == name) {
+                    out.push_str(value);
+                    i = end + 1;
+                    continue;
+                }
+                out.push_str(&template[i..=end]);
+                i = end + 1;
+                continue;
+            }
+        }
+        let ch = template[i..].chars().next().expect("UTF-8 boundary");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn workflow_live_preview(form: &crate::workflows::ArgsForm) -> String {
+    if let Ok(rendered) = form.render() {
+        return jterm_core::review_input::safe_inline_display(&rendered, 4 * 1024);
+    }
+    let bindings: Vec<(&str, &str)> = form
+        .args()
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| form.is_set(*index))
+        .map(|(index, arg)| (arg.name.as_str(), form.value(index)))
+        .collect();
+    let preview = substitute_preview_placeholders(&form.workflow().command, &bindings);
+    jterm_core::review_input::safe_inline_display(&preview, 4 * 1024)
+}
+
 fn render_workflow_palette_rows(list: &ListBox, workflows: &[crate::workflows::Workflow]) {
     while let Some(row) = list.row_at_index(0) {
         list.remove(&row);
@@ -1874,6 +1950,28 @@ fn render_workflow_palette_rows(list: &ListBox, workflows: &[crate::workflows::W
             .use_markup(false)
             .activatable(true)
             .build();
+        if !workflow.args.is_empty() {
+            let args_badge = Label::new(Some(&format!(
+                "{} {}",
+                workflow.args.len(),
+                if workflow.args.len() == 1 {
+                    "arg"
+                } else {
+                    "args"
+                }
+            )));
+            args_badge.set_valign(gtk4::Align::Center);
+            args_badge.add_css_class("dialog-badge");
+            row.add_suffix(&args_badge);
+        }
+        if let Some(tag) = workflow.tags.first() {
+            let tag_text =
+                jterm_core::review_input::safe_inline_display(tag, WORKFLOW_PALETTE_LABEL_BYTES);
+            let tag_badge = Label::new(Some(&tag_text));
+            tag_badge.set_valign(gtk4::Align::Center);
+            tag_badge.add_css_class("palette-shortcut");
+            row.add_suffix(&tag_badge);
+        }
         list.append(&row);
     }
     if let Some(first_row) = list.row_at_index(0) {
@@ -3111,11 +3209,33 @@ impl UiState {
                 .use_markup(false)
                 .activatable(true)
                 .build();
+            let transport = if h.docker { "Docker" } else { "SSH" };
+            let badge_text = match h.deploy {
+                jterm_core::jsh_remote::Deploy::Off => transport.to_string(),
+                jterm_core::jsh_remote::Deploy::Persist => format!("{transport} · persist"),
+                jterm_core::jsh_remote::Deploy::Incognito => format!("{transport} · incognito"),
+            };
+            let badge = Label::new(Some(&badge_text));
+            badge.set_valign(gtk4::Align::Center);
+            badge.add_css_class("dialog-badge");
+            if h.docker {
+                badge.add_css_class("dialog-badge-docker");
+            }
+            row.add_suffix(&badge);
             list_box.append(&row);
         }
         if let Some(first_row) = list_box.row_at_index(0) {
             list_box.select_row(Some(&first_row));
         }
+
+        let empty_state = Label::new(Some("No matching remote hosts"));
+        empty_state.set_visible(false);
+        empty_state.set_halign(gtk4::Align::Center);
+        empty_state.set_valign(gtk4::Align::Center);
+        empty_state.set_vexpand(true);
+        empty_state.set_wrap(true);
+        empty_state.add_css_class("dim-label");
+        empty_state.add_css_class("dialog-empty-state");
 
         let scrolled = ScrolledWindow::builder()
             .hexpand(true)
@@ -3123,13 +3243,29 @@ impl UiState {
             .child(&list_box)
             .build();
 
+        let footer = gtk4::Box::new(Orientation::Horizontal, 10);
+        footer.add_css_class("dialog-footer-hints");
+        let nav_hint = Label::new(Some("↑↓ Navigate  ·  ↵ Connect  ·  Esc Close"));
+        nav_hint.set_hexpand(true);
+        nav_hint.set_xalign(0.0);
+        let count_label = Label::new(Some(&match hosts.len() {
+            1 => "1 host".to_string(),
+            n => format!("{n} hosts"),
+        }));
+        count_label.set_xalign(1.0);
+        count_label.add_css_class("dialog-count");
+        footer.append(&nav_hint);
+        footer.append(&count_label);
+
         let search_box = gtk4::Box::new(Orientation::Vertical, 0);
         filter_entry.set_margin_start(12);
         filter_entry.set_margin_end(12);
         filter_entry.set_margin_top(8);
         filter_entry.set_margin_bottom(8);
         search_box.append(&filter_entry);
+        search_box.append(&empty_state);
         search_box.append(&scrolled);
+        search_box.append(&footer);
 
         let toolbar_view = adw::ToolbarView::new();
         toolbar_view.add_top_bar(&header_bar);
@@ -3139,20 +3275,41 @@ impl UiState {
         // Substring filter over the haystack.
         let list_box_for_filter = list_box.clone();
         let haystacks_for_filter = haystacks.clone();
+        let empty_for_filter = empty_state.downgrade();
+        let scrolled_for_filter = scrolled.downgrade();
+        let count_for_filter = count_label.downgrade();
         filter_entry.connect_search_changed(move |entry| {
             let query = entry.text().to_string().to_lowercase();
             let mut first_visible: Option<gtk4::ListBoxRow> = None;
+            let mut visible_count = 0usize;
             for (idx, hay) in haystacks_for_filter.iter().enumerate() {
                 if let Some(row) = list_box_for_filter.row_at_index(idx as i32) {
                     let visible = query.is_empty() || hay.contains(&query);
                     row.set_visible(visible);
-                    if visible && first_visible.is_none() {
-                        first_visible = Some(row);
+                    if visible {
+                        visible_count += 1;
+                        if first_visible.is_none() {
+                            first_visible = Some(row);
+                        }
                     }
                 }
             }
+            if let Some(label) = empty_for_filter.upgrade() {
+                label.set_visible(visible_count == 0);
+            }
+            if let Some(scroll) = scrolled_for_filter.upgrade() {
+                scroll.set_visible(visible_count > 0);
+            }
+            if let Some(label) = count_for_filter.upgrade() {
+                label.set_text(&match visible_count {
+                    0 => "0 hosts".to_string(),
+                    1 => "1 host".to_string(),
+                    n => format!("{n} hosts"),
+                });
+            }
             if let Some(row) = first_visible {
                 list_box_for_filter.select_row(Some(&row));
+                scroll_dialog_row_into_view(&list_box_for_filter, &row);
             } else {
                 // Do not leave a now-hidden command selected: Enter must never
                 // insert a result the filter says does not exist.
@@ -3184,7 +3341,11 @@ impl UiState {
         let list_box_for_key = list_box.clone();
         let dialog_for_key = dialog.clone();
         let connect_for_key = connect.clone();
-        key_controller.connect_key_pressed(move |_, keyval, _, _state| {
+        key_controller.connect_key_pressed(move |_, keyval, _, state| {
+            let ctrl_only = state.contains(ModifierType::CONTROL_MASK)
+                && !state.intersects(
+                    ModifierType::SHIFT_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK,
+                );
             if keyval == Key::Escape {
                 let dialog_to_close = dialog_ref.borrow_mut().take();
                 if let Some(d) = dialog_to_close {
@@ -3203,35 +3364,38 @@ impl UiState {
                 }
                 return true.into();
             }
-            if keyval == Key::Down {
-                let current = list_box_for_key
-                    .selected_row()
-                    .map(|r| r.index())
-                    .unwrap_or(-1);
-                let mut next = current + 1;
-                while let Some(row) = list_box_for_key.row_at_index(next) {
+            let step_delta = match keyval {
+                Key::Down => Some(1i32),
+                Key::Up => Some(-1),
+                Key::Page_Down => Some(8),
+                Key::Page_Up => Some(-8),
+                Key::n | Key::N if ctrl_only => Some(1),
+                Key::p | Key::P if ctrl_only => Some(-1),
+                Key::Home if ctrl_only => Some(i32::MIN),
+                Key::End if ctrl_only => Some(i32::MAX),
+                _ => None,
+            };
+            if let Some(delta) = step_delta {
+                let mut visible_rows = Vec::new();
+                let mut index = 0i32;
+                while let Some(row) = list_box_for_key.row_at_index(index) {
                     if row.is_visible() {
-                        list_box_for_key.select_row(Some(&row));
-                        break;
+                        visible_rows.push(row);
                     }
-                    next += 1;
+                    index += 1;
                 }
-                return true.into();
-            }
-            if keyval == Key::Up {
-                let current = list_box_for_key
-                    .selected_row()
-                    .map(|r| r.index())
-                    .unwrap_or(0);
-                let mut prev = current - 1;
-                while prev >= 0 {
-                    if let Some(row) = list_box_for_key.row_at_index(prev) {
-                        if row.is_visible() {
-                            list_box_for_key.select_row(Some(&row));
-                            break;
-                        }
-                    }
-                    prev -= 1;
+                if !visible_rows.is_empty() {
+                    let current_pos = list_box_for_key
+                        .selected_row()
+                        .and_then(|sel| visible_rows.iter().position(|r| r == &sel))
+                        .unwrap_or(0) as i32;
+                    let next_pos = current_pos
+                        .saturating_add(delta)
+                        .clamp(0, (visible_rows.len() as i32) - 1)
+                        as usize;
+                    let target = &visible_rows[next_pos];
+                    list_box_for_key.select_row(Some(target));
+                    scroll_dialog_row_into_view(&list_box_for_key, target);
                 }
                 return true.into();
             }
@@ -3384,17 +3548,43 @@ impl UiState {
                 .use_markup(false)
                 .activatable(true)
                 .build();
+            row.add_css_class("history-command-row");
             list_box.append(&row);
         }
         if let Some(first_row) = list_box.row_at_index(0) {
             list_box.select_row(Some(&first_row));
         }
 
+        let empty_state = Label::new(Some("No matching commands"));
+        empty_state.set_visible(false);
+        empty_state.set_halign(gtk4::Align::Center);
+        empty_state.set_valign(gtk4::Align::Center);
+        empty_state.set_vexpand(true);
+        empty_state.set_wrap(true);
+        empty_state.add_css_class("dim-label");
+        empty_state.add_css_class("dialog-empty-state");
+
         let scrolled = ScrolledWindow::builder()
             .hexpand(true)
             .vexpand(true)
             .child(&list_box)
             .build();
+
+        let footer = gtk4::Box::new(Orientation::Horizontal, 10);
+        footer.add_css_class("dialog-footer-hints");
+        let nav_hint = Label::new(Some(
+            "↑↓ Navigate  ·  PgUp/PgDn Jump  ·  ↵ Fill at prompt  ·  Esc Close",
+        ));
+        nav_hint.set_hexpand(true);
+        nav_hint.set_xalign(0.0);
+        let count_label = Label::new(Some(&match history.len() {
+            1 => "1 command".to_string(),
+            n => format!("{n} commands"),
+        }));
+        count_label.set_xalign(1.0);
+        count_label.add_css_class("dialog-count");
+        footer.append(&nav_hint);
+        footer.append(&count_label);
 
         let search_box = gtk4::Box::new(Orientation::Vertical, 0);
         filter_entry.set_margin_start(12);
@@ -3403,7 +3593,9 @@ impl UiState {
         filter_entry.set_margin_bottom(8);
         search_box.append(&filter_entry);
         search_box.append(&status_label);
+        search_box.append(&empty_state);
         search_box.append(&scrolled);
+        search_box.append(&footer);
 
         let toolbar_view = adw::ToolbarView::new();
         toolbar_view.add_top_bar(&header_bar);
@@ -3413,6 +3605,9 @@ impl UiState {
         let list_box_for_filter = list_box.clone();
         let haystacks_for_filter = haystacks.clone();
         let status_for_filter = status_label.clone();
+        let empty_for_filter = empty_state.downgrade();
+        let scrolled_for_filter = scrolled.downgrade();
+        let count_for_filter = count_label.downgrade();
         let rendered_query = RefCell::new(String::new());
         let refresh_query = Rc::new(move |text: &str| {
             let Some(query) = changed_history_query(&rendered_query.borrow(), text) else {
@@ -3431,8 +3626,22 @@ impl UiState {
                     visible_count += usize::from(visible);
                 }
             }
+            if let Some(label) = empty_for_filter.upgrade() {
+                label.set_visible(visible_count == 0);
+            }
+            if let Some(scroll) = scrolled_for_filter.upgrade() {
+                scroll.set_visible(visible_count > 0);
+            }
+            if let Some(label) = count_for_filter.upgrade() {
+                label.set_text(&match visible_count {
+                    0 => "0 commands".to_string(),
+                    1 => "1 command".to_string(),
+                    n => format!("{n} commands"),
+                });
+            }
             if let Some(row) = first_visible {
                 list_box_for_filter.select_row(Some(&row));
+                scroll_dialog_row_into_view(&list_box_for_filter, &row);
             } else {
                 // Do not leave a now-hidden command selected: Enter must never
                 // insert a result the filter says does not exist.
@@ -3535,6 +3744,7 @@ impl UiState {
                 while let Some(row) = list_box_for_key.row_at_index(next) {
                     if row.is_visible() {
                         list_box_for_key.select_row(Some(&row));
+                        scroll_dialog_row_into_view(&list_box_for_key, &row);
                         break;
                     }
                     next += 1;
@@ -3551,10 +3761,48 @@ impl UiState {
                     if let Some(row) = list_box_for_key.row_at_index(prev) {
                         if row.is_visible() {
                             list_box_for_key.select_row(Some(&row));
+                            scroll_dialog_row_into_view(&list_box_for_key, &row);
                             break;
                         }
                     }
                     prev -= 1;
+                }
+                return true.into();
+            }
+            let ctrl_only = state.contains(ModifierType::CONTROL_MASK)
+                && !state.intersects(
+                    ModifierType::SHIFT_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK,
+                );
+            let jump_delta = match keyval {
+                Key::Page_Down => Some(8i32),
+                Key::Page_Up => Some(-8),
+                Key::n | Key::N if ctrl_only => Some(1),
+                Key::p | Key::P if ctrl_only => Some(-1),
+                Key::Home if ctrl_only => Some(i32::MIN),
+                Key::End if ctrl_only => Some(i32::MAX),
+                _ => None,
+            };
+            if let Some(delta) = jump_delta {
+                let mut visible_rows = Vec::new();
+                let mut index = 0i32;
+                while let Some(row) = list_box_for_key.row_at_index(index) {
+                    if row.is_visible() {
+                        visible_rows.push(row);
+                    }
+                    index += 1;
+                }
+                if !visible_rows.is_empty() {
+                    let current_pos = list_box_for_key
+                        .selected_row()
+                        .and_then(|sel| visible_rows.iter().position(|r| r == &sel))
+                        .unwrap_or(0) as i32;
+                    let next_pos = current_pos
+                        .saturating_add(delta)
+                        .clamp(0, (visible_rows.len() as i32) - 1)
+                        as usize;
+                    let target = &visible_rows[next_pos];
+                    list_box_for_key.select_row(Some(target));
+                    scroll_dialog_row_into_view(&list_box_for_key, target);
                 }
                 return true.into();
             }
@@ -3737,10 +3985,20 @@ impl UiState {
         search_box.append(&status_label);
         search_box.append(&scrolled);
 
+        let xsearch_footer = gtk4::Box::new(Orientation::Horizontal, 8);
+        xsearch_footer.add_css_class("dialog-footer-hints");
+        let xsearch_hint = Label::new(Some(
+            "↑↓ Navigate  ·  ↵ Jump  ·  Shift+↵ Jump & Next  ·  F5 Refresh  ·  Esc Close",
+        ));
+        xsearch_hint.set_hexpand(true);
+        xsearch_hint.set_xalign(0.0);
+        xsearch_footer.append(&xsearch_hint);
+
         let toolbar_view = adw::ToolbarView::new();
         toolbar_view.add_top_bar(&header_bar);
         toolbar_view.add_top_bar(&compact_scroll);
         toolbar_view.set_content(Some(&search_box));
+        toolbar_view.add_bottom_bar(&xsearch_footer);
         dialog.set_child(Some(&toolbar_view));
 
         // Hits live in a RefCell so both the live-filter closure and the
@@ -4502,10 +4760,16 @@ impl UiState {
                 }
                 CrossBlockEnterKeyRoute::Other => {}
             }
+            let ctrl_only = state.contains(ModifierType::CONTROL_MASK)
+                && !state.intersects(
+                    ModifierType::SHIFT_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK,
+                );
             let movement = match keyval {
                 Key::Home | Key::KP_Home => CrossBlockSelectionMove::First,
                 Key::Up => CrossBlockSelectionMove::Previous,
                 Key::Down => CrossBlockSelectionMove::Next,
+                Key::p | Key::P if ctrl_only => CrossBlockSelectionMove::Previous,
+                Key::n | Key::N if ctrl_only => CrossBlockSelectionMove::Next,
                 Key::Page_Up => CrossBlockSelectionMove::PagePrevious,
                 Key::Page_Down => CrossBlockSelectionMove::PageNext,
                 Key::End | Key::KP_End => CrossBlockSelectionMove::Last,
@@ -4624,6 +4888,36 @@ impl UiState {
             "Refresh debug information",
         )]);
         header_bar.pack_start(&refresh_btn);
+        let copy_btn = gtk4::Button::with_label("Copy");
+        copy_btn.set_tooltip_text(Some("Copy all diagnostics as plain text"));
+        copy_btn.add_css_class("flat");
+        header_bar.pack_end(&copy_btn);
+        let summary_text = Rc::new(RefCell::new(String::new()));
+        {
+            let summary_text = summary_text.clone();
+            let copy_generation = Rc::new(Cell::new(0u64));
+            copy_btn.connect_clicked(move |button| {
+                let text = summary_text.borrow().clone();
+                if text.is_empty() {
+                    return;
+                }
+                button.clipboard().set_text(&text);
+                let generation = copy_generation.get().wrapping_add(1);
+                copy_generation.set(generation);
+                button.set_label("Copied ✓");
+                button.add_css_class("dialog-copied-feedback");
+                let weak = button.downgrade();
+                let gen_ref = copy_generation.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1600), move || {
+                    if gen_ref.get() == generation {
+                        if let Some(btn) = weak.upgrade() {
+                            btn.set_label("Copy");
+                            btn.remove_css_class("dialog-copied-feedback");
+                        }
+                    }
+                });
+            });
+        }
 
         let content = gtk4::Box::new(Orientation::Vertical, 18);
         content.set_margin_start(12);
@@ -4635,6 +4929,7 @@ impl UiState {
         // backend's PTY/viewport snapshot. The app-level sections remain useful
         // in conventional VTE mode instead of presenting an empty dashboard.
         let ui_for_populate = self.clone();
+        let summary_for_populate = summary_text.clone();
         let populate = Rc::new(move |content: &gtk4::Box| {
             while let Some(child) = content.first_child() {
                 content.remove(&child);
@@ -4738,13 +5033,20 @@ impl UiState {
                     )],
                 ));
             };
+            let mut plain = String::new();
             for (section, rows) in sections {
+                if !plain.is_empty() {
+                    plain.push('\n');
+                }
+                plain.push_str(&format!("[{section}]\n"));
                 let group = adw::PreferencesGroup::new();
                 group.set_title(preferences_group_title(&section).as_str());
                 for (key, value) in rows {
+                    plain.push_str(&format!("{key}: {value}\n"));
                     let row = adw::ActionRow::builder().title(key.as_str()).build();
                     let value_label = Label::new(Some(&value));
                     value_label.add_css_class("dim-label");
+                    value_label.add_css_class("debug-value-mono");
                     value_label.set_selectable(true);
                     value_label.set_xalign(1.0);
                     row.add_suffix(&value_label);
@@ -4752,6 +5054,7 @@ impl UiState {
                 }
                 content.append(&group);
             }
+            *summary_for_populate.borrow_mut() = plain;
         });
         populate(&content);
 
@@ -4767,9 +5070,17 @@ impl UiState {
             .child(&content)
             .build();
 
+        let footer = gtk4::Box::new(Orientation::Horizontal, 8);
+        footer.add_css_class("dialog-footer-hints");
+        let hint = Label::new(Some("F12 / Esc Close  ·  Values are selectable"));
+        hint.set_hexpand(true);
+        hint.set_xalign(0.0);
+        footer.append(&hint);
+
         let toolbar_view = adw::ToolbarView::new();
         toolbar_view.add_top_bar(&header_bar);
         toolbar_view.set_content(Some(&scrolled));
+        toolbar_view.add_bottom_bar(&footer);
         dialog.set_child(Some(&toolbar_view));
 
         // Escape or F12 closes the dashboard.
@@ -6175,11 +6486,53 @@ impl UiState {
         let visible: Vec<_> = picker.borrow().filtered().into_iter().cloned().collect();
         render_workflow_palette_rows(&list_box, &visible);
 
+        let empty_state = Label::new(Some("No matching workflows"));
+        empty_state.set_halign(gtk4::Align::Center);
+        empty_state.set_valign(gtk4::Align::Center);
+        empty_state.set_vexpand(true);
+        empty_state.set_wrap(true);
+        empty_state.add_css_class("dim-label");
+        empty_state.add_css_class("dialog-empty-state");
+
         let scrolled = ScrolledWindow::builder()
             .hexpand(true)
             .vexpand(true)
             .child(&list_box)
             .build();
+
+        let footer = gtk4::Box::new(Orientation::Horizontal, 10);
+        footer.add_css_class("dialog-footer-hints");
+        let nav_hint = Label::new(Some("↑↓ Navigate  ·  ↵ Select  ·  Esc Close"));
+        nav_hint.set_hexpand(true);
+        nav_hint.set_xalign(0.0);
+        let count_label = Label::new(None);
+        count_label.set_xalign(1.0);
+        count_label.add_css_class("dialog-count");
+        footer.append(&nav_hint);
+        footer.append(&count_label);
+
+        let sync_workflow_chrome = {
+            let empty_state = empty_state.downgrade();
+            let scrolled = scrolled.downgrade();
+            let count_label = count_label.downgrade();
+            Rc::new(move |count: usize| {
+                let empty = count == 0;
+                if let Some(label) = empty_state.upgrade() {
+                    label.set_visible(empty);
+                }
+                if let Some(scroll) = scrolled.upgrade() {
+                    scroll.set_visible(!empty);
+                }
+                if let Some(label) = count_label.upgrade() {
+                    label.set_text(&match count {
+                        0 => "0 workflows".to_string(),
+                        1 => "1 workflow".to_string(),
+                        n => format!("{n} workflows"),
+                    });
+                }
+            })
+        };
+        sync_workflow_chrome(visible.len());
 
         let search_box = gtk4::Box::new(Orientation::Vertical, 0);
         filter_entry.set_margin_start(12);
@@ -6191,7 +6544,9 @@ impl UiState {
         load_status.set_wrap(true);
         load_status.add_css_class("dim-label");
         search_box.append(&load_status);
+        search_box.append(&empty_state);
         search_box.append(&scrolled);
+        search_box.append(&footer);
 
         let toolbar_view = adw::ToolbarView::new();
         toolbar_view.add_top_bar(&header_bar);
@@ -6202,6 +6557,7 @@ impl UiState {
             let list_box = list_box.clone();
             let picker = picker.clone();
             let entry = filter_entry.downgrade();
+            let sync_workflow_chrome = sync_workflow_chrome.clone();
             Rc::new(move || {
                 let Some(entry) = entry.upgrade() else {
                     return;
@@ -6220,6 +6576,7 @@ impl UiState {
                 }
                 if let Some(visible) = visible {
                     render_workflow_palette_rows(&list_box, &visible);
+                    sync_workflow_chrome(visible.len());
                 }
             })
         };
@@ -6308,6 +6665,36 @@ impl UiState {
                 };
                 if let Some(row) = list_box_for_key.row_at_index(next as i32) {
                     list_box_for_key.select_row(Some(&row));
+                    scroll_dialog_row_into_view(&list_box_for_key, &row);
+                }
+                return true.into();
+            }
+            let ctrl_only = state.contains(ModifierType::CONTROL_MASK)
+                && !state.intersects(
+                    ModifierType::SHIFT_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK,
+                );
+            let jump_delta = match keyval {
+                Key::Page_Down => Some(8isize),
+                Key::Page_Up => Some(-8),
+                Key::n | Key::N if ctrl_only => Some(1),
+                Key::p | Key::P if ctrl_only => Some(-1),
+                Key::Home if ctrl_only => Some(isize::MIN / 2),
+                Key::End if ctrl_only => Some(isize::MAX / 2),
+                _ => None,
+            };
+            if let Some(delta) = jump_delta {
+                let len = picker_for_key.borrow().filtered().len();
+                if len > 0 {
+                    let current = list_box_for_key
+                        .selected_row()
+                        .map(|row| row.index() as isize)
+                        .unwrap_or(0);
+                    let next = current.saturating_add(delta).clamp(0, (len - 1) as isize) as usize;
+                    picker_for_key.borrow_mut().select(next);
+                    if let Some(row) = list_box_for_key.row_at_index(next as i32) {
+                        list_box_for_key.select_row(Some(&row));
+                        scroll_dialog_row_into_view(&list_box_for_key, &row);
+                    }
                 }
                 return true.into();
             }
@@ -6338,8 +6725,10 @@ impl UiState {
                 );
                 let visible: Vec<_> = picker.filtered().into_iter().cloned().collect();
                 render_workflow_palette_rows(&list, &visible);
+                sync_workflow_chrome(visible.len());
                 if let Some(row) = list.row_at_index(selected as i32) {
                     list.select_row(Some(&row));
+                    scroll_dialog_row_into_view(&list, &row);
                 }
             });
         }
@@ -6391,12 +6780,13 @@ impl UiState {
         }
 
         // Preview of the template (so the user sees which placeholders
-        // they're filling). Monospace-leaning.
+        // they're filling). Styled monospace code card, updated live.
         let preview = Label::new(Some(&wf.command));
         preview.set_xalign(0.0);
         preview.set_wrap(true);
         preview.set_selectable(true);
         preview.add_css_class("monospace");
+        preview.add_css_class("workflow-preview-code");
         body.append(&preview);
 
         // Which rows are still outstanding, named before the user presses
@@ -6404,7 +6794,7 @@ impl UiState {
         let outstanding = Label::new(None);
         outstanding.set_xalign(0.0);
         outstanding.set_wrap(true);
-        outstanding.add_css_class("dim-label");
+        outstanding.add_css_class("workflow-missing-hint");
 
         let run_btn = gtk4::Button::with_label("Insert command");
         run_btn.add_css_class("suggested-action");
@@ -6420,24 +6810,40 @@ impl UiState {
         // authority on whether this workflow can be inserted.
         let refresh_outstanding = Rc::new({
             let form = form.clone();
-            let outstanding = outstanding.clone();
+            let outstanding = outstanding.downgrade();
+            let preview = preview.downgrade();
             move || {
-                let names = form.borrow().missing().join(", ");
-                outstanding.set_visible(!names.is_empty());
-                if !names.is_empty() {
-                    outstanding.set_text(&format!("Still needs a value: {names}"));
+                let form_ref = form.borrow();
+                if let Some(preview) = preview.upgrade() {
+                    preview.set_text(&workflow_live_preview(&form_ref));
+                }
+                if let Some(outstanding) = outstanding.upgrade() {
+                    let names = form_ref.missing().join(", ");
+                    outstanding.set_visible(!names.is_empty());
+                    if !names.is_empty() {
+                        outstanding.set_text(&format!("Still needs a value: {names}"));
+                    }
                 }
             }
         });
 
         // One row per argument, seeded from the form so an argument with no
         // declared default comes up visibly empty *and* unset.
+        let mut first_entry: Option<adw::EntryRow> = None;
         for (index, arg) in args.iter().enumerate() {
             let seed = form.borrow().value(index).to_string();
+            let title = if arg.default.is_some() {
+                arg.name.clone()
+            } else {
+                format!("{} *", arg.name)
+            };
             let row = adw::EntryRow::builder()
-                .title(&arg.name)
+                .title(&title)
                 .text(&seed)
                 .build();
+            if first_entry.is_none() {
+                first_entry = Some(row.clone());
+            }
             if !arg.description.is_empty() {
                 row.set_tooltip_text(Some(&arg.description));
             }
@@ -6495,9 +6901,19 @@ impl UiState {
         body.append(&run_btn);
         refresh_outstanding();
 
+        let footer = gtk4::Box::new(Orientation::Horizontal, 8);
+        footer.add_css_class("dialog-footer-hints");
+        let hint = Label::new(Some(
+            "Tab Next field  ·  Ctrl+↵ Insert for review  ·  Esc Cancel",
+        ));
+        hint.set_hexpand(true);
+        hint.set_xalign(0.0);
+        footer.append(&hint);
+
         let toolbar_view = adw::ToolbarView::new();
         toolbar_view.add_top_bar(&header_bar);
         toolbar_view.set_content(Some(&body));
+        toolbar_view.add_bottom_bar(&footer);
         dialog.set_child(Some(&toolbar_view));
 
         let form_for_run = form.clone();
@@ -6595,6 +7011,11 @@ impl UiState {
         dialog.add_controller(key_controller);
 
         dialog.present(Some(&self.window));
+        if let Some(entry) = first_entry {
+            entry.grab_focus();
+        } else {
+            run_btn.grab_focus();
+        }
     }
 
     fn workflow_input_target(

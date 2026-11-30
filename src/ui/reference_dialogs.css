@@ -234,3 +234,97 @@ dialog.forge-workspace-dialog {
 .forge-workspace-dialog scale:disabled value {
     color: @POPUP_MUTED@;
 }
+
+/* Dialog polish: selected row accent bar, keycaps, badges, empty states,
+ * footer hints, and monospace workflow preview cards. */
+.forge-workspace-dialog .boxed-list > row:first-child {
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+}
+.forge-workspace-dialog .boxed-list > row:last-child {
+    border-bottom-left-radius: 10px;
+    border-bottom-right-radius: 10px;
+}
+.forge-workspace-dialog .boxed-list > row:selected {
+    box-shadow: inset 2px 0 0 @ACCENT@;
+}
+.forge-workspace-dialog .palette-shortcut {
+    font-family: "DejaVu Sans Mono", monospace;
+    font-size: 9px;
+    padding: 2px 6px;
+    border: 1px solid #3a4c69;
+    border-radius: 5px;
+    background: #141f31;
+    color: #a7b8d4;
+}
+.forge-workspace-dialog row:selected .palette-shortcut {
+    border-color: #6888cf;
+    background: #1f3159;
+    color: #dce8ff;
+}
+.forge-workspace-dialog .dialog-badge {
+    font-family: "DejaVu Sans Mono", monospace;
+    font-size: 9px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid #3a4f70;
+    background: #152236;
+    color: #a8bfe2;
+}
+.forge-workspace-dialog .dialog-badge-docker {
+    border-color: #2d5d6b;
+    background: #132b34;
+    color: #79d0e8;
+}
+.forge-workspace-dialog row:selected .dialog-badge {
+    border-color: #6888cf;
+    background: #1f3159;
+    color: #e2edff;
+}
+.forge-workspace-dialog .dialog-empty-state {
+    padding: 28px 18px;
+    color: @POPUP_MUTED@;
+}
+.forge-workspace-dialog .dialog-footer-hints {
+    padding: 7px 14px;
+    border-top: 1px solid @DARK_BORDER@;
+    background: @TITLEBAR@;
+    color: @POPUP_MUTED@;
+    font-size: 10px;
+}
+.forge-workspace-dialog .dialog-count {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: @INSPECTOR_CARD@;
+    border: 1px solid @DARK_BORDER@;
+    color: #a9bddb;
+    font-size: 9px;
+}
+.forge-workspace-dialog .workflow-preview-code {
+    font-family: "DejaVu Sans Mono", monospace;
+    background: #0d1522;
+    border: 1px solid #2e405c;
+    border-radius: 8px;
+    padding: 9px 11px;
+    color: #d8e5f8;
+}
+.forge-workspace-dialog .workflow-missing-hint {
+    font-size: 11px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    color: #f2c572;
+    background: rgba(242, 197, 114, 0.10);
+    border: 1px solid rgba(242, 197, 114, 0.28);
+}
+.forge-workspace-dialog .dialog-copied-feedback {
+    background: #12352e;
+    border: 1px solid #2c7a64;
+    color: #39dda0;
+}
+.forge-workspace-dialog .debug-value-mono {
+    font-family: "DejaVu Sans Mono", monospace;
+    font-size: 11px;
+}
+.forge-workspace-dialog .history-command-row .title {
+    font-family: "DejaVu Sans Mono", monospace;
+}

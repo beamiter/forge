@@ -20,29 +20,46 @@ use super::pane_dnd::{
 /// Style rules for the header strip, appended to the app's static CSS.
 pub(crate) const PANE_HEADER_CSS: &str = "
     .pane-header {
-        padding: 1px 6px;
+        padding: 2px 8px;
         border-bottom: 1px solid alpha(currentColor, 0.15);
-        background-color: alpha(currentColor, 0.06);
-        transition: background-color 120ms ease, border-color 120ms ease;
+        background-color: alpha(currentColor, 0.05);
+        transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
     }
     .pane-header:hover {
         background-color: alpha(currentColor, 0.10);
     }
     .pane-header.pane-header-focused {
-        background-color: alpha(currentColor, 0.16);
-        border-bottom-color: alpha(currentColor, 0.5);
+        background-color: alpha(#5c7ef0, 0.14);
+        border-bottom-color: alpha(#5c7ef0, 0.45);
+        box-shadow: inset 2px 0 0 #5c7ef0;
     }
     .pane-header label { font-size: 0.82em; }
-    .pane-header-index { font-weight: bold; opacity: 0.9; }
-    .pane-header-title { font-weight: bold; }
-    .pane-header-cwd { opacity: 0.68; }
-    .pane-header-command { font-weight: 600; }
-    .pane-drop-target { outline: 2px solid alpha(currentColor, 0.8); outline-offset: -2px; }
-    .pane-tab-drop-left { box-shadow: inset 10px 0 alpha(currentColor, 0.5); }
-    .pane-tab-drop-right { box-shadow: inset -10px 0 alpha(currentColor, 0.5); }
-    .pane-tab-drop-up { box-shadow: inset 0 10px alpha(currentColor, 0.5); }
-    .pane-tab-drop-down { box-shadow: inset 0 -10px alpha(currentColor, 0.5); }
-    .pane-to-tab-drop-target { outline: 2px solid alpha(currentColor, 0.8); outline-offset: -2px; }
+    .pane-header-index {
+        font-weight: 700;
+        padding: 0 5px;
+        border-radius: 4px;
+        background-color: alpha(currentColor, 0.12);
+        opacity: 0.92;
+    }
+    .pane-header.pane-header-focused .pane-header-index {
+        background-color: alpha(#5c7ef0, 0.28);
+        color: #dce8ff;
+        opacity: 1;
+    }
+    .pane-header-title { font-weight: 600; }
+    .pane-header-cwd { opacity: 0.70; }
+    .pane-header-command {
+        font-weight: 600;
+        padding: 0 6px;
+        border-radius: 4px;
+        background-color: alpha(#4199ff, 0.14);
+    }
+    .pane-drop-target { outline: 2px solid alpha(#5c7ef0, 0.85); outline-offset: -2px; }
+    .pane-tab-drop-left { box-shadow: inset 10px 0 alpha(#5c7ef0, 0.5); }
+    .pane-tab-drop-right { box-shadow: inset -10px 0 alpha(#5c7ef0, 0.5); }
+    .pane-tab-drop-up { box-shadow: inset 0 10px alpha(#5c7ef0, 0.5); }
+    .pane-tab-drop-down { box-shadow: inset 0 -10px alpha(#5c7ef0, 0.5); }
+    .pane-to-tab-drop-target { outline: 2px solid alpha(#5c7ef0, 0.85); outline-offset: -2px; }
 ";
 
 /// One pane's status strip.
