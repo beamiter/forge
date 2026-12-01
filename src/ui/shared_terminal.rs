@@ -587,13 +587,12 @@ impl SharedPane {
                     .style_context()
                     .add_provider(&style, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
             }
+            Self::install_view_button_description(&detach, &live.pane, true);
+            Self::install_view_button_description(&resume, &live.pane, false);
             detached_style = Some(style);
             detach.set_tooltip_text(Some("Release this view while its terminal keeps running. Closing the pane still stops its process."));
             if let Ok(ticket) = live.pane.view_attachment() {
-                detach.update_property(&[gtk4::accessible::Property::Description(&format!(
-                    "session={} epoch={} generation={}",
-                    ticket.session, ticket.epoch, ticket.generation
-                ))]);
+                Self::describe_view_button(&detach, &ticket);
             } else {
                 detach.set_sensitive(false);
             }
@@ -611,12 +610,7 @@ impl SharedPane {
                     .and_then(|ticket| pane.switch_view_attachment(&ticket, false));
                 match result {
                     Ok(ticket) => {
-                        resume.update_property(&[gtk4::accessible::Property::Description(
-                            &format!(
-                                "session={} epoch={} generation={}",
-                                ticket.session, ticket.epoch, ticket.generation
-                            ),
-                        )]);
+                        Self::describe_view_button(&resume, &ticket);
                         button.set_sensitive(false);
                         stack.set_visible_child_name("detached");
                         resume.grab_focus();
@@ -646,12 +640,7 @@ impl SharedPane {
                         ) {
                             log::warn!("Shared clipboard authorization rejected: {error}");
                         }
-                        detach.update_property(&[gtk4::accessible::Property::Description(
-                            &format!(
-                                "session={} epoch={} generation={}",
-                                ticket.session, ticket.epoch, ticket.generation
-                            ),
-                        )]);
+                        Self::describe_view_button(&detach, &ticket);
                         stack.set_visible_child_name("attached");
                         detach.set_sensitive(true);
                         pane.focus();
@@ -703,6 +692,74 @@ impl SharedPane {
                 background: config.cursor,
             }),
         }
+    }
+
+    fn describe_view_button(button: &gtk4::Button, ticket: &jterm_gtk_view::Attachment) {
+        button.update_property(&[gtk4::accessible::Property::Description(&format!(
+            "session={} epoch={} generation={}",
+            ticket.session, ticket.epoch, ticket.generation
+        ))]);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn install_view_button_description(
+        button: &gtk4::Button,
+        pane: &Rc<TerminalPane<OwnedPty>>,
+        attached: bool,
+    ) {
+        // GTK's accessibility context is recreated when a Stack child remaps.
+        // Reassert after mapping, only for the same live view and map turn.
+        let revision = Rc::new(std::cell::Cell::new(0u64));
+        let pending = Rc::new(std::cell::RefCell::new(None::<gtk4::glib::SourceId>));
+        let pane = Rc::downgrade(pane);
+        let current = Rc::clone(&revision);
+        let work = Rc::clone(&pending);
+        button.connect_map(move |button| {
+            if let Some(source) = work.borrow_mut().take() {
+                source.remove();
+            }
+            let next = current.get().wrapping_add(1);
+            current.set(next);
+            let Some(owner) = pane.upgrade() else { return };
+            let Ok(ticket) = owner.view_attachment() else {
+                return;
+            };
+            let weak_button = button.downgrade();
+            let weak_pane = pane.clone();
+            let revision = Rc::clone(&current);
+            let pending = Rc::clone(&work);
+            let source = gtk4::glib::idle_add_local_once(move || {
+                if revision.get() != next {
+                    return;
+                }
+                pending.borrow_mut().take();
+                let (Some(button), Some(pane)) = (weak_button.upgrade(), weak_pane.upgrade())
+                else {
+                    return;
+                };
+                if button.is_mapped()
+                    && pane.view_is_attached() == attached
+                    && pane
+                        .view_attachment()
+                        .is_ok_and(|current| current == ticket)
+                    && pane
+                        .runtime()
+                        .is_some_and(|owner| owner.child_pid().is_some())
+                {
+                    // The cached value can be unchanged even though the remapped
+                    // AT context lost it. Force notification to that new context.
+                    button.reset_property(gtk4::AccessibleProperty::Description);
+                    Self::describe_view_button(&button, &ticket);
+                }
+            });
+            *work.borrow_mut() = Some(source);
+        });
+        button.connect_unmap(move |_| {
+            revision.set(revision.get().wrapping_add(1));
+            if let Some(source) = pending.borrow_mut().take() {
+                source.remove();
+            }
+        });
     }
 
     fn style_detached_view(style: &gtk4::CssProvider, config: &Config) {
