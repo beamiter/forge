@@ -36,8 +36,8 @@ class OracleWrapper(unittest.TestCase):
             manifest = str(repo / "target/vte-oracle/source/Cargo.toml")
             for subcommand, args, cargo_args, harness in (
                 ("test", ["--lib"], ["--lib"], []),
-                ("test", ["--lib", "--all-features", "--locked", "--", "--ignored", "--list"],
-                 ["--lib", "--all-features"], ["--", "--ignored", "--list"]),
+                ("test", ["--lib", "--features", "shared-terminal", "--locked", "--", "--ignored", "--list"],
+                 ["--lib", "--features", "shared-terminal"], ["--", "--ignored", "--list"]),
                 ("test", ["--lib", "--", "--locked"], ["--lib"], ["--", "--locked"]),
                 ("test", ["--locked", "--", "--locked"], [], ["--", "--locked"]),
                 ("check", ["--locked"], [], []),

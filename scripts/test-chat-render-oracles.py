@@ -14,7 +14,7 @@ class FixtureBuild(unittest.TestCase):
             self.assertIs(m.build_oracle_tests(), run.return_value)
         run.assert_called_once_with(
             [m.sys.executable, str(p.resolve().parents[1] / 'tools/vte-oracle/run.py'),
-             'test', '--lib', '--all-features', '--locked', '--no-run', '--message-format=json'],
+             'test', '--lib', '--features', 'shared-terminal', '--locked', '--no-run', '--message-format=json'],
             check=True, capture_output=True, text=True,
         )
 

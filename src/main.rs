@@ -2547,12 +2547,25 @@ pub fn run() -> glib::ExitCode {
                 }
             }
         });
+        let project_ui = Rc::downgrade(&ui);
+        let project_navigation: crate::eva_companion::ProjectNavigationSink = Rc::new(move |request| {
+            let Some(ui) = project_ui.upgrade() else {
+                return;
+            };
+            let window = ui.window.upcast_ref();
+            if !crate::eva_companion::project_navigation_current(window, &request)
+                || !ui.focus_eva_project_pane(request.pane_id())
+            {
+                crate::eva_companion::project_navigation_failed(window, &request);
+            }
+        });
         crate::eva_companion::install_with_handoffs(
             window.upcast_ref(),
             &eva_overlay,
             "forge",
             Some(handoff_sink),
             Some(attention_sink),
+            Some(project_navigation),
         );
         window.set_content(Some(&eva_overlay));
         window.present();

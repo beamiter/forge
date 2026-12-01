@@ -100,6 +100,8 @@ pub(crate) struct AgentTaskDomain {
     pub(crate) agent_diff: crate::agent_task::AgentDiffPanel,
     pub(crate) selected_task: Option<TaskId>,
     pub(crate) pending_task_creation: Option<agent_task_ui::PendingTaskCreation>,
+    #[cfg(feature = "eva-handoff-recovery")]
+    pending_eva_save: Option<(TaskId, agent_task_ui::TaskProjectRequest)>,
     /// Validation cwd pins retained between tab spawn and the spawn-resolved
     /// hook, keyed by the synthetic task session id so tab/pane rearrangement
     /// cannot mis-key them. The child enters the worktree through the
@@ -130,6 +132,8 @@ impl AgentTaskDomain {
             agent_diff: crate::agent_task::AgentDiffPanel::new(),
             selected_task: None,
             pending_task_creation: None,
+            #[cfg(feature = "eva-handoff-recovery")]
+            pending_eva_save: None,
             pending_validation_pins: HashMap::new(),
             panel_visible: false,
             timer_armed: false,
@@ -215,6 +219,24 @@ const ARCHIVE_BLOCKED: &str =
     "Stop the Agent and wait for any running validation before hiding this task.";
 
 impl UiState {
+    pub(crate) fn focus_eva_project_pane(&self, pane_uuid: &str) -> bool {
+        let mut matches = (0..self.notebook.n_pages())
+            .filter_map(|index| self.notebook.nth_page(Some(index)))
+            .filter_map(|page| super::pane_node::PaneNode::from_widget(&page))
+            .flat_map(|node| node.leaves())
+            .filter(|leaf| !leaf.is_remote()
+                && crate::eva_companion::native_pane_id(&leaf.focus_widget()).as_deref() == Some(pane_uuid));
+        let Some(leaf) = matches.next().filter(|_| matches.next().is_none()) else {
+            return false;
+        };
+        self.workspace_stack.set_visible_child_name("terminal");
+        if !focus_task_leaf(&self.notebook, &leaf) {
+            return false;
+        }
+        self.sync_tab_strip_active(self.notebook.current_page());
+        true
+    }
+
     pub(super) fn task_toast(&self, message: impl AsRef<str>) {
         // Task messages carry paths, Git output and provider errors; never
         // interpret them as Pango markup.
@@ -379,6 +401,23 @@ impl UiState {
                 } = &mut *domain;
                 agent_runtime.poll(task_manager, policy)
             };
+            #[cfg(feature = "eva-handoff-recovery")]
+            {
+                let outcomes = self.agent_tasks.borrow_mut().agent_runtime.take_eva_draft_outcomes();
+                for outcome in outcomes {
+                    let request = {
+                        let mut domain = self.agent_tasks.borrow_mut();
+                        if domain.pending_eva_save.as_ref().is_some_and(|(id, _)| *id == outcome.task_id) {
+                            domain.pending_eva_save.take().map(|(_, request)| request)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(request) = request {
+                        self.finish_task_registration(Some(request), outcome.result.map(|()| outcome.task_id));
+                    }
+                }
+            }
             #[cfg(all(target_os = "linux", feature = "eva-handoff-recovery"))]
             if report.events_drained > 0 {
                 self.sync_workspace_navigation();
@@ -1068,6 +1107,18 @@ impl UiState {
     }
 
     fn create_project_task(&self, request: agent_task_ui::TaskProjectRequest) {
+        #[cfg(feature = "eva-handoff-recovery")]
+        if self.agent_tasks.borrow().pending_eva_save.is_some() || (request.draft.eva_operation.is_some()
+            && !request.draft.provider.supports_native_driver()) {
+            let message = if self.agent_tasks.borrow().pending_eva_save.is_some() {
+                "Another Eva task is being saved."
+            } else {
+                "Choose Codex, Claude or Kimi to save this Eva task for recovery."
+            };
+            request.finish(Err(message.into()));
+            self.task_toast(message);
+            return;
+        }
         if self.agent_tasks.borrow().pending_task_creation.is_some() {
             self.task_toast("Another task worktree is still being created");
             request.finish(Err("Another task worktree is still being created".into()));
@@ -1160,6 +1211,27 @@ impl UiState {
             base_commit: prepared.worktree.head.clone(),
             source_context: prepared.context,
         };
+        #[cfg(feature = "eva-handoff-recovery")]
+        if let Some((request, operation)) = project_request.as_ref().and_then(|request| {
+            request.draft.eva_operation.as_deref().map(|operation| (request, operation))
+        }) {
+            use gtk4::prelude::*;
+            let binding = crate::eva_companion::handoff_binding(self.window.upcast_ref(), operation);
+            let saved = match (binding, prepared.brief) {
+                (Some(binding), Some(brief)) => self.agent_tasks.borrow_mut().agent_runtime
+                    .save_eva_draft(new_task, brief, binding).map_err(|error| error.to_string()),
+                _ => Err("The Eva handoff is no longer available. Reopen it from Eva.".into()),
+            };
+            match saved {
+                Ok(id) => {
+                    request.mark_eva_save_pending();
+                    self.agent_tasks.borrow_mut().pending_eva_save = Some((id, request.clone()));
+                }
+                Err(error) => self.finish_task_registration(project_request, Err(error)),
+            }
+            self.ensure_agent_tasks_timer();
+            return;
+        }
         let result = {
             let mut domain = self.agent_tasks.borrow_mut();
             match prepared.brief {
@@ -1167,6 +1239,18 @@ impl UiState {
                 None => domain.task_manager.create(new_task),
             }
         };
+        self.finish_task_registration(project_request, result.map_err(|error| error.to_string()));
+        self.ensure_agent_tasks_timer();
+        if self.agent_tasks.borrow().panel_visible {
+            self.sync_tasks_panel();
+        }
+    }
+
+    fn finish_task_registration(
+        &self,
+        project_request: Option<agent_task_ui::TaskProjectRequest>,
+        result: Result<TaskId, String>,
+    ) {
         if let Some(request) = &project_request {
             request.finish(result.as_ref().map(|_| ()).map_err(ToString::to_string));
         }
@@ -1178,19 +1262,6 @@ impl UiState {
                     .and_then(|request| request.draft.eva_operation.as_deref())
                 {
                     use gtk4::prelude::*;
-                    #[cfg(feature = "eva-handoff-recovery")]
-                    if let Some(binding) =
-                        crate::eva_companion::handoff_binding(self.window.upcast_ref(), operation)
-                    {
-                        if let Err(error) = self
-                            .agent_tasks
-                            .borrow_mut()
-                            .task_manager
-                            .bind_eva_handoff(task_id, binding)
-                        {
-                            log::warn!("Eva task recovery could not record the origin: {error}");
-                        }
-                    }
                     crate::eva_companion::report_handoff(
                         self.window.upcast_ref(),
                         operation,
@@ -1202,10 +1273,6 @@ impl UiState {
             Err(error) => {
                 self.task_toast(format!("Could not register task: {error}"));
             }
-        }
-        self.ensure_agent_tasks_timer();
-        if self.agent_tasks.borrow().panel_visible {
-            self.sync_tasks_panel();
         }
     }
 
