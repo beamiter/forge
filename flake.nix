@@ -36,8 +36,8 @@
                 "jagent-0.7.0" = "sha256-2PO6UiTrhwa2JUBznPTXFV42KxJ3H8qctBTg7WNxZfA=";
                 # git+https://github.com/beamiter/jcompanion.git?rev=9aa569540091524d637a7115b64c587b9177a55b#9aa569540091524d637a7115b64c587b9177a55b
                 "companion-core-0.1.0" = "sha256-yQQw/Viz2gzouHRdutU6TtVL3yqDI7koYbN/leWsf7I=";
-                # git+https://github.com/beamiter/jterm_core.git?rev=1637f7761970fce2f066150853e44db6ee2a6629#1637f7761970fce2f066150853e44db6ee2a6629
-                "jterm_core-0.2.0" = "sha256-3ZOExc2xwbqLQN5fJ6LDXsi8rxWyR2gYZ0IzB60SWJE=";
+                # git+https://github.com/beamiter/jterm_core.git?rev=b7154e35ee5b35ee79d29e214ce9cc7e7d67617a#b7154e35ee5b35ee79d29e214ce9cc7e7d67617a
+                "jterm_core-0.2.0" = "sha256-k6MAeKncVM7l3kl67o3mxKgaTin82gs0s9Vs7akZwW8=";
               };
             };
             strictDeps = true;

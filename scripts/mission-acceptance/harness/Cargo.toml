@@ -6,7 +6,7 @@ rust-version = "1.89"
 publish = false
 
 [dependencies]
-jterm_core = { git = "https://github.com/beamiter/jterm_core.git", rev = "1637f7761970fce2f066150853e44db6ee2a6629" }
+jterm_core = { git = "https://github.com/beamiter/jterm_core.git", rev = "b7154e35ee5b35ee79d29e214ce9cc7e7d67617a" }
 serde_json = "=1.0.151"
 serde = { version = "=1.0.229", features = ["derive"] }
 libc = "=0.2.191"
