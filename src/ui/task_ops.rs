@@ -219,6 +219,24 @@ const ARCHIVE_BLOCKED: &str =
     "Stop the Agent and wait for any running validation before hiding this task.";
 
 impl UiState {
+    pub(crate) fn focus_eva_project_pane(&self, pane_uuid: &str) -> bool {
+        let mut matches = (0..self.notebook.n_pages())
+            .filter_map(|index| self.notebook.nth_page(Some(index)))
+            .filter_map(|page| super::pane_node::PaneNode::from_widget(&page))
+            .flat_map(|node| node.leaves())
+            .filter(|leaf| !leaf.is_remote()
+                && crate::eva_companion::native_pane_id(&leaf.focus_widget()).as_deref() == Some(pane_uuid));
+        let Some(leaf) = matches.next().filter(|_| matches.next().is_none()) else {
+            return false;
+        };
+        self.workspace_stack.set_visible_child_name("terminal");
+        if !focus_task_leaf(&self.notebook, &leaf) {
+            return false;
+        }
+        self.sync_tab_strip_active(self.notebook.current_page());
+        true
+    }
+
     pub(super) fn task_toast(&self, message: impl AsRef<str>) {
         // Task messages carry paths, Git output and provider errors; never
         // interpret them as Pango markup.

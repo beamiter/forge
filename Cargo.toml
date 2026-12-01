@@ -60,6 +60,7 @@ gtk4 = { version = "0.11.4", features = ["v4_14"] }
 libadwaita = { version = "0.9.2", features = ["v1_5"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gdk4-wayland = "0.11.5"
 jterm_runtime = { version = "0.1.0", features = ["linux-pty"], git = "https://github.com/beamiter/jterm_core.git", rev = "b6838ae6baeb93700ba21f58455ef8c813328ec0" }
 
 [dev-dependencies]
