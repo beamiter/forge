@@ -253,7 +253,7 @@ export LIBGL_ALWAYS_SOFTWARE=1
 export NO_AT_BRIDGE=1
 export GTK_A11Y=none
 
-listed_tests="$(python3 tools/vte-oracle/run.py test --lib --all-features --locked -- --ignored --list)"
+listed_tests="$(python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked -- --ignored --list)"
 for test_name in "${tests[@]}"; do
     if ! grep -Fqx -- "${test_name}: test" <<<"${listed_tests}"; then
         printf 'Error: GTK display regression is not registered: %s\n' "${test_name}" >&2
@@ -272,7 +272,7 @@ capture_vte_crash() {
     command -v timeout >/dev/null || return
     # Resolve the exact current lib-test executable from Cargo's structured
     # artifact output; never guess a hash or select a stale directory entry.
-    python3 tools/vte-oracle/run.py test --lib --all-features --locked --no-run --message-format=json \
+    python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked --no-run --message-format=json \
         > "$diagnostic_dir/cargo-artifacts.jsonl" || return
     test_binary="$(python3 - "$diagnostic_dir/cargo-artifacts.jsonl" <<'PY_BINARY'
 import json, sys
@@ -345,7 +345,7 @@ for test_name in "${tests[@]}"; do
         timeout --signal=TERM --kill-after=10s 120s \
         dbus-run-session "${dbus_run_args[@]}" -- \
         xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24 -nolisten tcp' \
-        env "${card_backend[@]}" python3 tools/vte-oracle/run.py test --lib --all-features --locked "${test_name}" -- \
+        env "${card_backend[@]}" python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked "${test_name}" -- \
         --ignored --exact --nocapture; then
         passed_count=$((passed_count + 1))
     else

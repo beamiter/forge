@@ -102,8 +102,8 @@ Agent 自动执行把用户选择的 shell rc、functions、hooks 与 key bindin
 
 ```bash
 cargo fmt --all -- --check
-cargo test --all-targets --all-features --locked --no-fail-fast
-cargo clippy --all-targets --all-features --locked -- -D warnings
+cargo test --all-targets --features shared-terminal --locked --no-fail-fast
+cargo clippy --all-targets --features shared-terminal --locked -- -D warnings
 ```
 
 同时保留以下脱敏证据：

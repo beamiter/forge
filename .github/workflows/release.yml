@@ -51,12 +51,12 @@ jobs:
 
       - name: Run release gates
         run: |
-          cargo test --tests --all-features --locked --no-fail-fast
-          cargo clippy --all-targets --all-features --locked -- -D warnings
+          cargo test --tests --features shared-terminal --locked --no-fail-fast
+          cargo clippy --all-targets --features shared-terminal --locked -- -D warnings
 
       - name: Build and verify bundle
         run: |
-          cargo build --release --all-features --locked
+          cargo build --release --features shared-terminal --locked
           bash scripts/check-gtk-production-linkage.sh target/release/forge
           bash scripts/package-release.sh target/release/forge
           (cd target/dist && sha256sum --check ./*.sha256)

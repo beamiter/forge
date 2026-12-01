@@ -20,7 +20,7 @@ def build_oracle_tests():
     # The production manifest does not register these ignored VTE fixtures.
     wrapper = Path(__file__).resolve().parents[1] / 'tools' / 'vte-oracle' / 'run.py'
     return subprocess.run(
-        [sys.executable, str(wrapper), 'test', '--lib', '--all-features',
+        [sys.executable, str(wrapper), 'test', '--lib', '--features', 'shared-terminal',
          '--locked', '--no-run', '--message-format=json'],
         check=True, capture_output=True, text=True,
     )

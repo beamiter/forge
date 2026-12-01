@@ -14,9 +14,9 @@ usage() {
     echo "Commands:"
     echo "  run          - Run forge in development mode"
     echo "  build        - Build the optimized release binary"
-    echo "  test         - Run all Rust targets and features"
+    echo "  test         - Run the standard Rust targets"
     echo "  test-display - Run explicit GTK/VTE regressions under Xvfb"
-    echo "  check        - Check all Rust targets and features"
+    echo "  check        - Check the standard Rust targets"
     echo "  fmt          - Format the Rust source"
     echo "  clippy       - Run the repository lint policy"
     echo "  security     - Audit dependencies and shell scripts"
@@ -58,18 +58,18 @@ run_in_nix() {
 case "${CMD}" in
     run)
         echo "Running forge in development mode..."
-        run_in_nix cargo run --all-features --locked
+        run_in_nix cargo run --features shared-terminal --locked
         ;;
 
     build)
         echo "Building forge..."
-        run_in_nix cargo build --release --all-features --locked
+        run_in_nix cargo build --release --features shared-terminal --locked
         ;;
 
     test)
         echo "Running tests..."
-        run_in_nix cargo test --tests --all-features --locked --no-fail-fast
-        nix develop .#vte-oracle --command python3 tools/vte-oracle/run.py test --lib --all-features --no-fail-fast
+        run_in_nix cargo test --tests --features shared-terminal --locked --no-fail-fast
+        nix develop .#vte-oracle --command python3 tools/vte-oracle/run.py test --lib --features shared-terminal --no-fail-fast
         ;;
 
     test-display)
@@ -79,7 +79,7 @@ case "${CMD}" in
 
     check)
         echo "Checking code..."
-        run_in_nix cargo check --all-targets --all-features --locked
+        run_in_nix cargo check --all-targets --features shared-terminal --locked
         ;;
 
     fmt)
@@ -89,7 +89,7 @@ case "${CMD}" in
 
     clippy)
         echo "Running Clippy..."
-        run_in_nix cargo clippy --all-targets --all-features --locked -- -D warnings
+        run_in_nix cargo clippy --all-targets --features shared-terminal --locked -- -D warnings
         ;;
 
     security)
@@ -108,13 +108,13 @@ case "${CMD}" in
             python3 scripts/check-shared-core-pin.py
             python3 scripts/test-shared-core-pin.py
             cargo fmt --all -- --check
-            cargo check --all-targets --all-features --locked
-            cargo test --tests --all-features --locked --no-fail-fast
-            python3 tools/vte-oracle/run.py test --lib --all-features --no-fail-fast
+            cargo check --all-targets --features shared-terminal --locked
+            cargo test --tests --features shared-terminal --locked --no-fail-fast
+            python3 tools/vte-oracle/run.py test --lib --features shared-terminal --no-fail-fast
             bash scripts/test-gtk-display.sh
-            cargo clippy --all-targets --all-features --locked -- -D warnings
-            RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
-            cargo build --release --all-features --locked
+            cargo clippy --all-targets --features shared-terminal --locked -- -D warnings
+            RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features shared-terminal --locked
+            cargo build --release --features shared-terminal --locked
             mapfile -t shell_files < <(find scripts packaging -type f -name "*.sh" -print | sort)
             bash -n "${shell_files[@]}"
             bash scripts/test-install-paths.sh
@@ -124,7 +124,7 @@ case "${CMD}" in
     package)
         echo "Building a system-linked relocatable release bundle..."
         package_target_dir="${PACKAGE_TARGET_DIR:-target/system-package}"
-        CARGO_TARGET_DIR="${package_target_dir}" cargo build --release --all-features --locked
+        CARGO_TARGET_DIR="${package_target_dir}" cargo build --release --features shared-terminal --locked
         bash scripts/package-release.sh "${package_target_dir}/release/forge"
         ;;
 
@@ -135,6 +135,6 @@ case "${CMD}" in
 
     watch)
         echo "Watching source and rerunning forge..."
-        run_in_nix cargo watch -x "run --all-features --locked"
+        run_in_nix cargo watch -x "run --features shared-terminal --locked"
         ;;
 esac

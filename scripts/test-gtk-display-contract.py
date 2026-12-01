@@ -47,18 +47,21 @@ elif name == "timeout":
     assert args[2] in ("120s", "240s"), args
     os.execvp(args[3], args[3:])
 elif name == "cargo":
-    prefix = ["test", "--lib", "--all-features", "--locked"]
-    assert args[:4] == prefix, args
-    if args[4:] == ["--", "--ignored", "--list"]:
+    manifest = Path.cwd() / "target/vte-oracle/source/Cargo.toml"
+    prefix = ["test", "--manifest-path", str(manifest), "--locked", "--features", "vte-oracle",
+              "--lib", "--features", "shared-terminal"]
+    assert args[:len(prefix)] == prefix, args
+    args = args[len(prefix):]
+    if args == ["--", "--ignored", "--list"]:
         if e["CONTRACT_MODE"] == "list-failure": sys.exit(31)
         for test in tests[:-1] if e["CONTRACT_MODE"] == "missing-test" else tests:
             print(test + ": test")
-    elif args[4:] == ["--no-run", "--message-format=json"]:
+    elif args == ["--no-run", "--message-format=json"]:
         print(json.dumps({"reason": "compiler-artifact", "executable": "/fake/test-binary",
                           "profile": {"test": True}, "target": {"kind": ["lib"]}}))
     else:
-        assert args[5:] == ["--", "--ignored", "--exact", "--nocapture"], args
-        test = args[4]
+        assert args[1:] == ["--", "--ignored", "--exact", "--nocapture"], args
+        test = args[0]
         assert test in tests
         if e["CONTRACT_MODE"].startswith("cancel-") and test == tests[0]:
             Path(e["CONTRACT_READY"]).touch()
@@ -89,6 +92,11 @@ def main():
         (root / "scripts").mkdir()
         runner = root / "scripts" / RUNNER.name
         runner.write_text(source)
+        source_root = RUNNER.resolve().parents[1]
+        oracle = Path("tools/vte-oracle")
+        (root / oracle).mkdir(parents=True)
+        for relative in (Path("Cargo.toml"), Path("Cargo.lock"), oracle / "run.py", oracle / "lock-packages.toml"):
+            shutil.copyfile(source_root / relative, root / relative)
         policy = root / "share/dbus-1/session.conf"
         policy.parent.mkdir(parents=True)
         policy.write_text("fake policy: never starts a daemon\n")
@@ -161,7 +169,7 @@ def main():
             elif mode in ("list-failure", "missing-test", "missing-wrapper"):
                 assert not calls and "GTK display regressions passed:" not in output, (mode, output)
             else:
-                assert [r["args"][4] for r in calls] == tests, mode
+                assert [r["args"][r["args"].index("--") - 1] for r in calls] == tests, mode
                 assert len({r["pid"] for r in calls}) == len(tests), mode
                 deadlines = [r for r in records if r["command"] == "timeout"]
                 assert sum(r["args"][2] == "120s" for r in deadlines) == len(tests), mode

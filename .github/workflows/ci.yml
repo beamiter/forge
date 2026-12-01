@@ -489,7 +489,7 @@ jobs:
           vim_bin="$(command -v "${JTERM_VIM9_BIN:-${VIM9_TEST_VIM:-vim}}")"
           export JTERM_VIM9_BIN="$vim_bin" VIM9_TEST_VIM="$vim_bin"
           "$vim_bin" --version
-          cargo_test=(python3 tools/vte-oracle/run.py test --lib --all-features --locked)
+          cargo_test=(python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked)
           listed_tests="$("${cargo_test[@]}" vim9_ide -- --include-ignored --list)"
           mapfile -t tests < <(printf '%s\n' "$listed_tests" | sed -n 's/: test$//p')
           if ((${#tests[@]} == 0)); then
@@ -529,7 +529,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           test_name=block_view::blocks::command_reuse_labels_tests::recall_header_describes_insert_only_action
-          listed_tests="$(python3 tools/vte-oracle/run.py test --lib --all-features --locked -- --ignored --list)"
+          listed_tests="$(python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked -- --ignored --list)"
           grep -Fqx -- "${test_name}: test" <<<"${listed_tests}"
           test_xdg_root="$(mktemp -d)"
           trap 'rm -rf -- "$test_xdg_root"' EXIT
@@ -544,7 +544,7 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GTK_A11Y=none
           dbus-run-session -- \
             xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24 -nolisten tcp' \
-            python3 tools/vte-oracle/run.py test --lib --all-features --locked "$test_name" -- \
+            python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked "$test_name" -- \
             --ignored --exact --nocapture
 
       - name: Check independent native font groups
@@ -555,7 +555,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           test_name=block_view::font_sync_tests::font_groups_stay_independent_across_native_panes_and_late_rows
-          listed_tests="$(python3 tools/vte-oracle/run.py test --lib --all-features --locked -- --ignored --list)"
+          listed_tests="$(python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked -- --ignored --list)"
           grep -Fqx -- "${test_name}: test" <<<"${listed_tests}"
           test_xdg_root="$(mktemp -d)"
           trap 'rm -rf -- "$test_xdg_root"' EXIT
@@ -570,7 +570,7 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GTK_A11Y=none
           dbus-run-session -- \
             xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24 -nolisten tcp' \
-            python3 tools/vte-oracle/run.py test --lib --all-features --locked "$test_name" -- \
+            python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked "$test_name" -- \
             --ignored --exact --nocapture
 
       - name: Check production top-tab geometry extremes
@@ -580,7 +580,7 @@ jobs:
           python3 scripts/check-tab-geometry-shape.py
           mkdir -p gtk-paint-diagnostics
           test_name=ui::tab_geometry_tests::production_top_tabs_bound_viewport_minimum_across_font_extremes
-          listed_tests="$(python3 tools/vte-oracle/run.py test --lib --all-features --locked -- --ignored --list)"
+          listed_tests="$(python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked -- --ignored --list)"
           grep -Fqx -- "${test_name}: test" <<<"${listed_tests}"
           test_xdg_root="$(mktemp -d)"
           trap 'rm -rf -- "$test_xdg_root"' EXIT
@@ -595,7 +595,7 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GTK_A11Y=none
           dbus-run-session -- \
             xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24 -nolisten tcp' \
-            python3 tools/vte-oracle/run.py test --lib --all-features --locked "$test_name" -- \
+            python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked "$test_name" -- \
             --ignored --exact --nocapture 2>&1 | tee gtk-paint-diagnostics/top-tab-geometry.log
 
       - name: Check exact retained-text search preview
@@ -604,12 +604,12 @@ jobs:
           set -Eeuo pipefail
           python3 scripts/check-search-preview-shape.py
           mkdir -p gtk-paint-diagnostics
-          model_tests="$(python3 tools/vte-oracle/run.py test --lib --all-features --locked -- --list)"
+          model_tests="$(python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked -- --list)"
           grep -Fqx -- 'block_view::search_preview::tests::failed_snapshot_construction_cannot_publish_a_partial_total: test' <<<"$model_tests"
-          python3 tools/vte-oracle/run.py test --lib --all-features --locked block_view::search_preview::tests:: -- \
+          python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked block_view::search_preview::tests:: -- \
             --nocapture 2>&1 | tee gtk-paint-diagnostics/exact-search-preview-model.log
           test_name=ui::search_preview::tests::exact_preview_tags_follow_unicode_ranges_without_native_selection
-          listed_tests="$(python3 tools/vte-oracle/run.py test --lib --all-features --locked -- --ignored --list)"
+          listed_tests="$(python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked -- --ignored --list)"
           grep -Fqx -- "${test_name}: test" <<<"${listed_tests}"
           test_xdg_root="$(mktemp -d)"
           trap 'rm -rf -- "$test_xdg_root"' EXIT
@@ -624,14 +624,14 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GTK_A11Y=none
           dbus-run-session -- \
             xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24 -nolisten tcp' \
-            python3 tools/vte-oracle/run.py test --lib --all-features --locked "$test_name" -- \
+            python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked "$test_name" -- \
             --ignored --exact --nocapture 2>&1 | tee gtk-paint-diagnostics/exact-search-preview.log
 
           test_name=ui::search_preview::dialog_tests::production_dialog_is_frozen_stale_safe_and_primary_neutral
           grep -Fqx -- "${test_name}: test" <<<"${listed_tests}"
           dbus-run-session -- \
             xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24 -nolisten tcp' \
-            python3 tools/vte-oracle/run.py test --lib --all-features --locked "$test_name" -- \
+            python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked "$test_name" -- \
             --ignored --exact --nocapture 2>&1 | tee gtk-paint-diagnostics/exact-search-preview-dialog.log
 
       - name: Run display-backed GTK/VTE regressions
@@ -700,7 +700,7 @@ jobs:
         id: clippy
         run: |
           set -o pipefail
-          cargo clippy --all-targets --all-features --locked -- -D warnings 2>&1 | tee clippy.log
+          cargo clippy --all-targets --features shared-terminal --locked -- -D warnings 2>&1 | tee clippy.log
 
       - name: Upload Clippy diagnostics
         if: ${{ failure() && steps.clippy.conclusion == 'failure' }}
@@ -748,7 +748,7 @@ jobs:
       - name: Check documentation
         env:
           RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --no-deps --all-features --locked
+        run: cargo doc --no-deps --features shared-terminal --locked
 
   test:
     name: Tests
@@ -786,8 +786,8 @@ jobs:
 
       - name: Run tests
         run: |
-          cargo test --tests --all-features --locked --no-fail-fast
-          python3 tools/vte-oracle/run.py test --lib --all-features --locked --no-fail-fast
+          cargo test --tests --features shared-terminal --locked --no-fail-fast
+          python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked --no-fail-fast
 
   ascii-organism:
     name: ASCII organism prototype
@@ -863,7 +863,7 @@ jobs:
 
       - name: Build release binary
         run: |
-          cargo build --release --all-features --locked
+          cargo build --release --features shared-terminal --locked
           bash scripts/check-gtk-production-linkage.sh target/release/forge
 
       - name: Build and verify relocatable release bundle

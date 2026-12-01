@@ -57,7 +57,7 @@ case "$command" in
     repo="$root/repositories/$name"
     cd -- "$repo"
     metadata_features=()
-    if [[ "$name" == forge || "$name" == ember ]]; then metadata_features+=(--all-features); fi
+    if [[ "$name" == forge ]]; then metadata_features+=(--features shared-terminal); fi
     cargo "+$toolchain" metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu \
       "${metadata_features[@]}" > "$output/cargo-metadata.json"
     python3 "$here/provenance.py" metadata "$output/cargo-metadata.json" "$output/dependency-msrv.json" "$name"
@@ -83,10 +83,10 @@ case "$command" in
         cargo +1.99.1 build --release --locked
         ;;
       forge)
-        cargo +1.99.1 build --release --all-features --locked
+        cargo +1.99.1 build --release --features shared-terminal --locked
         ;;
       ember)
-        cargo +1.99.1 build -p ember --release --all-features --locked
+        cargo +1.99.1 build -p ember --release --locked
         ;;
       frost)
         cargo +1.99.1 build --release --locked --bin frost
