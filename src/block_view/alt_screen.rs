@@ -198,7 +198,7 @@ pub(crate) fn encode_mouse_wheel_notches(
     notches: i32,
     col: i64,
     row: i64,
-    modifiers: gtk::gdk::ModifierType,
+    modifiers: gtk4::gdk::ModifierType,
 ) -> Option<Vec<u8>> {
     if notches == 0 {
         return None;
@@ -223,7 +223,7 @@ pub(crate) fn encode_mouse_wheel(
     delta_y: f64,
     col: i64,
     row: i64,
-    modifiers: gtk::gdk::ModifierType,
+    modifiers: gtk4::gdk::ModifierType,
 ) -> Option<Vec<u8>> {
     if delta_y == 0.0 || !delta_y.is_finite() || !reporting.is_reporting() {
         return None;
@@ -231,9 +231,9 @@ pub(crate) fn encode_mouse_wheel(
     // Buttons per xterm: 64 = wheel up, 65 = wheel down.
     let mut button: u32 = if delta_y < 0.0 { 64 } else { 65 };
     for (modifier, bit) in [
-        (gtk::gdk::ModifierType::SHIFT_MASK, 4),
-        (gtk::gdk::ModifierType::ALT_MASK, 8),
-        (gtk::gdk::ModifierType::CONTROL_MASK, 16),
+        (gtk4::gdk::ModifierType::SHIFT_MASK, 4),
+        (gtk4::gdk::ModifierType::ALT_MASK, 8),
+        (gtk4::gdk::ModifierType::CONTROL_MASK, 16),
     ] {
         if modifiers.contains(modifier) {
             button |= bit;
@@ -822,7 +822,7 @@ mod tests {
             -1.0,
             10,
             5,
-            gtk::gdk::ModifierType::empty(),
+            gtk4::gdk::ModifierType::empty(),
         )
         .unwrap();
         assert_eq!(seq, b"\x1b[<64;10;5M");
@@ -835,7 +835,7 @@ mod tests {
             1.0,
             1,
             1,
-            gtk::gdk::ModifierType::empty(),
+            gtk4::gdk::ModifierType::empty(),
         )
         .unwrap();
         assert_eq!(seq, b"\x1b[<65;1;1M");
@@ -849,7 +849,7 @@ mod tests {
             -1.0,
             1,
             1,
-            gtk::gdk::ModifierType::empty(),
+            gtk4::gdk::ModifierType::empty(),
         )
         .unwrap();
         assert_eq!(seq, vec![0x1b, b'[', b'M', 64 + 32, 1 + 32, 1 + 32]);
@@ -862,7 +862,7 @@ mod tests {
             1.0,
             3,
             4,
-            gtk::gdk::ModifierType::empty(),
+            gtk4::gdk::ModifierType::empty(),
         )
         .unwrap();
         assert_eq!(seq, b"\x1b[97;3;4M");
@@ -871,7 +871,7 @@ mod tests {
             -1.0,
             300,
             2,
-            gtk::gdk::ModifierType::empty(),
+            gtk4::gdk::ModifierType::empty(),
         )
         .unwrap();
         let mut expected = b"\x1b[M".to_vec();
@@ -893,7 +893,7 @@ mod tests {
             -1.0,
             1,
             1,
-            gtk::gdk::ModifierType::empty()
+            gtk4::gdk::ModifierType::empty()
         )
         .is_none());
         // An encoding alone is not reporting.
@@ -902,7 +902,7 @@ mod tests {
             -1.0,
             1,
             1,
-            gtk::gdk::ModifierType::empty()
+            gtk4::gdk::ModifierType::empty()
         )
         .is_none());
     }
@@ -915,7 +915,7 @@ mod tests {
             0.0,
             1,
             1,
-            gtk::gdk::ModifierType::empty()
+            gtk4::gdk::ModifierType::empty()
         )
         .is_none());
         assert!(encode_mouse_wheel_notches(
@@ -923,7 +923,7 @@ mod tests {
             0,
             1,
             1,
-            gtk::gdk::ModifierType::empty()
+            gtk4::gdk::ModifierType::empty()
         )
         .is_none());
     }
@@ -936,7 +936,7 @@ mod tests {
         assert_eq!(htop.tracking(), MouseMode::Normal);
         assert_eq!(htop.encoding(), MouseEncoding::Sgr);
         assert_eq!(
-            encode_mouse_wheel(htop, 1.0, 2, 3, gtk::gdk::ModifierType::empty()).unwrap(),
+            encode_mouse_wheel(htop, 1.0, 2, 3, gtk4::gdk::ModifierType::empty()).unwrap(),
             b"\x1b[<65;2;3M".to_vec()
         );
 
@@ -985,7 +985,7 @@ mod tests {
         assert_eq!(state.tracking(), parser.mouse_mode());
         assert_eq!(state.encoding(), parser.mouse_encoding());
         assert_eq!(
-            encode_mouse_wheel_notches(state, 1, 7, 9, gtk::gdk::ModifierType::empty()).unwrap(),
+            encode_mouse_wheel_notches(state, 1, 7, 9, gtk4::gdk::ModifierType::empty()).unwrap(),
             b"\x1b[<65;7;9M".to_vec()
         );
     }
@@ -994,11 +994,11 @@ mod tests {
     fn wheel_notches_repeat_the_report_and_are_clamped_per_event() {
         let sgr = reporting(&[1003, 1006]);
         assert_eq!(
-            encode_mouse_wheel_notches(sgr, -2, 1, 1, gtk::gdk::ModifierType::empty()).unwrap(),
+            encode_mouse_wheel_notches(sgr, -2, 1, 1, gtk4::gdk::ModifierType::empty()).unwrap(),
             b"\x1b[<64;1;1M\x1b[<64;1;1M".to_vec()
         );
         let burst =
-            encode_mouse_wheel_notches(sgr, 500, 1, 1, gtk::gdk::ModifierType::empty()).unwrap();
+            encode_mouse_wheel_notches(sgr, 500, 1, 1, gtk4::gdk::ModifierType::empty()).unwrap();
         assert_eq!(
             burst.len(),
             b"\x1b[<65;1;1M".len() * MAX_WHEEL_REPORTS_PER_EVENT as usize
@@ -1008,7 +1008,7 @@ mod tests {
             3,
             1,
             1,
-            gtk::gdk::ModifierType::empty()
+            gtk4::gdk::ModifierType::empty()
         )
         .is_none());
     }
@@ -1135,7 +1135,7 @@ mod tests {
                     }
                 }
                 assert_eq!(
-                    encode_mouse_wheel(state, 1.0, 7, 9, gtk::gdk::ModifierType::empty()).is_some(),
+                    encode_mouse_wheel(state, 1.0, 7, 9, gtk4::gdk::ModifierType::empty()).is_some(),
                     enabled,
                     "stream={stream:?}"
                 );
@@ -1183,7 +1183,7 @@ mod local_preview_tests {
 #[cfg(test)]
 #[test]
 fn wheel_reports_preserve_event_modifiers() {
-    let modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK;
+    let modifiers = gtk4::gdk::ModifierType::CONTROL_MASK | gtk4::gdk::ModifierType::ALT_MASK;
     let mut state = MouseReporting::OFF;
     state.apply_decset(1000, true);
     state.apply_decset(1006, true);
@@ -1198,7 +1198,7 @@ fn wheel_reports_preserve_event_modifiers() {
     );
     state.apply_decset(1005, true);
     assert_eq!(
-        encode_mouse_wheel(state, 1.0, 7, 9, gtk::gdk::ModifierType::SHIFT_MASK).unwrap(),
+        encode_mouse_wheel(state, 1.0, 7, 9, gtk4::gdk::ModifierType::SHIFT_MASK).unwrap(),
         b"\x1b[Me')"
     );
     state.apply_decset(1015, true);
