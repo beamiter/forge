@@ -131,6 +131,9 @@ impl SharedTerminal {
             legacy(theme, links, close)?
         };
         pane.set_history_row_limit(config.terminal_scrollback_lines as usize);
+        #[cfg(target_os = "linux")]
+        Self::refresh_clipboard_policy(&pane, config.allow_remote_clipboard_write)
+            .unwrap_or_else(|error| log::warn!("Shared clipboard authorization rejected: {error}"));
         let session = Self {
             find: pane.find_controller(),
             pane,
@@ -140,6 +143,31 @@ impl SharedTerminal {
         crate::eva_companion::tag_pane(&widget);
         unsafe { widget.set_data(PAGE_DATA, Rc::new(session)) };
         Ok(widget)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn refresh_clipboard_policy(
+        pane: &TerminalPane<OwnedPty>,
+        allowed: bool,
+    ) -> Result<(), String> {
+        if pane.runtime().is_none() || !pane.view_is_attached() {
+            return Ok(());
+        }
+        let ticket = pane.view_attachment()?;
+        pane.set_remote_clipboard_write_for(
+            &ticket,
+            allowed,
+            jterm_core::review_input::is_visual_spoofing_character,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sync_clipboard_policy(&self, config: &Config) {
+        if let Err(error) =
+            Self::refresh_clipboard_policy(&self.pane, config.allow_remote_clipboard_write)
+        {
+            log::warn!("Shared clipboard policy refresh rejected: {error}");
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -282,6 +310,7 @@ pub(crate) struct SharedPane {
     hosted_directory: Option<String>,
     detached_focus: Option<gtk4::Button>,
     detached_style: Option<gtk4::CssProvider>,
+    clipboard_allowed: Rc<std::cell::Cell<bool>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -493,6 +522,10 @@ impl SharedPane {
                 SharedTerminal::links(),
             )?;
             pane.set_history_row_limit(config.terminal_scrollback_lines as usize);
+            SharedTerminal::refresh_clipboard_policy(&pane, config.allow_remote_clipboard_write)
+                .unwrap_or_else(|error| {
+                    log::warn!("Shared clipboard authorization rejected: {error}")
+                });
             Ok::<_, String>((
                 widget,
                 SharedTerminal {
@@ -520,6 +553,7 @@ impl SharedPane {
         root.set_hexpand(true);
         root.set_vexpand(true);
         root.append(header.widget());
+        let clipboard_allowed = Rc::new(std::cell::Cell::new(config.allow_remote_clipboard_write));
         let mut detached_style = None;
         let detached_focus = if let Some(live) = &live {
             let stack = gtk4::Stack::new();
@@ -593,6 +627,7 @@ impl SharedPane {
             let pane = Rc::downgrade(&live.pane);
             let weak_stack = stack.downgrade();
             let detach_weak = detach.downgrade();
+            let resumed_clipboard_allowed = Rc::clone(&clipboard_allowed);
             resume.connect_clicked(move |button| {
                 let (Some(pane), Some(stack), Some(detach)) =
                     (pane.upgrade(), weak_stack.upgrade(), detach_weak.upgrade())
@@ -604,6 +639,13 @@ impl SharedPane {
                     .and_then(|ticket| pane.switch_view_attachment(&ticket, true));
                 match result {
                     Ok(ticket) => {
+                        if let Err(error) = pane.set_remote_clipboard_write_for(
+                            &ticket,
+                            resumed_clipboard_allowed.get(),
+                            jterm_core::review_input::is_visual_spoofing_character,
+                        ) {
+                            log::warn!("Shared clipboard authorization rejected: {error}");
+                        }
                         detach.update_property(&[gtk4::accessible::Property::Description(
                             &format!(
                                 "session={} epoch={} generation={}",
@@ -633,6 +675,7 @@ impl SharedPane {
             hosted_directory: hosted_directory.map(str::to_owned),
             detached_focus,
             detached_style,
+            clipboard_allowed,
         }))
     }
 
@@ -667,6 +710,14 @@ impl SharedPane {
             "* {{ background-color: {}; background-image: none; color: {}; }}",
             config.background, config.foreground
         ));
+    }
+
+    pub(crate) fn sync_clipboard_policy(&self, config: &Config) {
+        self.clipboard_allowed
+            .set(config.allow_remote_clipboard_write);
+        if let Some(live) = &self.live {
+            live.sync_clipboard_policy(config);
+        }
     }
 
     pub(crate) fn update_theme(&self, config: &Config, scale: f64) {

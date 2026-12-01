@@ -369,6 +369,16 @@ impl UiState {
             if let Some(view) = leaf.block_view() {
                 view.reload_config(&config);
             }
+            #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+            if let PaneLeaf::Shared(view) = &leaf {
+                view.sync_clipboard_policy(&config);
+            }
+        }
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        for page in (0..self.notebook.n_pages()).filter_map(|n| self.notebook.nth_page(Some(n))) {
+            if let Some(view) = super::shared_terminal::SharedTerminal::from_page(&page) {
+                view.sync_clipboard_policy(&config);
+            }
         }
     }
 
