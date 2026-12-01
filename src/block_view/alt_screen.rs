@@ -198,11 +198,12 @@ pub(crate) fn encode_mouse_wheel_notches(
     notches: i32,
     col: i64,
     row: i64,
+    modifiers: gtk::gdk::ModifierType,
 ) -> Option<Vec<u8>> {
     if notches == 0 {
         return None;
     }
-    let one = encode_mouse_wheel(reporting, f64::from(notches.signum()), col, row)?;
+    let one = encode_mouse_wheel(reporting, f64::from(notches.signum()), col, row, modifiers)?;
     let count = notches.unsigned_abs().min(MAX_WHEEL_REPORTS_PER_EVENT) as usize;
     Some(one.repeat(count))
 }
@@ -222,12 +223,22 @@ pub(crate) fn encode_mouse_wheel(
     delta_y: f64,
     col: i64,
     row: i64,
+    modifiers: gtk::gdk::ModifierType,
 ) -> Option<Vec<u8>> {
     if delta_y == 0.0 || !delta_y.is_finite() || !reporting.is_reporting() {
         return None;
     }
     // Buttons per xterm: 64 = wheel up, 65 = wheel down.
-    let button: u32 = if delta_y < 0.0 { 64 } else { 65 };
+    let mut button: u32 = if delta_y < 0.0 { 64 } else { 65 };
+    for (modifier, bit) in [
+        (gtk::gdk::ModifierType::SHIFT_MASK, 4),
+        (gtk::gdk::ModifierType::ALT_MASK, 8),
+        (gtk::gdk::ModifierType::CONTROL_MASK, 16),
+    ] {
+        if modifiers.contains(modifier) {
+            button |= bit;
+        }
+    }
     let c = col.clamp(1, u32::MAX as i64 - 32) as u32;
     let r = row.clamp(1, u32::MAX as i64 - 32) as u32;
     match reporting.encoding() {
@@ -806,28 +817,63 @@ mod tests {
     #[test]
     fn sgr_wheel_up_encodes_button_64() {
         // delta_y < 0 → wheel up → button 64 (xterm convention).
-        let seq = encode_mouse_wheel(reporting(&[1000, 1006]), -1.0, 10, 5).unwrap();
+        let seq = encode_mouse_wheel(
+            reporting(&[1000, 1006]),
+            -1.0,
+            10,
+            5,
+            gtk::gdk::ModifierType::empty(),
+        )
+        .unwrap();
         assert_eq!(seq, b"\x1b[<64;10;5M");
     }
 
     #[test]
     fn sgr_wheel_down_encodes_button_65() {
-        let seq = encode_mouse_wheel(reporting(&[1003, 1006]), 1.0, 1, 1).unwrap();
+        let seq = encode_mouse_wheel(
+            reporting(&[1003, 1006]),
+            1.0,
+            1,
+            1,
+            gtk::gdk::ModifierType::empty(),
+        )
+        .unwrap();
         assert_eq!(seq, b"\x1b[<65;1;1M");
     }
 
     #[test]
     fn x10_wheel_up_uses_value_plus_32() {
         // Legacy encoding: each field encoded as byte = value + 32.
-        let seq = encode_mouse_wheel(reporting(&[1002]), -1.0, 1, 1).unwrap();
+        let seq = encode_mouse_wheel(
+            reporting(&[1002]),
+            -1.0,
+            1,
+            1,
+            gtk::gdk::ModifierType::empty(),
+        )
+        .unwrap();
         assert_eq!(seq, vec![0x1b, b'[', b'M', 64 + 32, 1 + 32, 1 + 32]);
     }
 
     #[test]
     fn urxvt_and_utf8_encodings_are_honoured() {
-        let seq = encode_mouse_wheel(reporting(&[1000, 1015]), 1.0, 3, 4).unwrap();
+        let seq = encode_mouse_wheel(
+            reporting(&[1000, 1015]),
+            1.0,
+            3,
+            4,
+            gtk::gdk::ModifierType::empty(),
+        )
+        .unwrap();
         assert_eq!(seq, b"\x1b[97;3;4M");
-        let seq = encode_mouse_wheel(reporting(&[1000, 1005]), -1.0, 300, 2).unwrap();
+        let seq = encode_mouse_wheel(
+            reporting(&[1000, 1005]),
+            -1.0,
+            300,
+            2,
+            gtk::gdk::ModifierType::empty(),
+        )
+        .unwrap();
         let mut expected = b"\x1b[M".to_vec();
         for ch in [
             char::from(96u8),
@@ -842,16 +888,44 @@ mod tests {
 
     #[test]
     fn none_mode_returns_no_bytes() {
-        assert!(encode_mouse_wheel(MouseReporting::OFF, -1.0, 1, 1).is_none());
+        assert!(encode_mouse_wheel(
+            MouseReporting::OFF,
+            -1.0,
+            1,
+            1,
+            gtk::gdk::ModifierType::empty()
+        )
+        .is_none());
         // An encoding alone is not reporting.
-        assert!(encode_mouse_wheel(reporting(&[1006]), -1.0, 1, 1).is_none());
+        assert!(encode_mouse_wheel(
+            reporting(&[1006]),
+            -1.0,
+            1,
+            1,
+            gtk::gdk::ModifierType::empty()
+        )
+        .is_none());
     }
 
     #[test]
     fn zero_delta_returns_no_bytes() {
         // Spurious 0 delta from GTK shouldn't paginate the app.
-        assert!(encode_mouse_wheel(reporting(&[1000, 1006]), 0.0, 1, 1).is_none());
-        assert!(encode_mouse_wheel_notches(reporting(&[1000, 1006]), 0, 1, 1).is_none());
+        assert!(encode_mouse_wheel(
+            reporting(&[1000, 1006]),
+            0.0,
+            1,
+            1,
+            gtk::gdk::ModifierType::empty()
+        )
+        .is_none());
+        assert!(encode_mouse_wheel_notches(
+            reporting(&[1000, 1006]),
+            0,
+            1,
+            1,
+            gtk::gdk::ModifierType::empty()
+        )
+        .is_none());
     }
 
     #[test]
@@ -862,7 +936,7 @@ mod tests {
         assert_eq!(htop.tracking(), MouseMode::Normal);
         assert_eq!(htop.encoding(), MouseEncoding::Sgr);
         assert_eq!(
-            encode_mouse_wheel(htop, 1.0, 2, 3).unwrap(),
+            encode_mouse_wheel(htop, 1.0, 2, 3, gtk::gdk::ModifierType::empty()).unwrap(),
             b"\x1b[<65;2;3M".to_vec()
         );
 
@@ -911,7 +985,7 @@ mod tests {
         assert_eq!(state.tracking(), parser.mouse_mode());
         assert_eq!(state.encoding(), parser.mouse_encoding());
         assert_eq!(
-            encode_mouse_wheel_notches(state, 1, 7, 9).unwrap(),
+            encode_mouse_wheel_notches(state, 1, 7, 9, gtk::gdk::ModifierType::empty()).unwrap(),
             b"\x1b[<65;7;9M".to_vec()
         );
     }
@@ -920,15 +994,23 @@ mod tests {
     fn wheel_notches_repeat_the_report_and_are_clamped_per_event() {
         let sgr = reporting(&[1003, 1006]);
         assert_eq!(
-            encode_mouse_wheel_notches(sgr, -2, 1, 1).unwrap(),
+            encode_mouse_wheel_notches(sgr, -2, 1, 1, gtk::gdk::ModifierType::empty()).unwrap(),
             b"\x1b[<64;1;1M\x1b[<64;1;1M".to_vec()
         );
-        let burst = encode_mouse_wheel_notches(sgr, 500, 1, 1).unwrap();
+        let burst =
+            encode_mouse_wheel_notches(sgr, 500, 1, 1, gtk::gdk::ModifierType::empty()).unwrap();
         assert_eq!(
             burst.len(),
             b"\x1b[<65;1;1M".len() * MAX_WHEEL_REPORTS_PER_EVENT as usize
         );
-        assert!(encode_mouse_wheel_notches(MouseReporting::OFF, 3, 1, 1).is_none());
+        assert!(encode_mouse_wheel_notches(
+            MouseReporting::OFF,
+            3,
+            1,
+            1,
+            gtk::gdk::ModifierType::empty()
+        )
+        .is_none());
     }
 
     #[test]
@@ -1053,7 +1135,7 @@ mod tests {
                     }
                 }
                 assert_eq!(
-                    encode_mouse_wheel(state, 1.0, 7, 9).is_some(),
+                    encode_mouse_wheel(state, 1.0, 7, 9, gtk::gdk::ModifierType::empty()).is_some(),
                     enabled,
                     "stream={stream:?}"
                 );
@@ -1096,4 +1178,32 @@ mod local_preview_tests {
             assert!(local_preview_pointer_allowed(false, mouse));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn wheel_reports_preserve_event_modifiers() {
+    let modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK;
+    let mut state = MouseReporting::OFF;
+    state.apply_decset(1000, true);
+    state.apply_decset(1006, true);
+    assert_eq!(
+        encode_mouse_wheel(state, -1.0, 7, 9, modifiers).unwrap(),
+        b"\x1b[<88;7;9M"
+    );
+    state.apply_decset(1006, false);
+    assert_eq!(
+        encode_mouse_wheel(state, -1.0, 7, 9, modifiers).unwrap(),
+        b"\x1b[Mx')"
+    );
+    state.apply_decset(1005, true);
+    assert_eq!(
+        encode_mouse_wheel(state, 1.0, 7, 9, gtk::gdk::ModifierType::SHIFT_MASK).unwrap(),
+        b"\x1b[Me')"
+    );
+    state.apply_decset(1015, true);
+    assert_eq!(
+        encode_mouse_wheel(state, 1.0, 7, 9, modifiers).unwrap(),
+        b"\x1b[121;7;9M"
+    );
 }

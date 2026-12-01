@@ -18876,7 +18876,13 @@ impl TermView {
                     let mut accumulator = wheel_accumulator.get();
                     let notches = accumulator.push(dy, surface_unit);
                     wheel_accumulator.set(accumulator);
-                    if let Some(bytes) = encode_mouse_wheel_notches(mouse, notches, col, row) {
+                    if let Some(bytes) = encode_mouse_wheel_notches(
+                        mouse,
+                        notches,
+                        col,
+                        row,
+                        controller.current_event_state(),
+                    ) {
                         // The wheel is the user acting on the program, as a
                         // key is: release a selection hold first, or the
                         // program's scrolled repaint stays parked and the
