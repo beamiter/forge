@@ -233,9 +233,11 @@ fn resize_propagates_errno_without_committing_lifecycle_changes() {
     let (pty, _slave, _) = pair();
     for errno in [9, 5, 4, 11] {
         assert_eq!(
-            pty.resize_with(100, 30, |_, _| Err(io::Error::from_raw_os_error(errno)))
-                .unwrap_err()
-                .raw_os_error(),
+            pty.resize_with(100, 30, (0, 0), |_, _| Err(io::Error::from_raw_os_error(
+                errno
+            )))
+            .unwrap_err()
+            .raw_os_error(),
             Some(errno)
         );
         assert!(pty.master.lock().unwrap().is_some());
@@ -253,7 +255,7 @@ fn close_racing_ioctl_cannot_recycle_borrowed_descriptor() {
         closer.lock().unwrap().take();
         closed_tx.send(()).unwrap();
     });
-    pty.resize_with(100, 30, |fd, ws| {
+    pty.resize_with(100, 30, (0, 0), |fd, ws| {
         start_tx.send(()).unwrap();
         assert!(closed_rx
             .recv_timeout(std::time::Duration::from_millis(30))
@@ -297,4 +299,29 @@ fn presentation_notified_only_after_successful_changed_noninitial_size() {
     assert!(state.publish(&pty, (121, 41)));
     assert_eq!(size(&slave), (121, 41));
     assert_eq!(notifications.get(), 2);
+}
+
+#[cfg(f03)]
+#[test]
+fn pixel_resize_reaches_the_child_and_plain_resize_clears_pixels() {
+    let (pty, slave, _) = pair();
+    pty.resize_with_pixels(100, 30, (800, 600)).unwrap();
+    let mut ws = libc::winsize::default();
+    assert_eq!(
+        unsafe { libc::native_ioctl(slave.as_raw_fd(), libc::TIOCGWINSZ, &mut ws) },
+        0
+    );
+    assert_eq!(
+        (ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel),
+        (100, 30, 800, 600)
+    );
+    pty.resize(101, 31).unwrap();
+    assert_eq!(
+        unsafe { libc::native_ioctl(slave.as_raw_fd(), libc::TIOCGWINSZ, &mut ws) },
+        0
+    );
+    assert_eq!(
+        (ws.ws_col, ws.ws_row, ws.ws_xpixel, ws.ws_ypixel),
+        (101, 31, 0, 0)
+    );
 }

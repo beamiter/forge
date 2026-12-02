@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real private Forge GTK plan authoring and exact coordinator IPC witness."""
+"""Real private GTK plan authoring and exact coordinator IPC witness."""
 
 import argparse
 import json
@@ -12,6 +12,7 @@ from types import SimpleNamespace
 p = argparse.ArgumentParser(description=__doc__)
 for name in ("binary", "daemon", "wm", "core-source", "coordinator-source", "output"):
     p.add_argument("--" + name, type=Path, required=True)
+p.add_argument("--app", choices=("anvil", "forge"), default="forge")
 a = p.parse_args()
 a.output.mkdir(mode=0o700, parents=True, exist_ok=False)
 sys.dont_write_bytecode = True
@@ -28,7 +29,7 @@ support = runpy.run_path(str(creation.parent / "native.py"))
 wait = support["wait_for"]
 session = support["private_session_type"](NativeSession, edit_setting)(
     SimpleNamespace(
-        host=[("forge", a.binary)],
+        host=[(a.app, a.binary)],
         daemon=a.daemon,
         wm=a.wm,
         shell=None,
@@ -43,7 +44,7 @@ session = support["private_session_type"](NativeSession, edit_setting)(
 )
 report = {"passed": False, "scope": __doc__, "binaries": session.binary_hashes}
 try:
-    configure_session(session, "forge")
+    configure_session(session, a.app)
     requests = configure_provider(session)
     session.start_display()
     start_accessibility(session)
@@ -66,7 +67,19 @@ try:
     )
     wait("coordinator listener", (session.root / "eva.sock").is_socket)
     session.launch_host(0, instance="original")
-    ui = GtkCreationUI(session, "forge", instance="original")
+    ui = GtkCreationUI(session, a.app, instance="original")
+    if a.app == "anvil":
+
+        def current_failure_status():
+            node = ui._visible("Failed", role="label")
+            return {
+                "label": node["name"],
+                "role": node["role"],
+                "observed_exit_code": None,
+            }
+
+        ui._source_failure_status = current_failure_status
+
     repo = session.root / "project"
     repo.mkdir(mode=0o700)
     ui.run_failed_command(repo, profile=requests.parent)
@@ -107,7 +120,7 @@ try:
 
     activate("Memory and appearance")
     activate("Memory · inspect / propose / review")
-    text("Eva project scope ID", "forge-plan-native-fixture")
+    text("Eva project scope ID", f"{a.app}-plan-native-fixture")
     activate("Assign named project to current pane context")
     activate("Project plans")
     activate("Refresh plans")
@@ -130,6 +143,15 @@ try:
         ),
     )
     activate("Review plan")
+    wait(
+        "visible reviewed two-node graph",
+        lambda: any(
+            "build · ready" in node.get("name", "")
+            and "verify ·" in node.get("name", "")
+            and "Depends on build" in node.get("name", "")
+            for node in ui._probe_state({})["nodes"]
+        ),
+    )
     frames = [
         frame
         for _, _, frame in wire_frames(wire.read_text(errors="replace").splitlines())
@@ -139,13 +161,15 @@ try:
     graph = json.loads(creates[0]["plan_json"])
     assert [node["id"] for node in graph["tasks"]] == ["build", "verify"]
     assert graph["tasks"][1]["dependencies"] == ["build"]
-    assert creates[0]["context"]["project_id"] == "forge-plan-native-fixture"
+    assert creates[0]["context"]["project_id"] == f"{a.app}-plan-native-fixture"
     assert not requests.exists() or not requests.read_text().strip()
     session.command("import", "-window", "root", str(a.output / "reviewed-plan.png"))
     report.update(
         passed=True,
         project_id=creates[0]["context"]["project_id"],
         provider_requests=0,
+        app=a.app,
+        visible_review=True,
         graph=graph,
     )
     (a.output / "plan-ipc.json").write_text(json.dumps(creates[0], indent=2) + "\n")

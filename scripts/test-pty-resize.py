@@ -28,7 +28,7 @@ def item(source, signature):
 pty = (ROOT / 'src/pty.rs').read_text()
 view = (ROOT / 'src/block_view/mod.rs').read_text()
 methods = [item(pty, '    pub fn resize(&self,')]
-for signature in ['    fn resize_with(', '    pub fn report_resize_error(']:
+for signature in ['    pub(crate) fn resize_with_pixels(', '    fn resize_with(', '    pub fn report_resize_error(']:
     if signature in pty:
         methods.append(item(pty, signature))
 source = (Path(__file__).with_name('pty_resize_harness.rs')).read_text()

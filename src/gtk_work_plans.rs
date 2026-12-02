@@ -1,10 +1,10 @@
 //! GTK controls over the shared Eva plan work card.
+use super::gtk;
 use companion_host::{
     plan_work_card::{Action, DraftTask, Proposal, Review, View},
     ContextRef,
 };
 use gtk::prelude::*;
-use gtk4 as gtk;
 use std::{cell::RefCell, rc::Rc};
 
 type ActionSink = Rc<dyn Fn(u64, Action) -> Result<(), String>>;
