@@ -565,6 +565,7 @@ impl UiState {
             match term_view.find_next() {
                 FindNavigationResult::Progress(progress) => {
                     self.search_status.set_text(&progress_status_text(progress));
+                    #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
                     return;
                 }
                 FindNavigationResult::Invalidated => {
@@ -573,6 +574,7 @@ impl UiState {
                     // the pass from the query the entry still holds instead of
                     // reporting "No matches" for text that is still on screen.
                     self.search_apply();
+                    #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
                     return;
                 }
                 FindNavigationResult::Inactive => {}
@@ -609,11 +611,13 @@ impl UiState {
             match term_view.find_prev() {
                 FindNavigationResult::Progress(progress) => {
                     self.search_status.set_text(&progress_status_text(progress));
+                    #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
                     return;
                 }
                 FindNavigationResult::Invalidated => {
                     // See `search_next`: rebuild rather than claim no matches.
                     self.search_apply();
+                    #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
                     return;
                 }
                 FindNavigationResult::Inactive => {}

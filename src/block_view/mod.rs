@@ -7248,7 +7248,7 @@ fn project_finished_card(
         let source = &proof.document.archive;
         if proof.clipped || archive.text != source.text {
             if !archive.text.is_empty() {
-                archive.file_reference_blockers = vec![0..archive.text.len()];
+                archive.file_reference_blockers = std::iter::once(0..archive.text.len()).collect();
             }
             return projection;
         }
@@ -7263,7 +7263,7 @@ fn project_finished_card(
         }
         // The core history format accepts at most 512 reference blockers.
         if archive.file_reference_blockers.len() > 512 {
-            archive.file_reference_blockers = vec![0..archive.text.len()];
+            archive.file_reference_blockers = std::iter::once(0..archive.text.len()).collect();
         }
     }
     projection

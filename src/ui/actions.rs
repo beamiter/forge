@@ -240,6 +240,7 @@ impl UiState {
                 if let Some(term_view) = self.current_term_view() {
                     log::debug!(">>> UI Copy: calling term_view.copy_to_clipboard");
                     term_view.copy_to_clipboard();
+                    #[cfg(any(test, forge_legacy_renderer))]
                     return;
                 }
                 #[cfg(any(test, forge_legacy_renderer))]
@@ -252,6 +253,7 @@ impl UiState {
                 if let Some(term_view) = self.current_term_view() {
                     log::debug!(">>> UI Paste: calling term_view.paste_from_clipboard");
                     term_view.paste_from_clipboard();
+                    #[cfg(any(test, forge_legacy_renderer))]
                     return;
                 }
                 #[cfg(any(test, forge_legacy_renderer))]
@@ -393,6 +395,7 @@ impl UiState {
             Action::ScrollUp => {
                 if let Some(term_view) = self.current_term_view() {
                     term_view.scroll_lines(-3);
+                    #[cfg(any(test, forge_legacy_renderer))]
                     return;
                 }
                 #[cfg(any(test, forge_legacy_renderer))]
@@ -406,6 +409,7 @@ impl UiState {
             Action::ScrollDown => {
                 if let Some(term_view) = self.current_term_view() {
                     term_view.scroll_lines(3);
+                    #[cfg(any(test, forge_legacy_renderer))]
                     return;
                 }
                 #[cfg(any(test, forge_legacy_renderer))]

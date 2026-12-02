@@ -1136,7 +1136,7 @@ fn filtered_output_override(full: &str, shown: std::borrow::Cow<'_, str>) -> Opt
 }
 
 fn output_row_count(text: &str) -> i64 {
-    literal_output_row_count(&output_display_text(text))
+    literal_output_row_count(output_display_text(text))
 }
 
 fn literal_output_row_count(text: &str) -> i64 {

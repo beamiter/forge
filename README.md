@@ -2,6 +2,10 @@
 
 新版 Shared Eva 默认启用，由 JWM 随图形会话启动共享协调器。四端只连接同一协调器；设置 `eva_companion_enabled = false` 并重启窗口可关闭。旧本地 Organism 仅在显式关闭 Shared Eva 后使用。
 
+在 Eva 工作卡的记忆管理区为当前终端明确指定项目后，打开 **Project plans** 可编写、审阅和退役依赖计划。就绪节点可绑定当前 Eva 建议，收到绑定回执后通过 **Approve task for this node** 取得任务草稿。保存和启动仍由任务编排器及队列控制。
+
+在 **Transfer plan control** 中，接收端先显示本窗格地址。把该地址填入同项目控制端的 **Destination pane address**，审阅计划并生成转移码，再在接收端输入转移码并认领。原节点的执行和验证回执随计划保留。
+
 forge 是一个面向开发工作流的原生 GTK4 终端。它默认使用 Block 后端，把命令、输出、退出状态和工作目录组织成可搜索的结构化块；也可切换到普通 Shell 视图。
 
 ## Agent Workspace
