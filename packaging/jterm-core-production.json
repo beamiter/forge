@@ -1,12 +1,12 @@
 {
   "repository": "https://github.com/beamiter/jterm_core.git",
-  "revision": "47a79f5fa4a8dff92c2d1f185ee89336eae3708e",
-  "tree": "6f415032ec81624415b581c2c12e68541e4f41b1",
-  "source_nar_sha256": "sha256-mk35I+XW0tAS836n9ToYu2FCK3uqDOsk2JCerfBTOXQ=",
-  "local_verification_at": "2026-12-02T03:01:35.059Z",
+  "revision": "bb3bd130a079d159c934e9a541c59f5350219f36",
+  "tree": "c85840fe86b30c32524746223e40bf39f3f1b17d",
+  "source_nar_sha256": "sha256-DThKltVVL/gbLler2Wk+TShr3u8ULgFC/8Z8ngrO038=",
+  "local_verification_at": "2026-12-02T04:48:59.267Z",
   "source_policy": "Cargo, Nix and Flatpak resolve the published Git revision. The bundled audit archive is historical and is not a production build input.",
   "nar_verification": "Exact Git archive tree reconstructed locally; its pre-fix recursive NAR digest matches the prior production receipt.",
-  "publication_verified_at": "2026-12-02T03:01:35.059Z",
-  "publication_verification": "https://github.com/beamiter/jterm_core/commit/47a79f5fa4a8dff92c2d1f185ee89336eae3708e",
-  "publication_verification_method": "Official GitHub master b503d26195073a169eb0efce7adc6a2c444450ef contains the exact patch revision; verified the published tree and changed blob against the locally reproduced NAR digest."
+  "publication_verified_at": "2026-12-02T04:48:59.267Z",
+  "publication_verification": "https://github.com/beamiter/jterm_core/commit/bb3bd130a079d159c934e9a541c59f5350219f36",
+  "publication_verification_method": "Official GitHub master c5483ef08d720972c43aa69df328c25938ebf7a4 contains the exact GTK viewport patch revision; verified the exact tree and two changed blobs, and reproduced the base NAR before hashing the new archive."
 }
