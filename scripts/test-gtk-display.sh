@@ -52,6 +52,7 @@ elif [[ ! -r /etc/dbus-1/session.conf ]]; then
 fi
 
 tests=(
+    ui::workspace_context_ui::tests::eva_review_requires_a_saved_clean_context_revision
     ui::tabs::tests::closed_terminal_callbacks_cannot_retarget_a_promoted_sibling_or_new_tab
     ui::search_native_tests::ordinary_shared_find_keeps_history_regex_and_pane_ownership
     eva_companion::tests::shared_terminal_selection_is_explicit_bounded_and_scoped
