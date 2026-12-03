@@ -27,6 +27,58 @@ fn wait(mut ready: impl FnMut() -> bool, why: &str) {
     }
     settle();
 }
+
+#[allow(deprecated)] // GTK still exposes resolved CSS padding and border through StyleContext.
+fn completed_command_geometry(block: &super::blocks::FinishedBlock) -> serde_json::Value {
+    use super::text_surface::TerminalTextSurface;
+
+    let surface = block.command_surface().expect("completed command surface");
+    let widget = surface.widget();
+    assert!(widget.is_mapped() && widget.height() > 0 && widget.width() > 0);
+    let style = widget.style_context();
+    let pad = style.padding();
+    let border = style.border();
+    let mut geometry = serde_json::json!({
+        "padding": [pad.left(), pad.right(), pad.top(), pad.bottom()],
+        "border": [border.left(), border.right(), border.top(), border.bottom()],
+        "height": widget.height(),
+    });
+    match &surface {
+        TerminalTextSurface::Native(terminal) => {
+            geometry["font"] = serde_json::json!(terminal.font().unwrap().to_string());
+            geometry["cell"] = serde_json::json!([terminal.char_width(), terminal.char_height()]);
+            geometry["rows"] = serde_json::json!(terminal.row_count());
+        }
+        #[cfg(forge_shared_terminal)]
+        TerminalTextSurface::Document(view) => {
+            let buffer = view.buffer();
+            let start = buffer.start_iter();
+            assert_eq!(
+                surface.document_text().unwrap(),
+                jterm_core::review_input::safe_multiline_display(
+                    &block.cmd_text,
+                    jterm_core::review_input::MAX_REVIEW_INPUT_BYTES,
+                ),
+                "the mapped command heading shows the finished command",
+            );
+            let font = start
+                .tags()
+                .into_iter()
+                .filter_map(|tag| tag.font_desc())
+                .find(|font| font.family().is_some() && font.size() > 0)
+                .expect("configured command document font");
+            let first = view.iter_location(&start);
+            let last = view.iter_location(&buffer.end_iter());
+            assert!(first.width() > 0 && first.height() > 0 && last.height() > 0);
+            geometry["font"] = serde_json::json!(font.to_string());
+            geometry["first_glyph"] = serde_json::json!([first.width(), first.height()]);
+            geometry["last_row_y"] = serde_json::json!(last.y());
+            geometry["rows"] = serde_json::json!(buffer.line_count());
+        }
+    }
+    geometry
+}
+
 // Keep each injector's keymap alive until GTK has consumed every release.
 // wtype exiting only proves it sent requests: destroying its virtual keyboard
 // can replace the seat keymap while GTK still has queued key events.
@@ -530,6 +582,33 @@ fn run_real_bash_keyboard_and_clipboard(metadata: bool) {
         assert_eq!(matching[0]["block_id"], block_id);
         let mut identity =
             serde_json::json!({"execution_id":execution_id,"block_id":block_id,"events":matching});
+        wait(
+            || {
+                let blocks = view.finished_blocks.borrow();
+                let Some(block) = blocks.iter().find(|block| block.id == block_id) else {
+                    return false;
+                };
+                let Some(surface) = block.command_surface() else {
+                    return false;
+                };
+                match surface {
+                    #[cfg(forge_shared_terminal)]
+                    super::text_surface::TerminalTextSurface::Document(text) => {
+                        let last = text.iter_location(&text.buffer().end_iter());
+                        let (_, y) = text.buffer_to_window_coords(
+                            gtk4::TextWindowType::Widget,
+                            last.x(),
+                            last.y(),
+                        );
+                        text.is_mapped() && last.height() > 0 && text.height() >= y + last.height()
+                    }
+                    super::text_surface::TerminalTextSurface::Native(terminal) => {
+                        terminal.is_mapped() && terminal.height() > 0
+                    }
+                }
+            },
+            "mapped command document covers its final display row",
+        );
         let capsule = {
             let blocks = view.finished_blocks.borrow();
             let block = blocks
@@ -597,13 +676,21 @@ fn run_real_bash_keyboard_and_clipboard(metadata: bool) {
                 assert!(parts[5].is_empty());
                 assert_eq!(matching[0]["command_source"], "Screen");
                 assert_eq!(matching[2]["command_source"], "Screen");
+                let (prefix, suffix) = command.split_once(&literal).unwrap();
+                assert!(
+                    block.cmd_text.starts_with(prefix),
+                    "resized capture lost its prefix"
+                );
+                assert!(
+                    block.cmd_text.ends_with(suffix),
+                    "accept-line captured stale row suffix"
+                );
+                let stored = view.block_data.borrow();
+                let record = stored.iter().find(|record| record.id == block.id).unwrap();
+                assert!(!record.command_exact && !record.command_truncated);
             }
             assert!(block.widget.has_css_class("chat-pair"));
-            let terminal = block.command_vte_for_test();
-            let style = terminal.style_context();
-            let pad = style.padding();
-            let border = style.border();
-            serde_json::json!({"font":terminal.font().unwrap().to_string(),"cell":[terminal.char_width(),terminal.char_height()],"rows":terminal.row_count(),"padding":[pad.left(),pad.right(),pad.top(),pad.bottom()],"border":[border.left(),border.right(),border.top(),border.bottom()],"height":terminal.height()})
+            completed_command_geometry(block)
         };
         if let Some(ref first) = metrics {
             assert_eq!(

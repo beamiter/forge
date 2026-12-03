@@ -7851,6 +7851,10 @@ trait RenderBackend {
     /// rows — monotonic as scrollback grows — NOT screen rows; prompt anchors
     /// and capture ranges live in this coordinate space.
     fn cursor_and_rows(&self) -> ((i64, i64), i64);
+    /// A cursor after every preceding byte, unavailable for queued VTE feed.
+    fn synchronous_editor_cursor(&self) -> Option<(i64, i64)> {
+        None
+    }
     /// Cursor position `(col, row)` for the DSR 6 cursor-position report
     /// (`ESC[{row+1};{col+1}R`), in the coordinates the reply is written with.
     ///
@@ -7909,7 +7913,13 @@ trait RenderBackend {
 /// engine-side at PromptEnd (before scheduling), the `Rc` cells are the
 /// lifecycle fields shared between [`ReaderCtx`] and the tick. Field names
 /// match the `ReaderCtx` fields they are cloned from.
+mod editor_cursor;
+
 struct AnchorSettleArgs {
+    /// A new B from the same locally resized editor refreshes capture only.
+    redraw: bool,
+    editor_end: Rc<Cell<Option<(i64, i64)>>>,
+    editor_cursor: Rc<RefCell<Option<editor_cursor::EditorCursor>>>,
     /// Generation stamped for this PromptEnd; a mismatch means a newer prompt
     /// owns the fence and the tick must stop without touching it.
     anchor_generation: u64,
@@ -7958,6 +7968,9 @@ fn schedule_anchor_settle_on(
     // Local names keep the former `on_prompt_end` capture names so the
     // tick body below stays verbatim.
     let AnchorSettleArgs {
+        redraw,
+        editor_end,
+        editor_cursor,
         anchor_generation,
         prompt_render_generation,
         prompt_had_bytes,
@@ -7995,13 +8008,19 @@ fn schedule_anchor_settle_on(
         match anchor_tick_exit(
             anchor_generation_cell.get() == anchor_generation,
             post_prompt_fence_released.get(),
-            prompt_anchor_may_settle(
-                anchor_state.get(),
-                anchor_dirty.get(),
-                anchor_synced.get(),
-                anchor_submission.get(),
-                anchor_typeahead.get(),
-            ),
+            if redraw {
+                anchor_state.get() == BlockState::AwaitingCommand
+                    && !anchor_submission.get()
+                    && !anchor_typeahead.get()
+            } else {
+                prompt_anchor_may_settle(
+                    anchor_state.get(),
+                    anchor_dirty.get(),
+                    anchor_synced.get(),
+                    anchor_submission.get(),
+                    anchor_typeahead.get(),
+                )
+            },
             poll,
         ) {
             AnchorTickExit::Superseded => {
@@ -8065,11 +8084,24 @@ fn schedule_anchor_settle_on(
             return glib::ControlFlow::Continue;
         }
         anchor_ready.set(true);
+        if redraw {
+            // The final redraw cursor bounds the editor before accept-line's
+            // CRLF can expose stale cells to its right in the next C capture.
+            editor_end.set(Some((col, row)));
+            *editor_cursor.borrow_mut() = editor_cursor::EditorCursor::new(
+                anchor_pos.get(),
+                (col, row),
+                vte.column_count(),
+                vte.row_count(),
+            );
+        }
 
-        if let Some(command) = init_commands.borrow_mut().pop_front() {
-            let suggestion = click_cursor::suggestion_rgb(&config_for_anchor.borrow().palette);
-            if let Err(error) = verified_submission.begin(&command, None, suggestion) {
-                log::warn!("initial command was not queued at an unverified prompt: {error}");
+        if !redraw {
+            if let Some(command) = init_commands.borrow_mut().pop_front() {
+                let suggestion = click_cursor::suggestion_rgb(&config_for_anchor.borrow().palette);
+                if let Err(error) = verified_submission.begin(&command, None, suggestion) {
+                    log::warn!("initial command was not queued at an unverified prompt: {error}");
+                }
             }
         }
         anchor_tick_slot.borrow_mut().take();
@@ -8384,6 +8416,9 @@ struct ReaderCtx {
     /// VTE cursor position (col, row) captured at PromptEnd; the start anchor
     /// for the text-range read that produces `EngineState::vte_typed_cmd`.
     prompt_end_pos_rc: Rc<Cell<(i64, i64)>>,
+    /// Last fully settled redraw endpoint, retired on subsequent editor output.
+    prompt_editor_end_rc: Rc<Cell<Option<(i64, i64)>>>,
+    prompt_editor_cursor_rc: Rc<RefCell<Option<editor_cursor::EditorCursor>>>,
     prompt_anchor_rows_rc: Rc<Cell<i64>>,
     prompt_anchor_resize_generation_rc: Rc<Cell<u64>>,
     pty_resize_generation_rc: Rc<Cell<u64>>,
@@ -8560,6 +8595,8 @@ impl ReaderCtx {
     /// Releasing the fence also makes a still-live settling tick abandon the
     /// old anchor instead of publishing it after the reset.
     fn release_prompt_fence_before_reset(&self) {
+        self.prompt_editor_end_rc.set(None);
+        self.prompt_editor_cursor_rc.borrow_mut().take();
         release_post_prompt_fence(
             &|deferred| self.apply_live_output(deferred),
             &self.post_prompt_bytes_rc,
@@ -8772,8 +8809,32 @@ impl ReaderCtx {
             }
             BlockState::AwaitingCommand => {
                 let identity_changing = !reviewed_pre_command_bytes_are_identity_neutral(bytes);
+                let tracked = {
+                    let mut observer = self.prompt_editor_cursor_rc.borrow_mut();
+                    let result = observer
+                        .as_mut()
+                        .map(|cursor| cursor.feed(bytes, self.submission_pending_rc.get()));
+                    if result == Some(None) {
+                        observer.take();
+                    }
+                    result
+                };
+                if let Some(endpoint) = tracked {
+                    self.prompt_editor_end_rc.set(endpoint);
+                } else if identity_changing {
+                    self.prompt_editor_end_rc.set(None);
+                }
                 if identity_changing {
                     self.prompt_identity_output_rc.set(true);
+                } else if !bytes.is_empty()
+                    && self.submission_pending_rc.get()
+                    && self.prompt_anchor_ready_rc.get()
+                    && self.prompt_editor_end_rc.get().is_none()
+                {
+                    // The shared terminal applies preceding output in stream
+                    // order, so its pre-CRLF cursor is an exact screen bound.
+                    self.prompt_editor_end_rc
+                        .set(self.backend.synchronous_editor_cursor());
                 }
                 if self.external_submission_rc.borrow().is_some() && identity_changing {
                     // The reviewed editor was exact before
@@ -9307,6 +9368,29 @@ impl ReaderCtx {
     }
 
     fn on_prompt_end(&self) {
+        if self.bstate_rc.get() == BlockState::AwaitingCommand {
+            // Bash includes B in PS1 and emits it again during a SIGWINCH
+            // redraw. It identifies the new prompt/command boundary even when
+            // reflow moved it away from the original absolute row.
+            let resized = self.prompt_anchor_resize_generation_rc.get()
+                != self.pty_resize_generation_rc.get();
+            if resized
+                && !self.submission_pending_rc.get()
+                && !self.pending_typeahead_rc.get()
+                && self.external_submission_rc.borrow().is_none()
+                && self.external_submission_generation_rc.get().is_none()
+                && self.verified_submission.source_id.borrow().is_none()
+                && self.verified_submission.completion.borrow().is_none()
+                && self.pty_for_init.foreground_owner() == PtyForeground::Shell
+            {
+                // Preserve edited-input fidelity, dirty state and every
+                // reviewed-submission check. This is a screen capture anchor,
+                // never evidence that the editor is empty or approved.
+                self.release_prompt_fence_before_reset();
+                self.schedule_prompt_anchor(true, true);
+            }
+            return;
+        }
         if self.bstate_rc.get() != BlockState::CollectingPrompt {
             return;
         }
@@ -9353,6 +9437,30 @@ impl ReaderCtx {
         );
         self.engine.borrow_mut().background_output.clear();
         self.idle_input_dirty_rc.set(prompt_dirty);
+        self.prompt_identity_output_rc.set(false);
+        self.schedule_prompt_anchor(prompt_had_bytes, false);
+        self.pty_synced_rc.set(prompt_dirty);
+        self.bstate_rc.set(BlockState::AwaitingCommand);
+        self.backend.layout_active_surface();
+        self.backend.focus_live_deferred();
+
+        // Only when the user is already at the live prompt. `finalize_block`
+        // ran moments ago: it reads the same flag, raises the unread-count FAB
+        // when the user is up in the history, and resets the lock only when
+        // they were not. The shell prints its next prompt milliseconds later,
+        // so clearing the lock unconditionally here threw that decision away —
+        // the viewport was yanked to the bottom and the FAB raised for exactly
+        // this case was invalidated in the same instant.
+        if !self.backend.user_scrolled_up() {
+            self.backend.reset_scroll_lock();
+            self.backend.mark_scroll_dirty();
+        }
+    }
+
+    fn schedule_prompt_anchor(&self, prompt_had_bytes: bool, redraw: bool) {
+        self.prompt_editor_end_rc.set(None);
+        self.prompt_editor_cursor_rc.borrow_mut().take();
+        self.post_prompt_fence_released_rc.set(false);
         // VTE applies feed asynchronously. The provisional
         // cursor below is never trusted for approval or
         // command capture; a content fence and two stable
@@ -9364,13 +9472,19 @@ impl ReaderCtx {
         self.prompt_anchor_resize_generation_rc
             .set(self.pty_resize_generation_rc.get());
         self.prompt_anchor_ready_rc.set(false);
-        self.prompt_identity_output_rc.set(false);
         let anchor_generation = self.prompt_anchor_generation_rc.get().wrapping_add(1);
         self.prompt_anchor_generation_rc.set(anchor_generation);
         // Read by value before scheduling: the anchor tick must observe the
         // generation as of this PromptEnd, and must not capture engine.
-        let prompt_render_generation = self.engine.borrow().prompt_render_generation;
+        let prompt_render_generation = if redraw {
+            self.contents_generation_rc.get()
+        } else {
+            self.engine.borrow().prompt_render_generation
+        };
         self.backend.schedule_anchor_settle(AnchorSettleArgs {
+            redraw,
+            editor_end: self.prompt_editor_end_rc.clone(),
+            editor_cursor: self.prompt_editor_cursor_rc.clone(),
             anchor_generation,
             prompt_render_generation,
             prompt_had_bytes,
@@ -9391,22 +9505,6 @@ impl ReaderCtx {
             verified_submission: self.verified_submission.clone(),
             config: self.config_for_cb.clone(),
         });
-        self.pty_synced_rc.set(prompt_dirty);
-        self.bstate_rc.set(BlockState::AwaitingCommand);
-        self.backend.layout_active_surface();
-        self.backend.focus_live_deferred();
-
-        // Only when the user is already at the live prompt. `finalize_block`
-        // ran moments ago: it reads the same flag, raises the unread-count FAB
-        // when the user is up in the history, and resets the lock only when
-        // they were not. The shell prints its next prompt milliseconds later,
-        // so clearing the lock unconditionally here threw that decision away —
-        // the viewport was yanked to the bottom and the FAB raised for exactly
-        // this case was invalidated in the same instant.
-        if !self.backend.user_scrolled_up() {
-            self.backend.reset_scroll_lock();
-            self.backend.mark_scroll_dirty();
-        }
     }
 
     fn on_command_start(&self, meta: &CommandMeta, position: Option<ShellMarkerPosition>) {
@@ -9469,7 +9567,15 @@ impl ReaderCtx {
         // from the cursor position captured at PromptEnd to
         // the current cursor position (right before the
         // shell echoes a newline and starts the command).
-        let ((cmd_end_col, cmd_end_row), current_rows) = self.backend.cursor_and_rows();
+        let (current_cursor, current_rows) = self.backend.cursor_and_rows();
+        if let Some(cursor) = self.prompt_editor_cursor_rc.borrow_mut().take() {
+            self.prompt_editor_end_rc.set(cursor.finish());
+        }
+        let redraw_end = self.prompt_editor_end_rc.take().filter(|_| {
+            self.prompt_anchor_resize_generation_rc.get() == self.pty_resize_generation_rc.get()
+                && self.external_submission_rc.borrow().is_none()
+        });
+        let (cmd_end_col, cmd_end_row) = redraw_end.unwrap_or(current_cursor);
         // The anchor rebase is backend policy (Block: row-count-delta shift
         // for its compact/full set_size churn; a fixed-grid backend may keep
         // the anchor as-is). The engine keeps only the readiness gate and the
@@ -10892,6 +10998,15 @@ impl RenderBackend for BlockBackend {
         }
     }
 
+    fn synchronous_editor_cursor(&self) -> Option<(i64, i64)> {
+        match &self.surface {
+            #[cfg(forge_shared_terminal)]
+            BlockSurface::Shared(terminal) => terminal.cursor(),
+            #[cfg(any(test, forge_legacy_renderer))]
+            BlockSurface::Legacy(_) => None,
+        }
+    }
+
     fn cursor_and_rows(&self) -> ((i64, i64), i64) {
         match &self.surface {
             #[cfg(forge_shared_terminal)]
@@ -11784,7 +11899,7 @@ fn settle_shared_prompt_anchor(
     };
     *args.prompt_anchor_prefix.borrow_mut() = prefix;
     args.prompt_anchor_ready.set(true);
-    if !args.init_commands.borrow().is_empty() {
+    if !args.redraw && !args.init_commands.borrow().is_empty() {
         glib::idle_add_local_once(move || {
             if args.prompt_anchor_generation.get() != args.anchor_generation
                 || !prompt_anchor_may_settle(
@@ -12690,6 +12805,15 @@ impl RenderBackend for UnifiedBackend {
                     args,
                 );
             }
+        }
+    }
+
+    fn synchronous_editor_cursor(&self) -> Option<(i64, i64)> {
+        match &self.surface {
+            #[cfg(forge_shared_terminal)]
+            UnifiedSurface::Shared(terminal) => terminal.cursor(),
+            #[cfg(any(test, forge_legacy_renderer))]
+            UnifiedSurface::Legacy(_) => None,
         }
     }
 
@@ -17863,6 +17987,8 @@ impl TermView {
                 reviewed_submission_tainted_rc: reviewed_submission_tainted,
                 idle_input_dirty_rc: idle_input_dirty.clone(),
                 prompt_end_pos_rc,
+                prompt_editor_end_rc: Rc::new(Cell::new(None)),
+                prompt_editor_cursor_rc: Rc::new(RefCell::new(None)),
                 prompt_anchor_rows_rc,
                 prompt_anchor_resize_generation_rc,
                 pty_resize_generation_rc,
@@ -32075,6 +32201,8 @@ mod tests {
                 reviewed_submission_tainted_rc: reviewed_submission_tainted,
                 idle_input_dirty_rc: idle_input_dirty,
                 prompt_end_pos_rc: prompt_end_pos,
+                prompt_editor_end_rc: Rc::new(Cell::new(None)),
+                prompt_editor_cursor_rc: Rc::new(RefCell::new(None)),
                 prompt_anchor_rows_rc: prompt_anchor_rows,
                 prompt_anchor_resize_generation_rc: Rc::new(Cell::new(0)),
                 pty_resize_generation_rc: Rc::new(Cell::new(0)),
@@ -32744,6 +32872,98 @@ mod tests {
         normal.bstate.set(BlockState::AwaitingCommand);
         normal.feed(command_start(Some("true")));
         assert!(normal.ctx.ftcs_seen_rc.get());
+    }
+
+    #[test]
+    fn resized_prompt_redraw_refreshes_capture_without_resetting_edited_input() {
+        let harness = ReaderHarness::new();
+        harness.backend.render_row(4, "$ ");
+        harness.feed_all([
+            ParserEvent::PromptStart,
+            bytes("$ "),
+            ParserEvent::PromptEnd,
+        ]);
+        assert_eq!(harness.ctx.prompt_end_pos_rc.get(), (2, 4));
+        *harness.ctx.typed_cmd_rc.borrow_mut() = "edited input".into();
+        harness
+            .ctx
+            .typed_cmd_fidelity_rc
+            .set(TypedShadowFidelity::Inexact);
+        harness.ctx.idle_input_dirty_rc.set(true);
+        harness.ctx.pty_synced_rc.set(true);
+        harness.ctx.prompt_identity_output_rc.set(true);
+        harness.ctx.pty_resize_generation_rc.set(1);
+        harness.backend.render_row(3, "$ ");
+
+        harness.feed_raw(b"\x1b]133;B\x07");
+        assert_eq!(harness.ctx.prompt_end_pos_rc.get(), (2, 3));
+        assert_eq!(harness.ctx.prompt_anchor_resize_generation_rc.get(), 1);
+        assert_eq!(harness.ctx.typed_cmd_rc.borrow().as_str(), "edited input");
+        assert_eq!(
+            harness.ctx.typed_cmd_fidelity_rc.get(),
+            TypedShadowFidelity::Inexact
+        );
+        assert!(harness.ctx.idle_input_dirty_rc.get());
+        assert!(harness.ctx.pty_synced_rc.get());
+        assert!(harness.ctx.prompt_identity_output_rc.get());
+        assert!(!harness
+            .ctx
+            .verified_submission
+            .history_editor_is_ready([0, 0, 0]));
+
+        // A duplicate B without a new local resize cannot move the boundary.
+        harness.backend.render_row(7, "foreign ");
+        harness.feed_raw(b"\x1b]133;B\x07");
+        assert_eq!(harness.ctx.prompt_end_pos_rc.get(), (2, 3));
+        // A marker after Enter also cannot replace the reviewed boundary.
+        harness.ctx.pty_resize_generation_rc.set(2);
+        harness.ctx.submission_pending_rc.set(true);
+        harness.feed_raw(b"\x1b]133;B\x07");
+        assert_eq!(harness.ctx.prompt_end_pos_rc.get(), (2, 3));
+        harness.ctx.submission_pending_rc.set(false);
+        harness.pty.set_test_foreground(PtyForeground::Other);
+        harness.feed_raw(b"\x1b]133;B\x07");
+        assert_eq!(harness.ctx.prompt_end_pos_rc.get(), (2, 3));
+        harness.pty.set_test_foreground(PtyForeground::Shell);
+        *harness.ctx.external_submission_rc.borrow_mut() = Some("approved".into());
+        harness.feed_raw(b"\x1b]133;B\x07");
+        assert_eq!(harness.ctx.prompt_end_pos_rc.get(), (2, 3));
+    }
+
+    #[test]
+    fn settled_redraw_endpoint_excludes_stale_cells_after_accept_line_newline() {
+        let harness = ReaderHarness::new();
+        harness.backend.render_row(3, "$ ");
+        harness.feed_all([
+            ParserEvent::PromptStart,
+            bytes("$ "),
+            ParserEvent::PromptEnd,
+        ]);
+        harness.ctx.idle_input_dirty_rc.set(true);
+        harness.ctx.pty_synced_rc.set(true);
+        harness.backend.render_row(3, "$ echo hi stale-redraw-tail");
+        // This cursor was observed after the real editor redraw settled.
+        harness.ctx.prompt_editor_end_rc.set(Some((9, 3)));
+        harness.ctx.submission_pending_rc.set(true);
+        harness.feed_raw(b"\r\n\x1b[?2004l");
+        assert_eq!(harness.ctx.prompt_editor_end_rc.get(), Some((9, 3)));
+        harness.backend.render_row(4, "");
+        harness.feed(command_start(None));
+        assert_eq!(harness.ctx.running_cmd_rc.borrow().as_str(), "echo hi");
+    }
+
+    #[test]
+    fn settled_redraw_endpoint_is_retired_by_editor_output_or_terminal_reset() {
+        let harness = ReaderHarness::new();
+        harness.bstate.set(BlockState::AwaitingCommand);
+        harness.ctx.prompt_anchor_ready_rc.set(true);
+        harness.ctx.idle_input_dirty_rc.set(true);
+        harness.ctx.prompt_editor_end_rc.set(Some((9, 3)));
+        harness.feed_raw(b"another edit");
+        assert_eq!(harness.ctx.prompt_editor_end_rc.get(), None);
+        harness.ctx.prompt_editor_end_rc.set(Some((9, 3)));
+        harness.feed_raw(b"\x1b[2J");
+        assert_eq!(harness.ctx.prompt_editor_end_rc.get(), None);
     }
 
     /// A whole foreground command — prompt, submission, output, exit, next

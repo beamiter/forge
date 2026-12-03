@@ -15,6 +15,10 @@ mod imp {
         pub terminal: glib::WeakRef<Terminal>,
         #[cfg(forge_shared_terminal)]
         pub document: RefCell<Option<jterm_gtk_view::FinishedTextView>>,
+        #[cfg(forge_shared_terminal)]
+        pub document_height: Cell<(i32, i32)>,
+        #[cfg(forge_shared_terminal)]
+        pub document_resize_pending: Cell<bool>,
         #[cfg(any(test, forge_legacy_renderer))]
         pub columns: Cell<i64>,
         #[cfg(any(test, forge_legacy_renderer))]
@@ -123,10 +127,20 @@ mod imp {
                 // A wrapped TextView can report zero before its first
                 // allocation. A heading aligned inside a fixed header
                 // needs one measured font row to acquire that allocation.
-                let line_height = document.line_height();
+                let width = if for_size > 0 {
+                    for_size
+                } else {
+                    self.allocated_width.get()
+                };
+                let (measured_width, measured_height) = self.document_height.get();
+                let height = if width == measured_width {
+                    measured_height.max(document.line_height())
+                } else {
+                    document.line_height()
+                };
                 return (
-                    measured.0.max(line_height),
-                    measured.1.max(line_height),
+                    measured.0.max(height),
+                    measured.1.max(height),
                     measured.2,
                     measured.3,
                 );
@@ -163,6 +177,36 @@ mod imp {
             self.content.measure(gtk::Orientation::Horizontal, height);
             self.content.measure(gtk::Orientation::Vertical, width);
             self.content.allocate(width, height, baseline, None);
+            #[cfg(forge_shared_terminal)]
+            if let Some(document) = self.document.borrow().as_ref() {
+                let text = document.widget();
+                let last = text.iter_location(&text.buffer().end_iter());
+                let (_, y) =
+                    text.buffer_to_window_coords(gtk::TextWindowType::Widget, last.x(), last.y());
+                // GtkTextView may validate wrapping only after allocation.
+                // Carry its real final display row into the next HFW request,
+                // including the row's existing non-text vertical allocation.
+                let required = height
+                    .saturating_add(
+                        y.saturating_add(last.height())
+                            .saturating_sub(text.height()),
+                    )
+                    .max(document.line_height());
+                let next = (width, required);
+                if self.document_height.replace(next) != next
+                    && !self.document_resize_pending.replace(true)
+                {
+                    // GTK ignores queue_resize inside size_allocate. Request
+                    // renegotiation after this allocation has actually ended.
+                    let weak = self.obj().downgrade();
+                    glib::idle_add_local_once(move || {
+                        if let Some(row) = weak.upgrade() {
+                            row.imp().document_resize_pending.set(false);
+                            row.queue_resize();
+                        }
+                    });
+                }
+            }
             if width_changed {
                 self.obj().queue_resize();
             }
@@ -195,6 +239,7 @@ impl CommandRow {
 
     #[cfg(forge_shared_terminal)]
     pub(super) fn append_document(&self, document: &jterm_gtk_view::FinishedTextView) {
+        self.imp().document_height.set((0, 0));
         self.imp().document.replace(Some(document.clone()));
         self.append(document.widget());
     }
