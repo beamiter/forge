@@ -30,6 +30,7 @@ def exercise(binary, root):
         pid = proc.pid
         window = wait_for("Forge X11 window", lambda: window_for(pid))
         xdotool("windowsize", "--sync", window, "1356", "704")
+        xdotool("windowfocus", "--sync", window)
 
         def visible(name):
             return first_named(pid, name)
@@ -48,6 +49,10 @@ def exercise(binary, root):
         # At a wide width, switching from the existing inspector's Context
         # must not treat the already visible inspector as an active Files tab.
         expect(FILES_RAIL)
+        # A fresh production profile starts with its right inspector closed.
+        # Establish the Context baseline through the normal toggle first.
+        click("Show right sidebar")
+        expect("Hide right sidebar")
         click("Context")
         expect("Session context")
         click(FILES_RAIL)
