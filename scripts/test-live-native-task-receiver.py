@@ -1,5 +1,8 @@
 #!/usr/bin/python3
-"""Inspect an official fake-Codex approval in native Forge and release its view.
+"""Inspect an official fake-Codex approval in a native GTK receiver.
+
+The default receiver is Forge. Use --app anvil or FORGE_NATIVE_RECEIVER_APP=anvil
+with an exact Anvil binary to exercise the same lease and approval checks.
 
 Use this executable with Aether's --native-device-runner seam. The four
 FORGE_NATIVE_RECEIVER_* environment defaults let that seam pass its original
@@ -23,17 +26,23 @@ import time
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument(
+    "--app",
+    choices=("forge", "anvil"),
+    default=os.environ.get("FORGE_NATIVE_RECEIVER_APP", "forge"),
+    help="GTK receiver application (FORGE_NATIVE_RECEIVER_APP, default forge)",
+)
+parser.add_argument(
     "--binary",
     type=Path,
     default=os.environ.get("FORGE_NATIVE_RECEIVER_BINARY"),
     required="FORGE_NATIVE_RECEIVER_BINARY" not in os.environ,
-    help="exact Forge receiver executable (FORGE_NATIVE_RECEIVER_BINARY)",
+    help="exact GTK receiver executable (FORGE_NATIVE_RECEIVER_BINARY)",
 )
 parser.add_argument(
     "--sha256",
     default=os.environ.get("FORGE_NATIVE_RECEIVER_SHA256"),
     required="FORGE_NATIVE_RECEIVER_SHA256" not in os.environ,
-    help="expected Forge executable SHA-256 (FORGE_NATIVE_RECEIVER_SHA256)",
+    help="expected receiver executable SHA-256 (FORGE_NATIVE_RECEIVER_SHA256)",
 )
 parser.add_argument(
     "--gtk-probe",
@@ -57,11 +66,13 @@ parser.add_argument(
 parser.add_argument("workspace_state", type=Path)
 parser.add_argument("conversation", help="exact source Workspace conversation")
 args = parser.parse_args()
-FORGE = args.binary.resolve(strict=True)
+assert args.app in ("forge", "anvil")
+RECEIVER = args.binary.resolve(strict=True)
+close_confirm = {"forge": "Close Window", "anvil": "Close"}[args.app]
 PROBE = args.gtk_probe.resolve(strict=True)
 assert PROBE.name == "gtk_ui.py" and (PROBE.parent / "rust_ui.py").is_file()
-actual_sha256 = hashlib.sha256(FORGE.read_bytes()).hexdigest()
-assert actual_sha256 == args.sha256, "Forge binary differs from the frozen cohort"
+actual_sha256 = hashlib.sha256(RECEIVER.read_bytes()).hexdigest()
+assert actual_sha256 == args.sha256, "receiver binary differs from the frozen cohort"
 assert args.aether_binary.is_file()
 conversation = args.conversation
 workspace = args.workspace_state.resolve(strict=True)
@@ -75,15 +86,16 @@ display = os.environ["DISPLAY"]
 assert display.startswith(":") and os.environ.get("XAUTHORITY")
 root = args.output.resolve()
 root.mkdir(mode=0o700, parents=False, exist_ok=False)
-runtime = Path(tempfile.mkdtemp(prefix="forge-native-", dir="/tmp"))
+runtime = Path(tempfile.mkdtemp(prefix=args.app + "-native-", dir="/tmp"))
 report = {
     "passed": False,
     "scope": "same live fake-Codex approval observed in a separate native GUI",
     "root": str(root),
     "runtime": str(runtime),
     "conversation": conversation,
-    "forge_binary": str(FORGE),
-    "forge_sha256": actual_sha256,
+    "receiver_app": args.app,
+    args.app + "_binary": str(RECEIVER),
+    args.app + "_sha256": actual_sha256,
     "gtk_probe": {
         "path": str(PROBE),
         "sha256": hashlib.sha256(PROBE.read_bytes()).hexdigest(),
@@ -118,7 +130,7 @@ def wait(label, callback, timeout=15):
         if value:
             return value
         if app is not None and app.poll() is not None:
-            raise RuntimeError(f"Forge exited while waiting for {label}")
+            raise RuntimeError(f"{args.app.title()} exited while waiting for {label}")
         time.sleep(0.1)
     raise RuntimeError("Timed out waiting for " + label)
 
@@ -205,7 +217,7 @@ env.update(
     ENV="/dev/null",
     BASH_ENV="/dev/null",
 )
-config = Path(env["XDG_CONFIG_HOME"]) / "forge" / "config.toml"
+config = Path(env["XDG_CONFIG_HOME"]) / args.app / "config.toml"
 config.parent.mkdir(mode=0o700)
 config.write_text(
     'shell = "/bin/sh"\nagent_tasks_enabled = true\nai_enabled = true\nai_share_command_context = true\neva_companion_enabled = false\njsh_update_check = "never"\n'
@@ -282,9 +294,9 @@ try:
         )
 
     env["AT_SPI_BUS_ADDRESS"] = wait("private accessibility bus", accessibility_address)
-    with (root / "forge.log").open("wb") as log:
+    with (root / (args.app + ".log")).open("wb") as log:
         app = subprocess.Popen(
-            [str(FORGE), "--config", str(config), "--no-restore"],
+            [str(RECEIVER), "--config", str(config), "--no-restore"],
             env=env,
             cwd=root,
             stdout=log,
@@ -300,12 +312,12 @@ try:
         values = response.stdout.splitlines()
         return values[0] if len(values) == 1 else None
 
-    xid = wait("owned Forge native window", window)
+    xid = wait("owned GTK native window", window)
     command("xdotool", "windowsize", xid, "1590", "1040")
     command("xdotool", "windowmove", xid, "0", "0")
     time.sleep(0.4)
     report["pid"], report["window"] = app.pid, xid
-    assert Path(f"/proc/{app.pid}/exe").samefile(FORGE)
+    assert Path(f"/proc/{app.pid}/exe").samefile(RECEIVER)
     wait(
         "owned accessibility app",
         lambda: probe({"name": "Agent Tasks", "kind": "button"})["application_found"],
@@ -428,18 +440,17 @@ try:
     witness_control = None
     report["native_lease_released_before_receiver_exit"] = True
     activate("Close window")
-    wait("own local shell close review", lambda: button("Close Window"))
-    review = probe(
-        {
-            "name": "The following panes have running work or unverified shell activity:\n\n~ — Pane 1: Shell is not at a verified empty prompt\n\nClosing will terminate them.",
-            "role": "label",
-        }
-    )
+    wait("own local shell close review", lambda: button(close_confirm))
+    close_body = {
+        "forge": "The following panes have running work or unverified shell activity:\n\n~ — Pane 1: Shell is not at a verified empty prompt\n\nClosing will terminate them.",
+        "anvil": "Running work or unverified shell activity remains here:\n\n~ — Shell is not at a verified empty prompt\n\nClose anyway?",
+    }[args.app]
+    review = probe({"name": close_body, "role": "label"})
     assert len(review["nodes"]) == 1, review
     (root / "receiver-close-review.json").write_text(
         json.dumps(review, ensure_ascii=False, indent=2)
     )
-    activate("Close Window")
+    activate(close_confirm)
     app.wait(timeout=8)
     assert app.returncode == 0, app.returncode
     retained = snapshot()
