@@ -46,7 +46,7 @@
       "reason": "Preserves completed empty process scans across bounded exit-drain retries for the same unreaped child."
     }
   },
-  "public_core_base": "c1f150dc09487063687b2b4d036ba91d263422c5",
+  "public_core_base": "a0c9eef143adf6b90891ac20b440257b886dc0a3",
   "schema": 1,
   "scope": "Versioned process observer and GTK launch ownership. The GTK adapter also tracks child drain in the opt-in shared runtime. The file hashes identify these exact adapter sources.",
   "version": "0.1.0"

@@ -31,5 +31,5 @@ unknown-git = "deny"
 allow-git = [
   "https://github.com/beamiter/jagent.git?rev=b6ecae39a901f4836543541b0147a15a76ecbc4e",
   "https://github.com/beamiter/jcompanion.git?rev=240fe5ac33f34d86906e40ad5baa64fc2a9d90d9",
-  "https://github.com/beamiter/jterm_core.git?rev=c1f150dc09487063687b2b4d036ba91d263422c5",
+  "https://github.com/beamiter/jterm_core.git?rev=a0c9eef143adf6b90891ac20b440257b886dc0a3",
 ]
