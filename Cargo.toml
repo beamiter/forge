@@ -32,8 +32,8 @@ companion-host = { version = "0.1.0", path = "vendor/companion-host" }
 companion-process = { version = "0.1.0", path = "vendor/companion-process" }
 eva-character-atlas = { version = "0.1.0", git = "https://github.com/beamiter/jcompanion.git", rev = "f730cec5e31b3da34f4e67f81746b1904fc28502" }
 # Published shared family source, identical for Cargo, Nix, Flatpak and tests.
-jterm_core = { version = "0.2.0", git = "https://github.com/beamiter/jterm_core.git", rev = "a1f3486bdf02704ac315aeb0fe3711215f0c2d0b" }
-jterm_gtk_view = { version = "0.1.0", git = "https://github.com/beamiter/jterm_core.git", rev = "a1f3486bdf02704ac315aeb0fe3711215f0c2d0b" }
+jterm_core = { version = "0.2.0", git = "https://github.com/beamiter/jterm_core.git", rev = "f05a4e51859eda9b40c27833166e474898f79e30" }
+jterm_gtk_view = { version = "0.1.0", git = "https://github.com/beamiter/jterm_core.git", rev = "f05a4e51859eda9b40c27833166e474898f79e30" }
 jagent = { version = "0.7.0", git = "https://github.com/beamiter/jagent.git", rev = "6d4b1b180314a775affe957b167fba3c2a0b80f8" }
 log = { version = "0.4", features = ["std"] }
 crossbeam-channel = "0.5"
@@ -61,10 +61,10 @@ libadwaita = { version = "0.9.2", features = ["v1_5"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gdk4-wayland = "0.11.5"
-jterm_runtime = { version = "0.1.0", features = ["linux-pty"], git = "https://github.com/beamiter/jterm_core.git", rev = "a1f3486bdf02704ac315aeb0fe3711215f0c2d0b" }
+jterm_runtime = { version = "0.1.0", features = ["linux-pty"], git = "https://github.com/beamiter/jterm_core.git", rev = "f05a4e51859eda9b40c27833166e474898f79e30" }
 
 [dev-dependencies]
-jterm_core = { version = "0.2.0", features = ["session-parity-tests"], git = "https://github.com/beamiter/jterm_core.git", rev = "a1f3486bdf02704ac315aeb0fe3711215f0c2d0b" }
+jterm_core = { version = "0.2.0", features = ["session-parity-tests"], git = "https://github.com/beamiter/jterm_core.git", rev = "f05a4e51859eda9b40c27833166e474898f79e30" }
 env_logger = "0.11"
 
 [profile.dev]
