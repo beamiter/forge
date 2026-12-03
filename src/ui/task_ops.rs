@@ -2290,6 +2290,7 @@ mod hosted_validation_history_tests {
         let history = HostedValidationSnapshot {
             run_id: "synthetic-validation".into(),
             evidence: None,
+            shell_validation: None,
             preparing: false,
             terminal: None,
             output: format!("first line\n{secret}\n\u{1b}[31m\u{202e}failure"),
