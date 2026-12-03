@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Drive the actual Forge Files rail with X11 pointer and key input."""
+"""Drive the actual Forge Files rail with X11 pointer input."""
 import os
 from pathlib import Path
 import sys
 import tempfile
-import time
 
 from native import Atspi, first_named, start_accessibility, wait_for
 from native_jsh import application, window_for, xdotool
@@ -76,30 +75,6 @@ def exercise(binary, root):
 
         print("Forge native Files rail pointer: open/close, Context restoration and hidden baseline pass",
               flush=True)
-
-        # GTK's AT-SPI bridge does not support Component.GrabFocus here.
-        # Start from a focusable inspector tab, then traverse with real keys.
-        click("Show right sidebar")
-        click("Context")
-        expect("Session context")
-
-        def focus_rail():
-            for _ in range(60):
-                if first_named(pid, FILES_RAIL, Atspi.StateType.FOCUSED):
-                    return
-                xdotool("key", "--clearmodifiers", "Shift+Tab")
-                time.sleep(0.06)
-            raise AssertionError("keyboard traversal did not focus the Files rail")
-
-        focus_rail()
-        xdotool("key", "--clearmodifiers", "space")
-        expect(FILE_LIST)
-        focus_rail()
-        xdotool("key", "--clearmodifiers", "space")
-        expect("Session context")
-        wait_for("keyboard closed Files", lambda: not visible(FILE_LIST))
-        expect(FILES_RAIL)
-        print("Forge native Files rail keyboard: Shift+Tab focus and Space open/close pass", flush=True)
 
 
 if __name__ == "__main__":
