@@ -6855,12 +6855,16 @@ mod tests {
         assert_eq!(block.action_box.margin_start(), 0);
         let mut chip = chips.first_child();
         let mut count = 0;
+        let tooltip = gtk4::glib::Object::new::<gtk4::Tooltip>();
         while let Some(widget) = chip {
             let label = widget.clone().downcast::<gtk4::Label>().unwrap();
             assert!(!label.hexpands());
             assert_eq!(label.xalign(), 0.0);
             assert_eq!(label.width_chars(), 1);
-            assert!(label.tooltip_text().is_some());
+            assert!(label.has_tooltip());
+            assert!(
+                label.emit_by_name::<bool>("query-tooltip", &[&0_i32, &0_i32, &false, &tooltip])
+            );
             count += 1;
             chip = widget.next_sibling();
         }
@@ -7605,9 +7609,30 @@ mod tests {
         assert!(summary.hexpands());
         assert_eq!(summary.width_chars(), 1);
         assert_eq!(summary.ellipsize(), gtk4::pango::EllipsizeMode::Middle);
-        let detail = summary.tooltip_text().unwrap();
+        assert!(summary.has_tooltip());
+        let tooltip = gtk4::glib::Object::new::<gtk4::Tooltip>();
+        assert!(summary.emit_by_name::<bool>("query-tooltip", &[&0_i32, &0_i32, &false, &tooltip]));
+        let detail = card
+            .context_segments
+            .borrow()
+            .iter()
+            .map(|(_, detail)| detail.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
         assert!(detail.contains(&cwd));
         assert!(detail.contains("Duration:"));
+        let expected = std::ffi::CString::new(detail).unwrap();
+        use gtk4::glib::translate::{from_glib_full, IntoGlib, ToGlibPtr};
+        // SAFETY: GTK collects a C string for the Label property and returns
+        // either null or a newly allocated diagnostic string.
+        let mismatch: Option<gtk4::glib::GString> = unsafe {
+            from_glib_full(gtk4::ffi::gtk_test_accessible_check_property(
+                summary.upcast_ref::<gtk4::Accessible>().to_glib_none().0,
+                gtk4::AccessibleProperty::Label.into_glib(),
+                expected.as_ptr(),
+            ))
+        };
+        assert!(mismatch.is_none(), "accessible context label: {mismatch:?}");
         assert_eq!(card.header_row.spacing(), 6);
     }
 

@@ -316,7 +316,7 @@ for test_name in "${tests[@]}"; do
     printf 'GTK display regression: %s\n' "${test_name}"
     # These fixtures check accessible values; GTK caches the backend at init.
     a11y_backend=none
-    if [[ "$test_name" == ui::organism::tests::live_settings_reuse_body_preserve_focus_and_stop_disabled_timers || "$test_name" == ui::tasks_panel::tests::approval_details_are_paged_read_only_and_stale_controls_cannot_decide ]]; then
+    if [[ "$test_name" == ui::organism::tests::live_settings_reuse_body_preserve_focus_and_stop_disabled_timers || "$test_name" == ui::tasks_panel::tests::approval_details_are_paged_read_only_and_stale_controls_cannot_decide || "$test_name" == block_view::blocks::tests::long_context_uses_one_flexible_accessible_summary ]]; then
         a11y_backend="test"
     fi
     fixture_im_module="${GTK_IM_MODULE-}"
