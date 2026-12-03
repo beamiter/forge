@@ -143,9 +143,28 @@ pub(crate) enum TaskPanelAction {
     Close,
 }
 
+pub(crate) const INTERRUPTED_TASK_REVIEW: &str =
+    "Inspect saved activity and worktree changes before deciding how to continue.";
+
 /// Read-only details use the shared bounded projection and contain no inferred history.
-pub(crate) fn task_inspector_text(task: &crate::agent_task::AgentTask) -> String {
-    let inspector = crate::agent_task::TaskInspector::from_task(task);
+pub(crate) fn task_inspector_text(
+    task: &crate::agent_task::AgentTask,
+    interrupted: bool,
+) -> String {
+    let mut inspector = crate::agent_task::TaskInspector::from_task(task);
+    if interrupted {
+        for field in &mut inspector.fields {
+            match field.label {
+                "State" => {
+                    field.value = jterm_core::agent_workspace::WorkspaceAttention::Interrupted
+                        .label()
+                        .into();
+                }
+                "Next step" => field.value = INTERRUPTED_TASK_REVIEW.into(),
+                _ => {}
+            }
+        }
+    }
     let mut text = inspector
         .fields
         .into_iter()
@@ -402,6 +421,7 @@ pub(crate) struct TaskRowSnapshot {
     pub(crate) title: String,
     pub(crate) provider: AgentProvider,
     pub(crate) status: crate::agent_task::TaskStatus,
+    pub(crate) interrupted: bool,
     pub(crate) runtime_kind: crate::agent_task::TaskRuntimeKind,
     pub(crate) branch: String,
     pub(crate) has_agent_terminal: bool,
@@ -444,12 +464,17 @@ pub(crate) fn order_task_rows(rows: &mut [TaskRowSnapshot], updated_at_ms: impl 
 /// One-line status summary for a row, bounded for display.
 pub(crate) fn row_status_line(row: &TaskRowSnapshot) -> String {
     // A pending approval or question outranks background preparation.
-    let base = if row.native_preparing
+    let base = if row.interrupted {
+        jterm_core::agent_workspace::WorkspaceAttention::Interrupted
+            .label()
+            .to_string()
+    } else if row.native_preparing
         && !matches!(
             row.status,
             crate::agent_task::TaskStatus::WaitingForApproval
                 | crate::agent_task::TaskStatus::WaitingForHuman
-        ) {
+        )
+    {
         format!("Preparing native {}", row.provider.display_name())
     } else {
         row.status.label().to_string()
@@ -588,11 +613,18 @@ fn push_bounded(out: &mut StreamDisplay, text: &str) {
 /// never treats any of it as markup.
 pub(crate) fn render_stream_text(
     snapshot: &crate::agent_task::CodexAppServerViewSnapshot,
+    interrupted: bool,
 ) -> String {
     let mut out = StreamDisplay::default();
-    out.push_str(&format!("phase: {}", phase_label(snapshot.phase)));
-    if let Some(error) = &snapshot.last_error {
-        push_bounded(&mut out, &format!("\nerror: {error}"));
+    let phase = if interrupted {
+        jterm_core::agent_workspace::WorkspaceAttention::Interrupted.label()
+    } else {
+        phase_label(snapshot.phase)
+    };
+    out.push_str(&format!("phase: {phase}"));
+    if let Some(detail) = &snapshot.last_error {
+        let label = if interrupted { "status" } else { "error" };
+        push_bounded(&mut out, &format!("\n{label}: {detail}"));
     }
     if snapshot.dropped_turns > 0 {
         out.push_str(&format!(
@@ -986,6 +1018,7 @@ mod tests {
             title: "task".to_string(),
             provider: AgentProvider::Codex,
             status,
+            interrupted: false,
             runtime_kind: crate::agent_task::TaskRuntimeKind::Unassigned,
             branch: "forge/task".to_string(),
             has_agent_terminal: false,
@@ -1028,6 +1061,35 @@ mod tests {
         assert!(row_status_line(&row).starts_with("Preparing native Claude"));
         row.status = TaskStatus::WaitingForApproval;
         assert!(row_status_line(&row).starts_with("Waiting for approval"));
+        let mut failed = self::row(TaskStatus::Failed, true);
+        assert_eq!(row_status_line(&failed), "Failed");
+        failed.interrupted = true;
+        assert_eq!(row_status_line(&failed), "Result unconfirmed");
+
+        let mut manager = crate::agent_task::TaskManager::new();
+        let id = manager
+            .create(crate::agent_task::NewTask {
+                title: "Interrupted fixture".into(),
+                provider: AgentProvider::Codex,
+                repo_root: "/fixture".into(),
+                worktree_path: "/fixture/worktree".into(),
+                branch: "forge/fixture".into(),
+                base_commit: "a".repeat(40),
+                source_context: None,
+            })
+            .unwrap();
+        let mut task = manager.get(id).unwrap().clone();
+        task.status = TaskStatus::Failed;
+        assert!(task_inspector_text(&task, false).contains("State\nFailed"));
+        let interrupted_inspector = task_inspector_text(&task, true);
+        assert!(interrupted_inspector.contains("State\nResult unconfirmed"));
+        assert!(interrupted_inspector.contains(INTERRUPTED_TASK_REVIEW));
+
+        let mut stream = stream_snapshot();
+        stream.phase = crate::agent_task::CodexAppServerPhase::Failed;
+        stream.last_error = Some("The previous native outcome is unknown".into());
+        assert!(render_stream_text(&stream, false).starts_with("phase: failed\nerror:"));
+        assert!(render_stream_text(&stream, true).starts_with("phase: Result unconfirmed\nstatus:"));
     }
 
     #[test]
@@ -1111,7 +1173,10 @@ mod tests {
 
     #[test]
     fn stream_render_empty_snapshot_is_just_phase() {
-        assert_eq!(render_stream_text(&stream_snapshot()), "phase: created");
+        assert_eq!(
+            render_stream_text(&stream_snapshot(), false),
+            "phase: created"
+        );
     }
 
     #[test]
@@ -1131,7 +1196,7 @@ mod tests {
                 output: "one\ntwo\tthree".to_string(),
                 output_truncated: false,
             });
-        let rendered = render_stream_text(&snapshot);
+        let rendered = render_stream_text(&snapshot, false);
         assert!(rendered.contains("\nerror: first\nsecond"), "{rendered:?}");
         assert!(rendered.contains("\n> please\ncontinue"));
         assert!(rendered.contains("\n> adjust\nthis"));
@@ -1143,7 +1208,7 @@ mod tests {
     fn stream_render_neutralizes_controls_and_visual_spoofing() {
         let mut snapshot = stream_snapshot();
         snapshot.agent_text = "left\u{1b}\u{202e}\u{200b}\u{00a0}\rright".to_string();
-        let rendered = render_stream_text(&snapshot);
+        let rendered = render_stream_text(&snapshot, false);
         assert!(rendered.contains("left"));
         assert!(rendered.contains("right"));
         for unsafe_char in ['\u{1b}', '\u{202e}', '\u{200b}', '\u{00a0}', '\r'] {
@@ -1169,7 +1234,7 @@ mod tests {
         snapshot.dropped_turns = 2;
         snapshot.agent_text = "latest".to_string();
         snapshot.agent_text_truncated = true;
-        let rendered = render_stream_text(&snapshot);
+        let rendered = render_stream_text(&snapshot, false);
         assert!(
             rendered.len() <= MAX_NATIVE_STREAM_DISPLAY_BYTES,
             "{} bytes",
@@ -1188,7 +1253,7 @@ mod tests {
                     "x".repeat(MAX_NATIVE_STREAM_DISPLAY_BYTES - 32 + edge),
                     scalar.to_string().repeat(40)
                 );
-                let rendered = render_stream_text(&snapshot);
+                let rendered = render_stream_text(&snapshot, false);
                 assert!(
                     rendered.len() <= MAX_NATIVE_STREAM_DISPLAY_BYTES,
                     "{scalar:?}/{edge}: {} bytes",
@@ -1213,7 +1278,7 @@ mod tests {
                 output: format!("first\n{}", "界".repeat(MAX_NATIVE_ITEM_DISPLAY_BYTES)),
                 output_truncated: true,
             });
-        let rendered = render_stream_text(&snapshot);
+        let rendered = render_stream_text(&snapshot, false);
         assert!(rendered.contains("\nfirst\n"));
         assert!(rendered.len() < MAX_NATIVE_ITEM_DISPLAY_BYTES + 256);
         assert!(rendered.ends_with(" …"));

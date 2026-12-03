@@ -80,6 +80,7 @@ pub(crate) struct TaskDetailSync {
     pub(crate) can_restore: bool,
     pub(crate) title: String,
     pub(crate) status_line: String,
+    pub(crate) interrupted: bool,
     pub(crate) branch: String,
     pub(crate) inspector: String,
     pub(crate) guidance: crate::agent_task::TaskGuidance,
@@ -1611,7 +1612,7 @@ impl TasksPanel {
             let stream_text = detail
                 .stream
                 .as_deref()
-                .map(render_stream_text)
+                .map(|snapshot| render_stream_text(snapshot, detail.interrupted))
                 .unwrap_or_else(|| "No native session snapshot for this task yet.".to_string());
             set_view_text(&self.stream_view, &stream_text);
 
@@ -2256,6 +2257,7 @@ mod tests {
                 title: task.title.clone(),
                 provider: task.provider,
                 status: task.status,
+                interrupted: false,
                 runtime_kind: task.runtime_kind,
                 branch: task.branch.clone(),
                 has_agent_terminal: false,
@@ -2278,6 +2280,7 @@ mod tests {
             can_restore: false,
             title: "First task".into(),
             status_line: "Created".into(),
+            interrupted: false,
             branch: "test/dashboard".into(),
             inspector: "Repository\n/tmp/project".into(),
             guidance: crate::agent_task::TaskGuidance::from_task(&tasks[0], Default::default()),

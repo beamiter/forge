@@ -1135,7 +1135,8 @@ mod tests {
                     }
                 }
                 assert_eq!(
-                    encode_mouse_wheel(state, 1.0, 7, 9, gtk4::gdk::ModifierType::empty()).is_some(),
+                    encode_mouse_wheel(state, 1.0, 7, 9, gtk4::gdk::ModifierType::empty())
+                        .is_some(),
                     enabled,
                     "stream={stream:?}"
                 );

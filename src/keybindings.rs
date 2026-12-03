@@ -849,9 +849,21 @@ mod tests {
         use jterm_core::keybindings::EvaAction;
         for (action, shared, key) in [
             (Action::AskEva, EvaAction::Ask, "ask_eva"),
-            (Action::ExplainWithEva, EvaAction::ExplainSelection, "explain_with_eva"),
-            (Action::ShowEvaNeedsYou, EvaAction::NeedsYou, "show_eva_needs_you"),
-            (Action::PauseEvaCloud, EvaAction::PauseCloud, "pause_eva_cloud"),
+            (
+                Action::ExplainWithEva,
+                EvaAction::ExplainSelection,
+                "explain_with_eva",
+            ),
+            (
+                Action::ShowEvaNeedsYou,
+                EvaAction::NeedsYou,
+                "show_eva_needs_you",
+            ),
+            (
+                Action::PauseEvaCloud,
+                EvaAction::PauseCloud,
+                "pause_eva_cloud",
+            ),
         ] {
             assert_eq!(action.name(), shared.title());
             assert_eq!(action.config_key(), Some(key));
@@ -859,7 +871,6 @@ mod tests {
             assert!(Action::all_actions().contains(&action));
         }
     }
-
 
     #[test]
     fn inspection_is_discoverable_bindable_and_has_no_default_chord() {

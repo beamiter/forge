@@ -7318,6 +7318,8 @@ static BLOCK_PREPARATION_INFLIGHT: std::sync::atomic::AtomicUsize =
 
 #[cfg(all(forge_shared_terminal, target_os = "linux"))]
 impl BlockPreparationJob {
+    // try_update requires Rust 1.100; retain the declared Rust 1.93 API and atomic semantics.
+    #[allow(deprecated)]
     fn try_start() -> Option<Self> {
         // Each worker owns a detached copy of one bounded capture tail.
         BLOCK_PREPARATION_INFLIGHT

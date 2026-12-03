@@ -31,6 +31,7 @@ use crate::agent_task_ui::{self, row_status_line, TaskPanelAction, TaskRowSnapsh
 use crate::ui::tabs::TaskSpawnExtras;
 use crate::ui::tasks_panel::{DiffSync, TaskDetailSync, TasksPanelSync};
 use crate::ui::{PaneLeaf, UiState};
+use jterm_core::agent_workspace::WorkspaceAttention;
 
 const HOSTED_VALIDATION_VIEW: &str = "forge-hosted-validation-view";
 
@@ -142,6 +143,12 @@ impl AgentTaskDomain {
             next_task_terminal_serial: 0,
         }
     }
+
+    fn task_interrupted(&self, id: TaskId) -> bool {
+        self.agent_runtime
+            .workspace_row(id)
+            .is_some_and(|row| row.attention() == Some(WorkspaceAttention::Interrupted))
+    }
 }
 
 /// Build the semantic evidence for a new task from one block snapshot.
@@ -224,8 +231,11 @@ impl UiState {
             .filter_map(|index| self.notebook.nth_page(Some(index)))
             .filter_map(|page| super::pane_node::PaneNode::from_widget(&page))
             .flat_map(|node| node.leaves())
-            .filter(|leaf| !leaf.is_remote()
-                && crate::eva_companion::native_pane_id(&leaf.focus_widget()).as_deref() == Some(pane_uuid));
+            .filter(|leaf| {
+                !leaf.is_remote()
+                    && crate::eva_companion::native_pane_id(&leaf.focus_widget()).as_deref()
+                        == Some(pane_uuid)
+            });
         let Some(leaf) = matches.next().filter(|_| matches.next().is_none()) else {
             return false;
         };
@@ -286,6 +296,7 @@ impl UiState {
             crate::eva_companion::report_agent_tasks(
                 self.window.upcast_ref(),
                 domain.task_manager.tasks(),
+                |id| domain.task_interrupted(id),
             );
         }
         let (has_tasks, counts) = {
@@ -359,14 +370,18 @@ impl UiState {
     pub(crate) fn install_workspace_task_wake(self: &std::rc::Rc<Self>) {
         let hint = jterm_core::agent_workspace::native_catalog_hint_path().ok();
         let ui = std::rc::Rc::downgrade(self);
-        let (watch, wake) = jterm_gtk_view::WorkspaceChangeWatch::watch(hint.as_deref(), move |changed| {
-            if let Some(ui) = ui.upgrade() {
-                if changed {
-                    ui.agent_tasks.borrow_mut().agent_runtime.invalidate_hosted_catalog();
+        let (watch, wake) =
+            jterm_gtk_view::WorkspaceChangeWatch::watch(hint.as_deref(), move |changed| {
+                if let Some(ui) = ui.upgrade() {
+                    if changed {
+                        ui.agent_tasks
+                            .borrow_mut()
+                            .agent_runtime
+                            .invalidate_hosted_catalog();
+                    }
+                    ui.poll_agent_tasks();
                 }
-                ui.poll_agent_tasks();
-            }
-        });
+            });
         let mut domain = self.agent_tasks.borrow_mut();
         domain.agent_runtime.set_hosted_reply_wake(wake);
         domain.workspace_watch = Some(watch);
@@ -403,18 +418,29 @@ impl UiState {
             };
             #[cfg(feature = "eva-handoff-recovery")]
             {
-                let outcomes = self.agent_tasks.borrow_mut().agent_runtime.take_eva_draft_outcomes();
+                let outcomes = self
+                    .agent_tasks
+                    .borrow_mut()
+                    .agent_runtime
+                    .take_eva_draft_outcomes();
                 for outcome in outcomes {
                     let request = {
                         let mut domain = self.agent_tasks.borrow_mut();
-                        if domain.pending_eva_save.as_ref().is_some_and(|(id, _)| *id == outcome.task_id) {
+                        if domain
+                            .pending_eva_save
+                            .as_ref()
+                            .is_some_and(|(id, _)| *id == outcome.task_id)
+                        {
                             domain.pending_eva_save.take().map(|(_, request)| request)
                         } else {
                             None
                         }
                     };
                     if let Some(request) = request {
-                        self.finish_task_registration(Some(request), outcome.result.map(|()| outcome.task_id));
+                        self.finish_task_registration(
+                            Some(request),
+                            outcome.result.map(|()| outcome.task_id),
+                        );
                     }
                 }
             }
@@ -1108,8 +1134,10 @@ impl UiState {
 
     fn create_project_task(&self, request: agent_task_ui::TaskProjectRequest) {
         #[cfg(feature = "eva-handoff-recovery")]
-        if self.agent_tasks.borrow().pending_eva_save.is_some() || (request.draft.eva_operation.is_some()
-            && !request.draft.provider.supports_native_driver()) {
+        if self.agent_tasks.borrow().pending_eva_save.is_some()
+            || (request.draft.eva_operation.is_some()
+                && !request.draft.provider.supports_native_driver())
+        {
             let message = if self.agent_tasks.borrow().pending_eva_save.is_some() {
                 "Another Eva task is being saved."
             } else {
@@ -1213,13 +1241,22 @@ impl UiState {
         };
         #[cfg(feature = "eva-handoff-recovery")]
         if let Some((request, operation)) = project_request.as_ref().and_then(|request| {
-            request.draft.eva_operation.as_deref().map(|operation| (request, operation))
+            request
+                .draft
+                .eva_operation
+                .as_deref()
+                .map(|operation| (request, operation))
         }) {
             use gtk4::prelude::*;
-            let binding = crate::eva_companion::handoff_binding(self.window.upcast_ref(), operation);
+            let binding =
+                crate::eva_companion::handoff_binding(self.window.upcast_ref(), operation);
             let saved = match (binding, prepared.brief) {
-                (Some(binding), Some(brief)) => self.agent_tasks.borrow_mut().agent_runtime
-                    .save_eva_draft(new_task, brief, binding).map_err(|error| error.to_string()),
+                (Some(binding), Some(brief)) => self
+                    .agent_tasks
+                    .borrow_mut()
+                    .agent_runtime
+                    .save_eva_draft(new_task, brief, binding)
+                    .map_err(|error| error.to_string()),
                 _ => Err("The Eva handoff is no longer available. Reopen it from Eva.".into()),
             };
             match saved {
@@ -1729,12 +1766,11 @@ impl UiState {
     pub(crate) fn sync_tasks_panel(&self) {
         {
             let d = self.agent_tasks.borrow();
+            let selected = d.selected_task.and_then(|id| d.task_manager.get(id));
             crate::eva_companion::observe_task(
                 self.window.upcast_ref(),
-                d.task_manager
-                    .tasks()
-                    .iter()
-                    .find(|t| Some(t.id) == d.selected_task),
+                selected,
+                selected.is_some_and(|task| d.task_interrupted(task.id)),
             );
         }
         let policy = self.task_prompt_policy();
@@ -1765,6 +1801,7 @@ impl UiState {
                 title: task.title.clone(),
                 provider: task.provider,
                 status: task.status,
+                interrupted: domain.task_interrupted(task.id),
                 runtime_kind: task.runtime_kind,
                 branch: task.branch.clone(),
                 has_agent_terminal: task
@@ -1886,11 +1923,13 @@ fn task_detail_sync(
             .task_manager
             .native_terminal_fallback_eligible(task_id)
             .is_ok();
+    let interrupted = domain.task_interrupted(task_id);
     let mut status_line = row_status_line(&TaskRowSnapshot {
         id: task.id,
         title: task.title.clone(),
         provider: task.provider,
         status: task.status,
+        interrupted,
         runtime_kind: task.runtime_kind,
         branch: task.branch.clone(),
         has_agent_terminal: task.terminal_session_id.is_some(),
@@ -1967,7 +2006,7 @@ fn task_detail_sync(
             text: domain.agent_diff.state().text.clone(),
         });
 
-    let mut inspector = agent_task_ui::task_inspector_text(task);
+    let mut inspector = agent_task_ui::task_inspector_text(task, interrupted);
     if let Some(history) = validation_history_preview(
         None,
         domain.agent_runtime.hosted_validation_snapshot(task_id),
@@ -1995,18 +2034,27 @@ fn task_detail_sync(
         can_restore: archived && task.archived_from.is_some(),
         title: task.title.clone(),
         status_line,
+        interrupted,
         branch: task.branch.clone(),
         inspector,
         validation_status: task.validation.status,
-        guidance: crate::agent_task::TaskGuidance::from_task(
-            task,
-            crate::agent_task::DashboardActivity {
-                has_agent_terminal: can_focus_terminal,
-                has_validation_terminal: can_focus_validation,
-                has_active_agent_stream: has_stream,
-                native_preparing,
-            },
-        ),
+        guidance: if interrupted {
+            crate::agent_task::TaskGuidance {
+                title: "Review the unconfirmed result",
+                detail: agent_task_ui::INTERRUPTED_TASK_REVIEW,
+                reason: None,
+            }
+        } else {
+            crate::agent_task::TaskGuidance::from_task(
+                task,
+                crate::agent_task::DashboardActivity {
+                    has_agent_terminal: can_focus_terminal,
+                    has_validation_terminal: can_focus_validation,
+                    has_active_agent_stream: has_stream,
+                    native_preparing,
+                },
+            )
+        },
         native_label: if domain.agent_runtime.can_resume_codex(task_id) {
             "Resume native".into()
         } else {

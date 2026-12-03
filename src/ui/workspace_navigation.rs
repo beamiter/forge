@@ -1326,7 +1326,8 @@ pub(crate) fn compact_task_surface(root: &gtk::Box) {
         root.remove(widget);
         overview.append(widget);
     }
-    if let Some(list) = paned.start_child() {
+    let task_list = paned.start_child();
+    if let Some(list) = task_list.as_ref() {
         paned.set_start_child(None::<&gtk::Widget>);
         list.set_vexpand(false);
         if let Some(scroll) = list.downcast_ref::<gtk::ScrolledWindow>() {
@@ -1334,7 +1335,6 @@ pub(crate) fn compact_task_surface(root: &gtk::Box) {
             scroll.set_max_content_height(160);
             scroll.set_propagate_natural_height(true);
         }
-        overview.append(&list);
     }
     paned.set_end_child(None::<&gtk::Widget>);
     root.remove(&paned);
@@ -1350,6 +1350,11 @@ pub(crate) fn compact_task_surface(root: &gtk::Box) {
     drawer.set_margin_bottom(6);
     drawer.set_child(Some(&scroll));
     root.append(&drawer);
+    // Keep the actionable task rows outside the bounded filters viewport.
+    // A full filter summary can otherwise clip every row before selection.
+    if let Some(list) = task_list {
+        root.append(&list);
+    }
     detail.set_vexpand(true);
     root.append(&detail);
 }
