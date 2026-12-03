@@ -87,10 +87,14 @@ impl Materials {
         submitting: Option<String>,
         wake: work_wake::WakeSender,
     ) {
+        let task = self
+            .scope
+            .as_ref()
+            .and_then(|context| context.task_id.clone());
         let (sender, receiver) = mpsc::sync_channel(1);
         let generation = self.generation;
         std::thread::spawn(move || {
-            let result = read_source(id, revision, project, expected.as_ref());
+            let result = read_source(id, revision, project, task.as_deref(), expected.as_ref());
             let _ = sender.send(result);
             wake.notify();
         });
@@ -273,6 +277,7 @@ fn read_source(
     id: ConversationId,
     revision: u64,
     project: String,
+    task: Option<&str>,
     expected: Option<&Source>,
 ) -> Result<Source, String> {
     let mut client = WorkspaceClient::new();
@@ -283,7 +288,10 @@ fn read_source(
     else {
         return Err("Open a saved native task before reviewing its materials.".into());
     };
-    if snapshot.id != id || snapshot.ownership_locked {
+    if snapshot.id != id
+        || snapshot.ownership_locked
+        || task != Some(snapshot.task_id().to_string().as_str())
+    {
         return Err("The native task owner changed. Reopen its context.".into());
     }
     let cwd = snapshot.row().cwd;
