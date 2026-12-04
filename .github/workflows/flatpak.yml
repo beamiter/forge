@@ -149,6 +149,29 @@ jobs:
           flatpak --user remote-add --if-not-exists --gpg-import="$key" flathub \
             https://dl.flathub.org/repo/
 
+      - name: Install signed Flatpak runtimes
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # 1.4.2 supports this dependency-only stage; never retry source builds.
+          for attempt in 1 2 3; do
+            log="flatpak-dependencies-${attempt}.log"
+            if flatpak-builder --user \
+              --install-deps-from=flathub --install-deps-only --assumeyes \
+              flatpak-build "packaging/flatpak/${APP_ID}.yml" 2>&1 | tee "$log"; then
+              break
+            else
+              statuses=("${PIPESTATUS[@]}")
+              status="${statuses[0]}"
+              if (( statuses[1] != 0 )); then exit "${statuses[1]}"; fi
+              if (( attempt == 3 || status == 124 || status == 137 )) || \
+                ! grep -Eq 'Server returned HTTP 503([[:space:]]|$)' "$log"; then
+                exit "$status"
+              fi
+              sleep "$((attempt * 10))"
+            fi
+          done
+
       - name: Build Flatpak repository
         id: flatpak_build
         continue-on-error: true
@@ -167,7 +190,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: flatpak-build-diagnostics-${{ github.run_id }}
-          path: flatpak-build.log
+          path: |
+            flatpak-dependencies-*.log
+            flatpak-build.log
           if-no-files-found: warn
           retention-days: 1
 
