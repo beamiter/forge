@@ -299,7 +299,8 @@ impl UiState {
             let domain = self.agent_tasks.borrow();
             crate::eva_companion::report_agent_tasks(
                 self.window.upcast_ref(),
-                domain.task_manager.tasks(),
+                &domain.task_manager,
+                &domain.agent_runtime,
                 |id| domain.task_interrupted(id),
             );
         }
