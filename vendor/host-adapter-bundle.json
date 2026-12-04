@@ -56,7 +56,7 @@
     "revision": "3f7b02b7b33e46d9aed3d8db93fbf9f0be3701d3"
   },
   "public_companion_base": "240fe5ac33f34d86906e40ad5baa64fc2a9d90d9",
-  "public_core_base": "2305de8b168272228ecd1882fb851f2f236e365e",
+  "public_core_base": "aeecbb58f3a06b6686af983256e443bb0e6c200a",
   "schema": 1,
   "scope": "Versioned host/protocol/client source overlay with GTK frame identity, withdrawal resumption, conversation compaction, and metadata progress from the pinned native task runtime.",
   "version": "0.1.0"
