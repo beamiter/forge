@@ -677,9 +677,10 @@ jobs:
             bash "scripts/materialize-shared-core.sh"
           fi
       - name: Install GTK build dependencies
+        timeout-minutes: 7
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          python3 scripts/test-native-ci-dependencies.py
+          bash scripts/install-native-ci-dependencies.sh \
             pkg-config \
             libgtk-4-dev \
             libadwaita-1-dev \
@@ -728,9 +729,9 @@ jobs:
             bash "scripts/materialize-shared-core.sh"
           fi
       - name: Install GTK build dependencies
+        timeout-minutes: 7
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          bash scripts/install-native-ci-dependencies.sh \
             pkg-config \
             libgtk-4-dev \
             libadwaita-1-dev \
@@ -767,9 +768,9 @@ jobs:
             bash "scripts/materialize-shared-core.sh"
           fi
       - name: Install GTK build dependencies
+        timeout-minutes: 7
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          bash scripts/install-native-ci-dependencies.sh \
             pkg-config \
             libgtk-4-dev \
             libadwaita-1-dev \
@@ -845,9 +846,9 @@ jobs:
             bash "scripts/materialize-shared-core.sh"
           fi
       - name: Install GTK build dependencies
+        timeout-minutes: 7
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          bash scripts/install-native-ci-dependencies.sh \
             pkg-config \
             libgtk-4-dev \
             libadwaita-1-dev \
