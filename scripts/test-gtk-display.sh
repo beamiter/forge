@@ -59,6 +59,7 @@ tests=(
     block_view::blocks::tests::completed_output_documents_preserve_text_and_raw_capture
     block_view::blocks::tests::completed_headings_keep_bounded_source_without_a_vte_fallback
     ui::local_preview::tests::mapped_preview_jumps_reloads_and_retires_the_page
+    eva_companion::work_plans::tests::retained_reports_require_explicit_native_actions_and_clear_at_scope_boundaries
     vte_reference::tests::mapped_vte_never_reconstructs_a_url_authority
     vte_reference::tests::mapped_vte_blocks_ambiguous_paths_and_preserves_native_selection
     app::tests::startup_terminal_focus_survives_delayed_window_mapping
