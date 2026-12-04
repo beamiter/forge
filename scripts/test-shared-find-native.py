@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Exercise Forge's application Find on its native shared terminal surfaces."""
 import argparse
+from contextlib import contextmanager
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,24 @@ import tempfile
 
 from native import Atspi, accessible_text, application_nodes, first_named, start_accessibility, wait_for
 from native_jsh import application, xdotool
+
+
+@contextmanager
+def hold_x11_display():
+    """Keep one X11 client connected across the fixture’s app restarts."""
+    x11 = ctypes.CDLL('libX11.so.6')
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    x11.XCloseDisplay.restype = ctypes.c_int
+    display = x11.XOpenDisplay(None)
+    if not display:
+        raise RuntimeError('Could not open the X11 test display')
+    try:
+        yield
+    finally:
+        if x11.XCloseDisplay(display) != 0:
+            raise RuntimeError('Could not close the X11 test display')
 
 
 SHELL = r"""#!/usr/bin/python3
@@ -162,6 +182,6 @@ if __name__ == '__main__':
     parser.add_argument('--mode', choices=('unified', 'block', 'chat', 'vte'), action='append')
     args = parser.parse_args()
     start_accessibility()
-    with tempfile.TemporaryDirectory(prefix='forge-shared-find-') as directory:
+    with hold_x11_display(), tempfile.TemporaryDirectory(prefix='forge-shared-find-') as directory:
         for mode in args.mode or ('unified', 'block', 'chat', 'vte'):
             run(args.binary.resolve(strict=True), Path(directory) / mode, mode)
