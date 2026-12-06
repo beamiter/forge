@@ -20,7 +20,11 @@ CHAT = "block_view::blocks::tests::chat_pair_keeps_native_surfaces_and_gap_is_no
 CONTEXT = "ui::workspace_context_ui::tests::rejected_context_paste_restores_field_and_material_buffers"
 COMPOSER = "ui::ai_panel::tests::composer_limit_preserves_insert_iter_and_utf8_draft"
 CONTEXT_QUEUE = "ui::workspace_context_ui::tests::pending_context_additions_preserve_order_capacity_and_cancellation"
-A11Y = {DIAGNOSTIC, "ui::tasks_panel::tests::approval_details_are_paged_read_only_and_stale_controls_cannot_decide"}
+A11Y = {
+    DIAGNOSTIC,
+    "ui::tasks_panel::tests::approval_details_are_paged_read_only_and_stale_controls_cannot_decide",
+    "block_view::blocks::tests::long_context_uses_one_flexible_accessible_summary",
+}
 IME = {CONTEXT, CONTEXT_QUEUE, COMPOSER, "block_view::tests::native_ime_commit_cancel_and_independent_ptys",
        "block_view::tests::native_ime_send_button_preserves_composition",
        "block_view::tests::native_ime_initial_and_returning_stack_tab_keep_same_owner",

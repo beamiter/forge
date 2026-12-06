@@ -256,6 +256,7 @@ impl CrossSelection {
         // Observe the pointer in capture so a claimed child gesture can
         // still cross into another surface.
         let drag = gtk::EventControllerLegacy::new();
+        drag.set_name(Some("cross-selection-pointer"));
         drag.set_propagation_phase(gtk::PropagationPhase::Capture);
         let root = block_scroll.downgrade();
         let owner = Rc::downgrade(&this);
@@ -267,6 +268,20 @@ impl CrossSelection {
         });
         block_scroll.add_controller(drag);
         this
+    }
+
+    #[cfg(test)]
+    pub(super) fn press_and_release_for_test(self: &Rc<Self>, root: &gtk::Widget, x: f64, y: f64) {
+        let controllers = root.observe_controllers();
+        assert!((0..controllers.n_items())
+            .filter_map(|index| controllers.item(index))
+            .filter_map(|controller| controller.downcast::<gtk::EventControllerLegacy>().ok())
+            .any(
+                |controller| controller.name().as_deref() == Some("cross-selection-pointer")
+                    && controller.propagation_phase() == gtk::PropagationPhase::Capture
+            ));
+        self.begin_drag(root, x, y, false);
+        self.finish_drag();
     }
 
     fn track_drag(self: &Rc<Self>, root: &gtk::Widget, event: &gtk::gdk::Event) -> bool {
@@ -1960,8 +1975,8 @@ mod tests {
         assert!(!native.contains("visible needle"));
         active.unselect_all();
 
-        // Exercise the installed controller's cancellation path, not only
-        // the endpoint helper: an evicted VTE must release a parked live feed.
+        // The motion handler must release a parked live feed when its VTE is
+        // evicted. The XTest sequence above covers native event delivery.
         let evicted = vte4::Terminal::new();
         *cross.start_vte.borrow_mut() = Some(evicted.upcast_ref::<gtk::Widget>().downgrade());
         cross.claimed.set(true);
@@ -1977,12 +1992,7 @@ mod tests {
             "the click observer cannot undo a new drag hold"
         );
         drop(evicted);
-        let controllers = scroll.observe_controllers();
-        let drag = (0..controllers.n_items())
-            .filter_map(|index| controllers.item(index))
-            .find_map(|controller| controller.downcast::<gtk::GestureDrag>().ok())
-            .expect("cross-selection drag controller is installed");
-        drag.emit_by_name::<()>("drag-update", &[&0.0_f64, &0.0_f64]);
+        assert!(!cross.drag_to(scroll.upcast_ref(), 0.0, 0.0, false));
         pump();
         assert!(cross.start_vte.borrow().is_none());
         assert!(!cross.claimed.get());
@@ -2050,12 +2060,7 @@ mod tests {
             0,
         );
         assert!(cross.surface_selected(card.output_vte_for_test()));
-        let controllers = view.root.observe_controllers();
-        let click = (0..controllers.n_items())
-            .filter_map(|i| controllers.item(i))
-            .find_map(|controller| controller.downcast::<gtk4::GestureClick>().ok())
-            .unwrap();
-        click.emit_by_name::<()>("pressed", &[&1_i32, &x, &y]);
+        cross.press_and_release_for_test(view.root.upcast_ref(), x, y);
         assert!(!cross.surface_selected(card.output_vte_for_test()));
         active.select_all();
         let copied = cross.copy_text().unwrap().unwrap();

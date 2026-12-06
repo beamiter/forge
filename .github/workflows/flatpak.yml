@@ -130,9 +130,47 @@ jobs:
           cmp "data/${APP_ID}-256.png" /tmp/icon-256.png
 
       - name: Configure Flathub
+        timeout-minutes: 3
         run: |
-          flatpak --user remote-add --if-not-exists flathub \
-            https://dl.flathub.org/repo/flathub.flatpakrepo
+          set -euo pipefail
+          # The descriptor currently redirects to itself; keep repository GPG verification.
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          trap 'rm -rf -- "$GNUPGHOME"' EXIT
+          key="$GNUPGHOME/flathub.gpg"
+          curl --fail --silent --show-error --proto '=https' \
+            --connect-timeout 15 --max-time 60 --output "$key" \
+            https://dl.flathub.org/repo/flathub.gpg
+          fingerprint="$(gpg --no-options --batch --with-colons --fingerprint --show-keys "$key" |
+            awk -F: '$1 == "pub" { n++; if ($2 == "r" || $2 == "e") bad=1 }
+              $1 == "fpr" && !f { f=$10 } END { if (n != 1 || bad) exit 1; print f }')"
+          printf 'Flathub primary key fingerprint: %s\n' "$fingerprint"
+          test "$fingerprint" = 6E5C05D979C76DAF93C081354184DD4D907A7CAE
+          flatpak --user remote-add --if-not-exists --gpg-import="$key" flathub \
+            https://dl.flathub.org/repo/
+
+      - name: Install signed Flatpak runtimes
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          # 1.4.2 supports this dependency-only stage; never retry source builds.
+          for attempt in 1 2 3; do
+            log="flatpak-dependencies-${attempt}.log"
+            if flatpak-builder --user \
+              --install-deps-from=flathub --install-deps-only --assumeyes \
+              flatpak-build "packaging/flatpak/${APP_ID}.yml" 2>&1 | tee "$log"; then
+              break
+            else
+              statuses=("${PIPESTATUS[@]}")
+              status="${statuses[0]}"
+              if (( statuses[1] != 0 )); then exit "${statuses[1]}"; fi
+              if (( attempt == 3 || status == 124 || status == 137 )) || \
+                ! grep -Eq 'Server returned HTTP 503([[:space:]]|$)' "$log"; then
+                exit "$status"
+              fi
+              sleep "$((attempt * 10))"
+            fi
+          done
 
       - name: Build Flatpak repository
         id: flatpak_build
@@ -152,7 +190,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: flatpak-build-diagnostics-${{ github.run_id }}
-          path: flatpak-build.log
+          path: |
+            flatpak-dependencies-*.log
+            flatpak-build.log
           if-no-files-found: warn
           retention-days: 1
 
@@ -178,7 +218,7 @@ jobs:
           } 2>&1 | tee flatpak-install.log
 
       - name: Upload Flatpak install diagnostics
-        if: ${{ always() }}
+        if: ${{ always() && (steps.flatpak_install.outcome == 'success' || steps.flatpak_install.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: flatpak-install-diagnostics-${{ github.run_id }}

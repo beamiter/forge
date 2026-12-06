@@ -52,12 +52,14 @@ elif [[ ! -r /etc/dbus-1/session.conf ]]; then
 fi
 
 tests=(
+    ui::workspace_context_ui::tests::eva_review_requires_a_saved_clean_context_revision
     ui::tabs::tests::closed_terminal_callbacks_cannot_retarget_a_promoted_sibling_or_new_tab
     ui::search_native_tests::ordinary_shared_find_keeps_history_regex_and_pane_ownership
     eva_companion::tests::shared_terminal_selection_is_explicit_bounded_and_scoped
     block_view::blocks::tests::completed_output_documents_preserve_text_and_raw_capture
     block_view::blocks::tests::completed_headings_keep_bounded_source_without_a_vte_fallback
     ui::local_preview::tests::mapped_preview_jumps_reloads_and_retires_the_page
+    eva_companion::work_plans::tests::retained_reports_require_explicit_native_actions_and_clear_at_scope_boundaries
     vte_reference::tests::mapped_vte_never_reconstructs_a_url_authority
     vte_reference::tests::mapped_vte_blocks_ambiguous_paths_and_preserves_native_selection
     app::tests::startup_terminal_focus_survives_delayed_window_mapping
@@ -316,7 +318,7 @@ for test_name in "${tests[@]}"; do
     printf 'GTK display regression: %s\n' "${test_name}"
     # These fixtures check accessible values; GTK caches the backend at init.
     a11y_backend=none
-    if [[ "$test_name" == ui::organism::tests::live_settings_reuse_body_preserve_focus_and_stop_disabled_timers || "$test_name" == ui::tasks_panel::tests::approval_details_are_paged_read_only_and_stale_controls_cannot_decide ]]; then
+    if [[ "$test_name" == ui::organism::tests::live_settings_reuse_body_preserve_focus_and_stop_disabled_timers || "$test_name" == ui::tasks_panel::tests::approval_details_are_paged_read_only_and_stale_controls_cannot_decide || "$test_name" == block_view::blocks::tests::long_context_uses_one_flexible_accessible_summary ]]; then
         a11y_backend="test"
     fi
     fixture_im_module="${GTK_IM_MODULE-}"

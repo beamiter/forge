@@ -47,6 +47,7 @@ mod pane_tree_edit;
 mod panes;
 pub(crate) mod path_drop;
 mod preview_navigation;
+mod preview_syntax;
 pub(crate) mod reference_conversation;
 pub(crate) mod reference_shell;
 mod remote_desktop;

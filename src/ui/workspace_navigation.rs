@@ -311,7 +311,14 @@ impl Navigation {
             (SharedAction::NewTask.label(), Action::NewTask),
             (SharedAction::NewTerminal.label(), Action::NewTerminal),
             ("Mission workbench · linked delivery", Action::Missions),
-            ("Remote workspace · read only", Action::RemoteWorkspace),
+            (
+                if cfg!(forge_shared_terminal) {
+                    "Remote Workspace"
+                } else {
+                    "Remote workspace · read only"
+                },
+                Action::RemoteWorkspace,
+            ),
         ] {
             let button = gtk::Button::with_label(label);
             button.add_css_class("flat");

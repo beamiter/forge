@@ -135,7 +135,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           core=$(python3 scripts/shared-core-path.py)
-          dbus-run-session -- xvfb-run -a --server-args='-screen 0 1440x1100x24 -nolisten tcp' \
+          dbus-run-session -- xvfb-run -a --server-args='-screen 0 1440x1100x24 -noreset -nolisten tcp' \
             /usr/bin/python3 -B "$core/crates/jterm_gtk_view/tests/native_selection.py" \
             forge target/release/forge
       - name: Verify shared color replies and rendered palette in Block, Chat and Unified
@@ -683,9 +683,10 @@ jobs:
             bash "scripts/materialize-shared-core.sh"
           fi
       - name: Install GTK build dependencies
+        timeout-minutes: 7
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          python3 scripts/test-native-ci-dependencies.py
+          bash scripts/install-native-ci-dependencies.sh \
             pkg-config \
             libgtk-4-dev \
             libadwaita-1-dev \
@@ -734,9 +735,9 @@ jobs:
             bash "scripts/materialize-shared-core.sh"
           fi
       - name: Install GTK build dependencies
+        timeout-minutes: 7
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          bash scripts/install-native-ci-dependencies.sh \
             pkg-config \
             libgtk-4-dev \
             libadwaita-1-dev \
@@ -773,9 +774,9 @@ jobs:
             bash "scripts/materialize-shared-core.sh"
           fi
       - name: Install GTK build dependencies
+        timeout-minutes: 7
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          bash scripts/install-native-ci-dependencies.sh \
             pkg-config \
             libgtk-4-dev \
             libadwaita-1-dev \
@@ -851,9 +852,9 @@ jobs:
             bash "scripts/materialize-shared-core.sh"
           fi
       - name: Install GTK build dependencies
+        timeout-minutes: 7
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
+          bash scripts/install-native-ci-dependencies.sh \
             pkg-config \
             libgtk-4-dev \
             libadwaita-1-dev \

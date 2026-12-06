@@ -24867,8 +24867,18 @@ mod tests {
         }
         let cards = view.finished_blocks.borrow();
         let card = cards.last().expect("a finished card");
-        let shown =
-            super::find::live_vte_search_text(card.output_vte_for_test()).expect("card text");
+        let shown = match card.output_surface() {
+            super::text_surface::TerminalTextSurface::Native(terminal) => {
+                super::find::live_vte_search_text(&terminal).expect("card text")
+            }
+            #[cfg(forge_shared_terminal)]
+            super::text_surface::TerminalTextSurface::Document(document) => {
+                let buffer = document.buffer();
+                buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .to_string()
+            }
+        };
         assert_in_order(&shown, &history);
         assert!(!card.output_notice.is_visible(), "nothing was dropped");
         drop(cards);
@@ -36376,19 +36386,8 @@ mod tests {
                 let bounds = stop.compute_bounds(&view.root).unwrap();
                 let x = f64::from(bounds.x() + bounds.width() / 2.0);
                 let y = f64::from(bounds.y() + bounds.height() / 2.0);
-                let controllers = view.root.observe_controllers();
-                let click = (0..controllers.n_items())
-                    .filter_map(|i| controllers.item(i))
-                    .filter_map(|c| c.downcast::<gtk4::GestureClick>().ok())
-                    .find(|c| c.button() == gtk4::gdk::BUTTON_PRIMARY)
-                    .unwrap();
-                click.emit_by_name::<()>("pressed", &[&1_i32, &x, &y]);
-                let drag = (0..controllers.n_items())
-                    .filter_map(|i| controllers.item(i))
-                    .find_map(|c| c.downcast::<gtk4::GestureDrag>().ok())
-                    .unwrap();
-                drag.emit_by_name::<()>("drag-begin", &[&x, &y]);
-                drag.emit_by_name::<()>("drag-end", &[&0_f64, &0_f64]);
+                view.cross_selection
+                    .press_and_release_for_test(view.root.upcast_ref(), x, y);
                 chat_display_settle();
                 assert_eq!(
                     view.block_data.borrow().len(),
@@ -36396,18 +36395,8 @@ mod tests {
                     "ancestor capture/end cannot flush the control's hold"
                 );
                 assert!(view.vte().has_selection());
-                let controllers = stop.observe_controllers();
-                let press = (0..controllers.n_items())
-                    .filter_map(|i| controllers.item(i))
-                    .filter_map(|c| c.downcast::<gtk4::GestureClick>().ok())
-                    .find(|c| c.name().as_deref() == Some("chat-control-press"))
-                    .unwrap();
-                press.emit_by_name::<()>("pressed", &[&1_i32, &1_f64, &1_f64]);
             }
-            if class == "chat-sticky-stop" {
-                chat_control_pointer(&stop)
-                    .emit_by_name::<()>("pressed", &[&1_i32, &1_f64, &1_f64]);
-            }
+            chat_control_pointer(&stop).emit_by_name::<()>("pressed", &[&1_i32, &1_f64, &1_f64]);
             stop.emit_clicked();
             chat_display_settle();
             assert_eq!(

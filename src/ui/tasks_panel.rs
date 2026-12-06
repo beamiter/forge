@@ -21,6 +21,10 @@ use crate::agent_task::{CodexAppServerApproval, TaskId};
 
 #[path = "approval_details.rs"]
 mod approval_details;
+#[path = "tasks_panel_repair.rs"]
+mod repair_controls;
+use repair_controls::{RepairControls, RepairSync};
+
 #[path = "task_filters.rs"]
 mod task_filters;
 use crate::agent_task_ui::{
@@ -104,6 +108,7 @@ pub(crate) struct TaskDetailSync {
     pub(crate) can_follow_up: bool,
     pub(crate) follow_up_hint: String,
     pub(crate) diff: Option<DiffSync>,
+    pub(crate) repair: Option<RepairSync>,
 }
 
 #[derive(Clone, Debug)]
@@ -363,6 +368,7 @@ pub(crate) struct TasksPanel {
     next_step_detail: Label,
     next_step_reason: Label,
     approvals_box: GBox,
+    repair: RepairControls,
     stream_page_button: ToggleButton,
     diff_page_button: ToggleButton,
     inspector_page_button: Button,
@@ -660,6 +666,8 @@ impl TasksPanel {
         let approvals_box = GBox::new(gtk4::Orientation::Vertical, 4);
         approvals_box.set_visible(false);
         detail_box.append(&approvals_box);
+        let repair = RepairControls::new();
+        detail_box.append(&repair.root);
 
         let page_buttons = GBox::new(gtk4::Orientation::Horizontal, 0);
         page_buttons.set_halign(gtk4::Align::Center);
@@ -825,6 +833,7 @@ impl TasksPanel {
             next_step_detail,
             next_step_reason,
             approvals_box,
+            repair,
             stream_page_button,
             diff_page_button,
             inspector_page_button,
@@ -850,6 +859,8 @@ impl TasksPanel {
     }
 
     fn build_action_buttons(&self) {
+        let panel = self.clone();
+        self.repair.connect_action(move |action| panel.emit(action));
         // Populated once at construction; sensitivity is re-resolved from the
         // latest snapshot on every `sync`.
         for (kind, label) in ACTION_KINDS {
@@ -1501,6 +1512,10 @@ impl TasksPanel {
         self.sync_task_list(&state);
 
         let detail = state.detail.as_deref();
+        self.repair.sync(
+            detail.map(|detail| detail.id),
+            detail.and_then(|detail| detail.repair.as_ref()),
+        );
         let owner = detail.map(|detail| detail.id);
         if self.action_owner.replace(owner) != owner {
             for (_, button) in self.action_buttons.borrow().iter() {
@@ -2272,6 +2287,7 @@ mod tests {
             })
             .collect();
         let detail = TaskDetailSync {
+            repair: None,
             id: selected,
             provider: crate::agent_task::AgentProvider::Codex,
             archived: false,
