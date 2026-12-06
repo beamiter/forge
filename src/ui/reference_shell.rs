@@ -49,6 +49,7 @@ struct ObservedInspector {
 /// page, scroll position and domain objects therefore survive every toggle.
 struct InspectorChrome {
     requested: std::cell::Cell<Option<bool>>,
+    files_return: Cell<Option<FilesRailReturn>>,
     actual: std::cell::Cell<bool>,
     button: glib::WeakRef<gtk4::ToggleButton>,
     frame: glib::WeakRef<gtk4::Overlay>,
@@ -63,6 +64,12 @@ struct InspectorChrome {
     navigation_last_focus: std::cell::RefCell<Option<glib::WeakRef<gtk4::Widget>>>,
     navigation_return_focus: std::cell::RefCell<Option<glib::WeakRef<gtk4::Widget>>>,
     navigation_rehosting: std::cell::Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+struct FilesRailReturn {
+    page: &'static str,
+    visibility: Option<bool>,
 }
 
 impl InspectorChrome {
@@ -350,6 +357,41 @@ pub(crate) fn sync_inspector(ui: &UiState, reveal: bool) -> bool {
         }
     }
     true
+}
+
+/// Toggle only the Files surface owned by the outer rail. The inspector
+/// otherwise keeps its existing page and responsive visibility policy.
+fn toggle_rail_files(ui: &UiState) {
+    let controller = unsafe {
+        ui.window
+            .data::<Weak<InspectorChrome>>(INSPECTOR_CHROME_KEY)
+            .and_then(|ptr| ptr.as_ref().upgrade())
+    };
+    let Some(controller) = controller else {
+        ui.reveal_file_tree(false);
+        return;
+    };
+    let page = ui.side_stack.visible_child_name();
+    if controller.actual.get() && page.as_deref() == Some("files") {
+        let restore = controller.files_return.take().unwrap_or(FilesRailReturn {
+            page: "overview",
+            visibility: Some(false),
+        });
+        ui.apply_sidebar_view(SidebarView::Tabs, false);
+        ui.side_stack.set_visible_child_name(restore.page);
+        controller.requested.set(restore.visibility);
+        sync_inspector(ui, false);
+    } else {
+        controller.files_return.set(Some(FilesRailReturn {
+            page: if page.as_deref() == Some("context") {
+                "context"
+            } else {
+                "overview"
+            },
+            visibility: controller.requested.get(),
+        }));
+        ui.reveal_file_tree(false);
+    }
 }
 
 /// Successful canvas activation retires only the temporary navigation overlay.
@@ -2457,8 +2499,13 @@ pub(crate) fn install(
         button.set_width_request(token::SELECTED_RAIL_SIZE as i32);
         button.set_height_request(token::SELECTED_RAIL_SIZE as i32);
         button.set_focus_on_click(false);
-        button.set_tooltip_text(Some(title));
-        button.update_property(&[gtk4::accessible::Property::Label(title)]);
+        let label = if index == 1 {
+            "Toggle Files sidebar"
+        } else {
+            *title
+        };
+        button.set_tooltip_text(Some(label));
+        button.update_property(&[gtk4::accessible::Property::Label(label)]);
         button.set_child(Some(&vector_icon(
             if *key == "workspace" {
                 jterm_core::reference_icons::Icon::Grid
@@ -2475,7 +2522,7 @@ pub(crate) fn install(
             button.connect_clicked(move |_| {
                 if let Some(ui) = ui.upgrade() {
                     match index {
-                        1 => ui.reveal_file_tree(false),
+                        1 => toggle_rail_files(&ui),
                         2 => ui.focus_current_terminal(),
                         3 => ui.execute_action(crate::keybindings::Action::ToggleTasksPanel),
                         _ => palette.emit_clicked(),
@@ -2624,6 +2671,7 @@ pub(crate) fn install(
     frame.add_overlay(&navigation_drawer);
     frame.set_measure_overlay(&navigation_drawer, false);
     let inspector_chrome = Rc::new(InspectorChrome {
+        files_return: Cell::new(None),
         requested: std::cell::Cell::new(
             (!jterm_core::reference_conversation::fixture_enabled()).then_some(false),
         ),
