@@ -3247,8 +3247,7 @@ impl UiState {
         toast.set_button_label(Some("Choose Profile"));
         let ui = self.clone();
         toast.connect_button_clicked(move |_| {
-            ui.set_sidebar_visible(true, false);
-            ui.reveal_file_tree(false);
+            ui.reveal_file_tree();
             ui.file_tree_location_selector.grab_focus();
         });
         self.toast_overlay.add_toast(toast);

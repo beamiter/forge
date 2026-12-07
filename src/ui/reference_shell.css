@@ -46,7 +46,7 @@ window.reference-shell decoration { border: 0; padding: 0; margin: 0; border-rad
 .reference-shell .reference-workspace-selector:focus-within { border-color: @ACCENT@; }
 .reference-shell .reference-workspace-selector > button { min-height: 31px; min-width: 0; padding: 0; color: inherit; background: transparent; border: 0; box-shadow: none; }
 .reference-shell .reference-workspace-selector:disabled { opacity: .8; }
-.reference-shell .reference-navigation .sidebar-switcher { margin: 0 0 8px; }
+.reference-shell .reference-navigation .sidebar-switcher { margin: 6px 0 8px; }
 .reference-shell .reference-navigation .sidebar-switcher button { color: #9eb1ce; padding: 4px 6px; font-size: 10px; min-height: 24px; border-radius: 6px; transition: background-color 110ms ease, color 110ms ease; }
 .reference-shell .reference-navigation .sidebar-switcher button:not(:checked):hover { color: #c9d9f0; background: #1e2f4a; }
 .reference-shell .reference-navigation .sidebar-switcher button:checked { color: #e3ecff; background: #283d6f; }
@@ -477,43 +477,41 @@ window.forge-window.reference-shell .reference-organism-speech button { padding:
 window.forge-window.reference-shell .reference-block-composer.reference-native-tools { min-height:28px; padding:6px 0; }
 window.forge-window.reference-shell .reference-native-tools .reference-composer-controls { margin-top:0; }
 
-/* Files tab: the retained native tree follows the inspector's navy surface and
-   compact chrome roles instead of Adwaita's light view defaults. Selection,
-   activation, drag-and-drop and the scan model are unchanged; paint only. */
-.reference-shell .reference-inspector .file-tree-box { border-top: 0; padding: 0; }
-.reference-shell .reference-inspector .file-tree-header { padding: 6px 6px 4px; border-bottom: 1px solid #253248; }
-.reference-shell .reference-inspector .file-tree-header button { min-width: 20px; min-height: 22px; padding: 0 1px; margin: 0; border: 0; border-radius: 6px; background: transparent; color: #9eb1ce; box-shadow: none; }
-.reference-shell .reference-inspector .file-tree-header button:hover { background: #273d70; color: #b9d2ff; }
-.reference-shell .reference-inspector .file-tree-header button:checked { background: #283d6f; color: #e3ecff; }
-.reference-shell .reference-inspector .file-tree-header button:disabled { color: #5f7191; background: transparent; opacity: 1; filter: none; }
-.reference-shell .reference-inspector .file-tree-header image { -gtk-icon-size: 12px; }
-.reference-shell .reference-inspector .file-tree-header dropdown { min-height: 22px; }
-.reference-shell .reference-inspector .file-tree-header dropdown > button { min-height: 20px; min-width: 0; padding: 0 4px; border: 1px solid #35445e; border-radius: 6px; background: #23324a; color: #c6d4eb; box-shadow: none; }
-.reference-shell .reference-inspector .file-tree-header dropdown > button:hover { background: #283d6f; }
-.reference-shell .reference-inspector .file-tree-header dropdown arrow { -gtk-icon-size: 10px; min-width: 10px; min-height: 10px; color: #9eb1ce; }
-.reference-shell .reference-inspector .file-tree-filter { margin: 2px 8px 4px; }
-.reference-shell .reference-inspector .file-tree-filter entry { min-height: 22px; padding: 0 6px; border: 1px solid #2b3b55; border-radius: 6px; background: #101c2e; color: #b5c5df; caret-color: #d4e2f8; box-shadow: none; }
-.reference-shell .reference-inspector .file-tree-filter entry text { color: #d4e2f8; caret-color: #d4e2f8; }
-.reference-shell .reference-inspector .file-tree-filter entry:focus-within { border-color: @ACCENT@; outline: 0; }
-.reference-shell .reference-inspector scrolledwindow > listview.file-tree,
-.reference-shell .reference-inspector listview.file-tree { padding: 4px 6px; background: transparent; color: #b6c3d8; }
-.reference-shell .reference-inspector listview.file-tree > row { min-height: 24px; padding: 0 4px; margin: 0; border-radius: 6px; background: transparent; color: #b6c3d8; outline: none; transition: none; }
-.reference-shell .reference-inspector listview.file-tree > row:hover { background: #1d2b41; }
-.reference-shell .reference-inspector listview.file-tree > row:selected { background: #283d6f; color: #eff4ff; }
-.reference-shell .reference-inspector listview.file-tree > row:focus-visible { outline: 2px solid #7da6ff; outline-offset: -2px; }
-.reference-shell .reference-inspector listview.file-tree treeexpander { padding: 0; }
-.reference-shell .reference-inspector listview.file-tree treeexpander > expander { color: #8f9db6; }
-.reference-shell .reference-inspector listview.file-tree image { -gtk-icon-size: 14px; color: #8f9db6; }
-.reference-shell .reference-inspector listview.file-tree > row:selected image,
-.reference-shell .reference-inspector listview.file-tree > row:selected expander { color: #c9d7f0; }
-.reference-shell .reference-inspector listview.file-tree .file-tree-drop-hover { background: alpha(@ACCENT@, .18); outline: 1px dashed alpha(@ACCENT@, .6); }
-.reference-shell .reference-inspector listview.file-tree button.flat { min-height: 20px; padding: 0 6px; border: 1px solid #344864; border-radius: 5px; background: #19283c; color: #a9c9fa; }
-window.forge-window.reference-shell .reference-inspector .file-tree-box label { font-family: "DejaVu Sans", sans-serif; font-size: 11px; font-weight: 400; }
-window.forge-window.reference-shell .reference-inspector .file-tree-box label.file-tree-root { font-size: 10px; color: #aebfda; opacity: 1; }
-window.forge-window.reference-shell .reference-inspector .file-tree-box .file-tree-header label { font-size: 10px; }
-window.forge-window.reference-shell .reference-inspector .file-tree-box entry,
-window.forge-window.reference-shell .reference-inspector .file-tree-box entry text { font-size: 10px; }
-window.forge-window.reference-shell .reference-inspector .file-tree-box label.error { color: #ff8d95; }
+/* The Files page uses the same compact controls in either sidebar. */
+.reference-shell .file-tree-box { border-top: 0; padding: 0; }
+.reference-shell .file-tree-header { padding: 6px 6px 4px; border-bottom: 1px solid #253248; }
+.reference-shell .file-tree-header button { min-width: 20px; min-height: 22px; padding: 0 1px; margin: 0; border: 0; border-radius: 6px; background: transparent; color: #9eb1ce; box-shadow: none; }
+.reference-shell .file-tree-header button:hover { background: #273d70; color: #b9d2ff; }
+.reference-shell .file-tree-header button:checked { background: #283d6f; color: #e3ecff; }
+.reference-shell .file-tree-header button:disabled { color: #5f7191; background: transparent; opacity: 1; filter: none; }
+.reference-shell .file-tree-header image { -gtk-icon-size: 12px; }
+.reference-shell .file-tree-header dropdown { min-height: 22px; }
+.reference-shell .file-tree-header dropdown > button { min-height: 20px; min-width: 0; padding: 0 4px; border: 1px solid #35445e; border-radius: 6px; background: #23324a; color: #c6d4eb; box-shadow: none; }
+.reference-shell .file-tree-header dropdown > button:hover { background: #283d6f; }
+.reference-shell .file-tree-header dropdown arrow { -gtk-icon-size: 10px; min-width: 10px; min-height: 10px; color: #9eb1ce; }
+.reference-shell .file-tree-filter { margin: 2px 8px 4px; }
+.reference-shell .file-tree-filter entry { min-height: 22px; padding: 0 6px; border: 1px solid #2b3b55; border-radius: 6px; background: #101c2e; color: #b5c5df; caret-color: #d4e2f8; box-shadow: none; }
+.reference-shell .file-tree-filter entry text { color: #d4e2f8; caret-color: #d4e2f8; }
+.reference-shell .file-tree-filter entry:focus-within { border-color: @ACCENT@; outline: 0; }
+.reference-shell scrolledwindow > listview.file-tree,
+.reference-shell listview.file-tree { padding: 4px 6px; background: transparent; color: #b6c3d8; }
+.reference-shell listview.file-tree > row { min-height: 24px; padding: 0 4px; margin: 0; border-radius: 6px; background: transparent; color: #b6c3d8; outline: none; transition: none; }
+.reference-shell listview.file-tree > row:hover { background: #1d2b41; }
+.reference-shell listview.file-tree > row:selected { background: #283d6f; color: #eff4ff; }
+.reference-shell listview.file-tree > row:focus-visible { outline: 2px solid #7da6ff; outline-offset: -2px; }
+.reference-shell listview.file-tree treeexpander { padding: 0; }
+.reference-shell listview.file-tree treeexpander > expander { color: #8f9db6; }
+.reference-shell listview.file-tree image { -gtk-icon-size: 14px; color: #8f9db6; }
+.reference-shell listview.file-tree > row:selected image,
+.reference-shell listview.file-tree > row:selected expander { color: #c9d7f0; }
+.reference-shell listview.file-tree .file-tree-drop-hover { background: alpha(@ACCENT@, .18); outline: 1px dashed alpha(@ACCENT@, .6); }
+.reference-shell listview.file-tree button.flat { min-height: 20px; padding: 0 6px; border: 1px solid #344864; border-radius: 5px; background: #19283c; color: #a9c9fa; }
+window.forge-window.reference-shell .file-tree-box label { font-family: "DejaVu Sans", sans-serif; font-size: 11px; font-weight: 400; }
+window.forge-window.reference-shell .file-tree-box label.file-tree-root { font-size: 10px; color: #aebfda; opacity: 1; }
+window.forge-window.reference-shell .file-tree-box .file-tree-header label { font-size: 10px; }
+window.forge-window.reference-shell .file-tree-box entry,
+window.forge-window.reference-shell .file-tree-box entry text { font-size: 10px; }
+window.forge-window.reference-shell .file-tree-box label.error { color: #ff8d95; }
 
 /* Inspector-hosted AI assistant and Tasks pages: the same compact chrome
    roles as the overview and Files pages, instead of the 14pt Main fallback

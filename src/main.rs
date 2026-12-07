@@ -1226,14 +1226,18 @@ pub fn run() -> glib::ExitCode {
         )]);
         file_tree_home_btn.add_css_class("flat");
 
-        let file_tree_header = gtk4::Box::new(Orientation::Horizontal, 2);
+        let file_tree_header = gtk4::Box::new(Orientation::Vertical, 2);
         file_tree_header.add_css_class("file-tree-header");
-        file_tree_header.append(&file_tree_back_btn);
-        file_tree_header.append(&file_tree_forward_btn);
-        file_tree_header.append(&file_tree_path_btn);
-        file_tree_header.append(&file_tree_up_btn);
-        file_tree_header.append(&file_tree_home_btn);
-        file_tree_header.append(&file_tree_cwd_btn);
+        let file_tree_path_row = gtk4::Box::new(Orientation::Horizontal, 2);
+        let file_tree_actions = gtk4::Box::new(Orientation::Horizontal, 2);
+        file_tree_header.append(&file_tree_path_row);
+        file_tree_header.append(&file_tree_actions);
+        file_tree_path_row.append(&file_tree_path_btn);
+        file_tree_actions.append(&file_tree_back_btn);
+        file_tree_actions.append(&file_tree_forward_btn);
+        file_tree_actions.append(&file_tree_up_btn);
+        file_tree_actions.append(&file_tree_home_btn);
+        file_tree_actions.append(&file_tree_cwd_btn);
 
         // Type-to-filter toggle; the inline entry row it opens lives between
         // the header and the tree.
@@ -1245,7 +1249,7 @@ pub fn run() -> glib::ExitCode {
         file_tree_filter_toggle
             .update_property(&[gtk4::accessible::Property::Label("Filter files")]);
         file_tree_filter_toggle.add_css_class("flat");
-        file_tree_header.append(&file_tree_filter_toggle);
+        file_tree_actions.append(&file_tree_filter_toggle);
 
         let file_tree_hidden_toggle = gtk4::ToggleButton::new();
         file_tree_hidden_toggle.set_icon_name("view-reveal-symbolic");
@@ -1255,12 +1259,12 @@ pub fn run() -> glib::ExitCode {
         file_tree_hidden_toggle
             .update_property(&[gtk4::accessible::Property::Label("Show hidden files")]);
         file_tree_hidden_toggle.add_css_class("flat");
-        file_tree_header.append(&file_tree_hidden_toggle);
+        file_tree_actions.append(&file_tree_hidden_toggle);
 
         // Location selector (Local + configured ssh/docker hosts), filled by
         // UiState::refresh_file_tree_location_selector once UiState exists.
         let file_tree_location_selector = ui::build_file_tree_location_selector();
-        file_tree_header.append(&file_tree_location_selector);
+        file_tree_path_row.prepend(&file_tree_location_selector);
 
         // One-step bridge from the browsed filesystem to a terminal. Local
         // starts at the visible root; SSH/Docker locations open their managed
@@ -1276,7 +1280,7 @@ pub fn run() -> glib::ExitCode {
             "Open terminal for file tree location",
         )]);
         file_tree_terminal_btn.add_css_class("flat");
-        file_tree_header.append(&file_tree_terminal_btn);
+        file_tree_actions.append(&file_tree_terminal_btn);
 
         // Inline type-to-filter row, hidden until toggled; Esc closes it.
         let file_tree_filter_entry = gtk4::Entry::new();
@@ -1368,8 +1372,7 @@ pub fn run() -> glib::ExitCode {
         // Older configs have no explicit visibility key. `load_config` derives
         // their initial state from tab placement, matching anvil: top-bar tabs
         // start with the optional file sidebar closed.
-        sidebar.set_visible(true);
-        config.borrow_mut().sidebar_visible = true;
+        sidebar.set_visible(config.borrow().sidebar_visible);
 
         // Content area: resizable sidebar | notebook (draggable divider).
         let right_col = gtk4::Box::new(Orientation::Vertical, 0);
@@ -1408,7 +1411,7 @@ pub fn run() -> glib::ExitCode {
                 header.set_visible(workspace.visible_child_name().as_deref() == Some("terminal"));
             });
         }
-        side_stack.add_named(&file_tree_box, Some("files"));
+        ui::reference_shell::host_file_tree(&sidebar_stack, &side_stack, &file_tree_box);
         let reference_inspector = ui::reference_shell::inspector(&side_stack);
         let ai_paned = gtk4::Paned::new(Orientation::Horizontal);
         ai_paned.set_vexpand(true);
@@ -1867,7 +1870,7 @@ pub fn run() -> glib::ExitCode {
         });
         let ui_for_files_view = ui.clone();
         sidebar_files_btn.connect_clicked(move |_| {
-            ui_for_files_view.reveal_file_tree(true);
+            ui_for_files_view.apply_sidebar_view(crate::config::SidebarView::Files, true);
         });
 
         // Initialize the file tree and apply the persisted tab placement

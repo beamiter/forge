@@ -64,9 +64,17 @@ impl UiState {
     pub(crate) fn apply_sidebar_view(&self, view: SidebarView, persist: bool) {
         self.invalidate_file_tree_remote_follow();
         match view {
-            SidebarView::Tabs => self.sidebar_stack.set_visible_child_name("sessions"),
+            SidebarView::Tabs => {
+                self.sidebar_stack.set_visible_child_name("sessions");
+                self.sidebar_stack
+                    .set_visible(!jterm_core::reference_conversation::fixture_enabled());
+            }
             SidebarView::Files => {
-                self.side_stack.set_visible_child_name("files");
+                if self.side_stack.visible_child_name().as_deref() == Some("files") {
+                    self.side_stack.set_visible_child_name("overview");
+                }
+                self.sidebar_stack.set_visible_child_name("files");
+                self.sidebar_stack.set_visible(true);
                 // Hosts may have been added/removed while the tree was hidden.
                 self.refresh_file_tree_location_selector();
             }
@@ -83,10 +91,31 @@ impl UiState {
         }
     }
 
-    /// Open Files from a user action, including when the inspector is hidden.
-    pub(crate) fn reveal_file_tree(&self, persist: bool) {
-        self.apply_sidebar_view(SidebarView::Files, persist);
+    /// Open Files from an inspector action, including when the inspector is hidden.
+    pub(crate) fn reveal_file_tree(&self) {
+        self.invalidate_file_tree_remote_follow();
+        self.side_stack.set_visible_child_name("files");
+        self.refresh_file_tree_location_selector();
         super::reference_shell::sync_inspector(self, true);
+    }
+
+    /// Whether the folder rail currently controls a visible left Files page.
+    pub(crate) fn navigation_files_visible(&self) -> bool {
+        // The responsive controller updates this flag before mapping the drawer.
+        self.sidebar.get_visible()
+            && self.sidebar_stack.visible_child_name().as_deref() == Some("files")
+            && self.side_stack.visible_child_name().as_deref() != Some("files")
+    }
+
+    pub(crate) fn toggle_navigation_files(&self) {
+        if self.navigation_files_visible() {
+            self.toggle_sidebar();
+        } else {
+            self.apply_sidebar_view(SidebarView::Files, true);
+            if !self.sidebar.get_visible() {
+                self.toggle_sidebar();
+            }
+        }
     }
 
     /// Size a single strip button for the active placement: fill width in the

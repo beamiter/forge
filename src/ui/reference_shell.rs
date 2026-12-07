@@ -1468,7 +1468,7 @@ fn context_action(title: &str, key: &'static str) -> gtk4::Button {
             }
             "browse" => {
                 ui.file_tree_goto_current_cwd();
-                ui.reveal_file_tree(false);
+                ui.reveal_file_tree();
             }
             _ => {}
         }
@@ -1651,6 +1651,56 @@ pub(crate) fn refresh_task_overview(ui: &UiState) {
     unsafe {
         overview.set_data(OBSERVED_INSPECTOR_KEY, snapshot);
     }
+}
+
+/// Use one browser in both sidebars so navigation, search and selection survive a move.
+pub(crate) fn host_file_tree(
+    left_stack: &gtk4::Stack,
+    right_stack: &gtk4::Stack,
+    browser: &gtk4::Box,
+) {
+    let home = gtk4::Box::new(Orientation::Vertical, 0);
+    let right = gtk4::Box::new(Orientation::Vertical, 0);
+    let show_here = gtk4::Button::with_label("Show files here");
+    show_here.add_css_class("flat");
+    show_here.set_tooltip_text(Some("Move the file browser from the right sidebar"));
+    show_here.set_visible(false);
+    let inspector = right_stack.downgrade();
+    show_here.connect_clicked(move |_| {
+        if let Some(inspector) = inspector.upgrade() {
+            inspector.set_visible_child_name("overview");
+        }
+    });
+    home.append(&show_here);
+    home.append(browser);
+    left_stack.add_named(&home, Some("files"));
+    right_stack.add_named(&right, Some("files"));
+
+    let (home, right, browser, show_here) = (
+        home.downgrade(),
+        right.downgrade(),
+        browser.downgrade(),
+        show_here.downgrade(),
+    );
+    right_stack.connect_visible_child_name_notify(move |stack| {
+        let (Some(home), Some(right), Some(browser), Some(show_here)) = (
+            home.upgrade(),
+            right.upgrade(),
+            browser.upgrade(),
+            show_here.upgrade(),
+        ) else {
+            return;
+        };
+        let in_inspector = stack.visible_child_name().as_deref() == Some("files");
+        let target = if in_inspector { &right } else { &home };
+        if browser.parent().as_ref() != Some(target.upcast_ref()) {
+            if let Some(parent) = browser.parent().and_downcast::<gtk4::Box>() {
+                parent.remove(&browser);
+            }
+            target.append(&browser);
+        }
+        show_here.set_visible(in_inspector);
+    });
 }
 
 /// The always-present inspector has an honest empty state until a real task
@@ -2163,7 +2213,7 @@ pub(crate) fn install(
         .first_child()
         .filter(|w| w.has_css_class("sidebar-switcher"))
     {
-        ui.sidebar.remove(&switcher);
+        switcher.set_visible(!jterm_core::reference_conversation::fixture_enabled());
     }
     let section = label("WORKSPACE", "reference-section-label");
     ui.sidebar.prepend(&section);
@@ -2306,7 +2356,7 @@ pub(crate) fn install(
             if let Some(ui) = ui.upgrade() {
                 match index {
                     0 => ui.apply_sidebar_view(SidebarView::Tabs, false),
-                    1 => ui.reveal_file_tree(false),
+                    1 => ui.apply_sidebar_view(SidebarView::Files, true),
                     2 => ui.focus_current_terminal(),
                     3 => ui.execute_action(crate::keybindings::Action::ToggleTasksPanel),
                     _ => ui.execute_action(crate::keybindings::Action::ToggleSettings),
@@ -2390,10 +2440,10 @@ pub(crate) fn install(
     }
     if jterm_core::reference_conversation::fixture_enabled() {
         ui.sidebar.append(&spaces);
+        let fill = gtk4::Box::new(Orientation::Vertical, 0);
+        fill.set_vexpand(true);
+        ui.sidebar.append(&fill);
     }
-    let fill = gtk4::Box::new(Orientation::Vertical, 0);
-    fill.set_vexpand(true);
-    ui.sidebar.append(&fill);
     main.remove(&ui.bottom_bar);
     let status_scroll = gtk4::ScrolledWindow::new();
     status_scroll.add_css_class("reference-navigation-status");
@@ -2475,13 +2525,39 @@ pub(crate) fn install(
             button.connect_clicked(move |_| {
                 if let Some(ui) = ui.upgrade() {
                     match index {
-                        1 => ui.reveal_file_tree(false),
+                        1 => ui.toggle_navigation_files(),
                         2 => ui.focus_current_terminal(),
                         3 => ui.execute_action(crate::keybindings::Action::ToggleTasksPanel),
                         _ => palette.emit_clicked(),
                     }
                 }
             });
+        }
+        if index == 1 {
+            let files = button.downgrade();
+            let owner = Rc::downgrade(ui);
+            let sync = move || {
+                if let (Some(button), Some(ui)) = (files.upgrade(), owner.upgrade()) {
+                    let visible = ui.navigation_files_visible();
+                    if visible {
+                        button.add_css_class("reference-rail-selected");
+                    } else {
+                        button.remove_css_class("reference-rail-selected");
+                    }
+                    button.set_tooltip_text(Some(if visible {
+                        "Hide file tree"
+                    } else {
+                        "Show file tree"
+                    }));
+                    button.update_state(&[gtk4::accessible::State::Expanded(Some(visible))]);
+                }
+            };
+            sync();
+            let sync_sidebar = sync.clone();
+            ui.sidebar.connect_visible_notify(move |_| sync_sidebar());
+            let sync_page = sync.clone();
+            ui.sidebar_stack.connect_visible_child_name_notify(move |_| sync_page());
+            ui.side_stack.connect_visible_child_name_notify(move |_| sync());
         }
         if index == 3 {
             button.set_sensitive(ui.config.borrow().agent_tasks_enabled);
@@ -2870,7 +2946,6 @@ pub(crate) fn install(
     // persisted enum for older sessions and restoration code.
     ui.tab_placement.set(TabPlacement::Sidebar);
     ui.apply_tab_placement();
-    ui.apply_sidebar_view(SidebarView::Tabs, false);
     // The selected presentation belongs to the active pane, not to the
     // preference used by a later tab. Resolve it after Notebook's switch
     // handler and after split-pane focus changes; never re-create a live PTY.
