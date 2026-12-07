@@ -2556,8 +2556,10 @@ pub(crate) fn install(
             let sync_sidebar = sync.clone();
             ui.sidebar.connect_visible_notify(move |_| sync_sidebar());
             let sync_page = sync.clone();
-            ui.sidebar_stack.connect_visible_child_name_notify(move |_| sync_page());
-            ui.side_stack.connect_visible_child_name_notify(move |_| sync());
+            ui.sidebar_stack
+                .connect_visible_child_name_notify(move |_| sync_page());
+            ui.side_stack
+                .connect_visible_child_name_notify(move |_| sync());
         }
         if index == 3 {
             button.set_sensitive(ui.config.borrow().agent_tasks_enabled);
