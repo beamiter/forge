@@ -2,7 +2,7 @@
 //!
 //! This module only arranges existing GTK surfaces. The notebook, terminal,
 //! shell editor, history and task reducers keep their existing ownership.
-use super::UiState;
+use super::{PaneNode, UiState};
 use crate::config::{SidebarView, TabPlacement, TerminalMode};
 use gtk4::prelude::*;
 use gtk4::{glib, Orientation};
@@ -372,7 +372,10 @@ pub(crate) fn navigation_entered_canvas(ui: &UiState) {
 }
 
 /// A compact rail activation changes only window presentation, not preferences.
-pub(crate) fn toggle_navigation_drawer_if_compact(ui: &UiState) -> bool {
+pub(crate) fn toggle_navigation_drawer_if_compact(
+    ui: &UiState,
+    opening_focus: Option<&gtk4::Widget>,
+) -> bool {
     let controller = unsafe {
         ui.window
             .data::<std::rc::Weak<InspectorChrome>>(INSPECTOR_CHROME_KEY)
@@ -409,6 +412,9 @@ pub(crate) fn toggle_navigation_drawer_if_compact(ui: &UiState) -> bool {
             // the next main-context turn. Confirm focus once after it maps.
             let chrome = controller.clone();
             let weak_ui = Rc::downgrade(&ui);
+            let opening_focus = opening_focus.map(|target| target.downgrade());
+            let provisional_focus = gtk4::prelude::RootExt::focus(&ui.window)
+                .map(|target| target.downgrade());
             glib::idle_add_local_once(move || {
                 let Some(ui) = weak_ui.upgrade() else {
                     return;
@@ -422,12 +428,21 @@ pub(crate) fn toggle_navigation_drawer_if_compact(ui: &UiState) -> bool {
                     .borrow()
                     .as_ref()
                     .and_then(|focus| focus.upgrade());
+                let provisional = provisional_focus.as_ref().and_then(|focus| focus.upgrade());
                 let still_opening = focus.as_ref().is_none_or(|focus| {
-                    focus.is_ancestor(&ui.sidebar) || Some(focus) == prior.as_ref()
+                    Some(focus) == provisional.as_ref() || Some(focus) == prior.as_ref()
                 });
                 if still_opening {
                     chrome.navigation_rehosting.set(true);
-                    chrome.focus_navigation(&ui);
+                    if let Some(target) = opening_focus
+                        .as_ref()
+                        .and_then(|target| target.upgrade())
+                        .filter(|target| target.is_mapped() && target.is_sensitive())
+                    {
+                        navigation_drawer::focus_preserving_selection(&target);
+                    } else {
+                        chrome.focus_navigation(&ui);
+                    }
                     chrome.navigation_rehosting.set(false);
                 }
             });
@@ -1190,9 +1205,8 @@ pub(crate) fn refresh_composer_control_geometry(root: &gtk4::Widget) {
     }
 }
 
-/// The canvas header names the active pane like the reference breadcrumb:
-/// `Workspace  /  <tab title>` over `<Presentation> session · Local`, the
-/// same two lines Anvil shows. The labelled fixture keeps its authored text.
+/// Name the selected tab and the location of its active pane. The labelled
+/// fixture keeps its authored text.
 pub(crate) fn sync_canvas_header(ui: &UiState, page: Option<&gtk4::Widget>) {
     if jterm_core::reference_conversation::fixture_enabled() {
         return;
@@ -1204,7 +1218,7 @@ pub(crate) fn sync_canvas_header(ui: &UiState, page: Option<&gtk4::Widget>) {
     });
     let tab = page
         .as_ref()
-        .and_then(|page| crate::state::tab_label_text(&ui.notebook, page))
+        .and_then(|page| super::tab_display_title(&ui.notebook, page))
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| "Terminal".to_string());
@@ -1217,8 +1231,19 @@ pub(crate) fn sync_canvas_header(ui: &UiState, page: Option<&gtk4::Widget>) {
             "Terminal"
         }
     });
-    let location = if private_session(ui) {
+    let private = page
+        .as_ref()
+        .and_then(super::tab_private_title_cell)
+        .is_some_and(|flag| flag.get());
+    let location = if private {
         "Private"
+    } else if page
+        .as_ref()
+        .and_then(PaneNode::from_widget)
+        .and_then(|node| node.active_leaf())
+        .is_some_and(|leaf| leaf.is_remote())
+    {
+        "Remote"
     } else {
         "Local"
     };
@@ -1266,6 +1291,45 @@ fn widget_with_class_any(root: &gtk4::Widget, class: &str) -> Option<gtk4::Widge
         child = widget.next_sibling();
     }
     None
+}
+
+pub(super) fn sync_palette_shortcut(ui: &UiState) {
+    let shortcut = ui
+        .keybinding_map
+        .borrow()
+        .menu_binding_display(&crate::keybindings::Action::ToggleCommandPalette);
+    // Startup creates the workspace under this host before attaching the window.
+    let root = ui.toast_overlay.upcast_ref();
+    if let Some(hint) = widget_with_class_any(root, "reference-palette-shortcut")
+        .and_downcast::<gtk4::Label>()
+    {
+        hint.set_text(if shortcut == "Ctrl+Shift+P" {
+            "Ctrl ⇧ P"
+        } else {
+            &shortcut
+        });
+        hint.set_visible(!shortcut.is_empty());
+    }
+
+    let tooltip = if shortcut.is_empty() {
+        "Open command center".to_owned()
+    } else {
+        format!("Open command center ({shortcut})")
+    };
+    let accessible_shortcuts = shortcut
+        .split(" / ")
+        .filter(|key| !key.contains('…'))
+        .map(|key| key.replace("Ctrl+", "Control+").replace("Super+", "Meta+"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for class in ["reference-search", "reference-compact-palette"] {
+        if let Some(button) = widget_with_class_any(root, class).and_downcast::<gtk4::Button>() {
+            button.set_tooltip_text(Some(&tooltip));
+            button.update_property(&[gtk4::accessible::Property::KeyShortcuts(
+                &accessible_shortcuts,
+            )]);
+        }
+    }
 }
 
 fn disabled(value: &str, description: &str) -> gtk4::Button {
@@ -2084,7 +2148,11 @@ pub(crate) fn install(
     let search_label = label("Search commands…", "reference-muted");
     search_label.set_hexpand(true);
     search.append(&search_label);
-    search.append(&label("Ctrl ⇧ P", "reference-shortcut"));
+    let shortcut = label("", "reference-shortcut");
+    shortcut.add_css_class("reference-palette-shortcut");
+    shortcut.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    shortcut.set_max_width_chars(22);
+    search.append(&shortcut);
     palette.set_child(Some(&search));
     palette.add_css_class("reference-search");
     palette.set_hexpand(false);
@@ -2099,11 +2167,44 @@ pub(crate) fn install(
     let toolbar_fill = gtk4::Box::new(Orientation::Horizontal, 0);
     toolbar_fill.set_hexpand(true);
     toolbar.append(&toolbar_fill);
+    let compact_palette = gtk4::Button::new();
+    compact_palette.set_child(Some(&vector_icon(
+        jterm_core::reference_icons::Icon::Search,
+        16,
+    )));
+    compact_palette.set_valign(gtk4::Align::Center);
+    compact_palette.set_focus_on_click(false);
+    compact_palette.add_css_class("reference-compact-palette");
+    compact_palette.update_property(&[gtk4::accessible::Property::Label("Open command center")]);
+    compact_palette.set_visible(false);
+    let wide_palette = palette.downgrade();
+    compact_palette.connect_clicked(move |_| {
+        if let Some(palette) = wide_palette.upgrade() {
+            palette.emit_clicked();
+        }
+    });
+    toolbar.append(&compact_palette);
+
     let modes = gtk4::Box::new(Orientation::Horizontal, 2);
     modes.add_css_class("reference-mode-switch");
     modes.set_valign(gtk4::Align::Start);
     modes.set_margin_top(token::MODE_CONTROL_TOP as i32);
     modes.set_height_request(token::MODE_CONTROL_HEIGHT as i32);
+    let compact_modes = gtk4::MenuButton::new();
+    compact_modes.set_child(Some(&vector_icon(
+        jterm_core::reference_icons::Icon::Terminal,
+        16,
+    )));
+    compact_modes.set_always_show_arrow(false);
+    compact_modes.set_valign(gtk4::Align::Center);
+    compact_modes.set_tooltip_text(Some("Terminal presentation"));
+    compact_modes.update_property(&[gtk4::accessible::Property::Label("Terminal presentation")]);
+    compact_modes.set_visible(false);
+    let mode_menu = gtk4::Popover::new();
+    mode_menu.add_css_class("forge-popup");
+    let mode_choices = gtk4::Box::new(Orientation::Vertical, 2);
+    mode_menu.set_child(Some(&mode_choices));
+    compact_modes.set_popover(Some(&mode_menu));
     let mut group: Option<gtk4::ToggleButton> = None;
     for (title, mode) in [("Block", TerminalMode::Block), ("Chat", TerminalMode::Chat)] {
         let button = gtk4::ToggleButton::with_label(title);
@@ -2140,8 +2241,27 @@ pub(crate) fn install(
             }
         });
         modes.append(&button);
+        let choice = gtk4::ToggleButton::with_label(title);
+        choice.add_css_class("flat");
+        button
+            .bind_property("active", &choice, "active")
+            .sync_create()
+            .build();
+        let full_control = button.downgrade();
+        let menu = mode_menu.downgrade();
+        choice.connect_clicked(move |choice| {
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+            if let Some(control) = full_control.upgrade() {
+                control.emit_clicked();
+                choice.set_active(control.is_active());
+            }
+        });
+        mode_choices.append(&choice);
     }
     toolbar.append(&modes);
+    toolbar.append(&compact_modes);
     sessions.set_valign(gtk4::Align::Center);
     toolbar.append(sessions);
     let inspector_toggle = gtk4::ToggleButton::new();
@@ -2305,8 +2425,12 @@ pub(crate) fn install(
             button.connect_clicked(move |_| {
                 if let (Some(ui), Some(page)) = (ui.upgrade(), page.upgrade()) {
                     if let Some(index) = ui.notebook.page_num(&page) {
-                        ui.notebook.set_current_page(Some(index));
-                        ui.focus_current_terminal();
+                        let already_visible = ui.terminal_workspace_visible()
+                            && ui.notebook.current_page() == Some(index);
+                        ui.activate_terminal_tab(index);
+                        if already_visible && !ui.search_bar.is_search_mode() {
+                            ui.focus_terminal_in_page(&page);
+                        }
                     }
                 }
                 if let Some(popup) = popup.upgrade() {
@@ -2488,6 +2612,11 @@ pub(crate) fn install(
     navigation_scroll.set_propagate_natural_height(false);
     navigation_scroll.set_vexpand(true);
     navigation_scroll.set_child(Some(&navigation_document));
+    super::tab_strip::install_sidebar_tab_reveal(
+        &ui.tab_strip,
+        &ui.notebook,
+        [&ui.tab_strip_scroll, &navigation_scroll],
+    );
     ui.sidebar.prepend(&navigation_scroll);
 
     let rail = gtk4::Box::new(Orientation::Vertical, 8);
@@ -2526,7 +2655,15 @@ pub(crate) fn install(
                 if let Some(ui) = ui.upgrade() {
                     match index {
                         1 => ui.toggle_navigation_files(),
-                        2 => ui.focus_current_terminal(),
+                        2 => {
+                            if ui.terminal_workspace_visible() && ui.notebook.n_pages() > 0 {
+                                ui.focus_current_terminal();
+                            } else if let Some(index) = ui.notebook.current_page() {
+                                ui.activate_terminal_tab(index);
+                            } else {
+                                ui.execute_action(crate::keybindings::Action::NewTab);
+                            }
+                        }
                         3 => ui.execute_action(crate::keybindings::Action::ToggleTasksPanel),
                         _ => palette.emit_clicked(),
                     }
@@ -2726,32 +2863,38 @@ pub(crate) fn install(
     }
     let chrome_for_dismiss = inspector_chrome.clone();
     let ui_for_dismiss = Rc::downgrade(ui);
-    navigation_scrim.connect_clicked(move |_| {
-        if let (Some(ui), Some(frame)) =
-            (ui_for_dismiss.upgrade(), chrome_for_dismiss.frame.upgrade())
-        {
-            chrome_for_dismiss.navigation_requested.set(false);
-            chrome_for_dismiss.sync(&ui, frame.width(), frame.height());
-            chrome_for_dismiss.restore_navigation_focus(&ui);
+    let dismiss_navigation = move || {
+        if !chrome_for_dismiss.navigation_actual.get() {
+            return false;
         }
+        let (Some(ui), Some(frame)) =
+            (ui_for_dismiss.upgrade(), chrome_for_dismiss.frame.upgrade())
+        else {
+            return false;
+        };
+        chrome_for_dismiss.navigation_requested.set(false);
+        chrome_for_dismiss.sync(&ui, frame.width(), frame.height());
+        chrome_for_dismiss.restore_navigation_focus(&ui);
+        true
+    };
+    let dismiss_from_scrim = dismiss_navigation.clone();
+    navigation_scrim.connect_clicked(move |_| {
+        dismiss_from_scrim();
+    });
+    // SearchEntry handles Escape itself and emits stop-search before the
+    // sidebar's bubbling controller can see the key.
+    let dismiss_from_filter = dismiss_navigation.clone();
+    ui.tab_search_entry.connect_stop_search(move |_| {
+        dismiss_from_filter();
     });
     // Bubble after Entry/TextView IM handling, scoped to the navigation subtree.
     let navigation_keys = gtk4::EventControllerKey::new();
     navigation_keys.set_propagation_phase(gtk4::PropagationPhase::Bubble);
-    let chrome_for_escape = inspector_chrome.clone();
-    let ui_for_escape = Rc::downgrade(ui);
     navigation_keys.connect_key_pressed(move |_, key, _, modifiers| {
         if key == gtk4::gdk::Key::Escape
             && modifiers.is_empty()
-            && chrome_for_escape.navigation_actual.get()
+            && dismiss_navigation()
         {
-            if let (Some(ui), Some(frame)) =
-                (ui_for_escape.upgrade(), chrome_for_escape.frame.upgrade())
-            {
-                chrome_for_escape.navigation_requested.set(false);
-                chrome_for_escape.sync(&ui, frame.width(), frame.height());
-                chrome_for_escape.restore_navigation_focus(&ui);
-            }
             return glib::Propagation::Stop;
         }
         glib::Propagation::Proceed
@@ -2826,6 +2969,8 @@ pub(crate) fn install(
     frame.set_measure_overlay(&observer, false);
     let ui_for_resize = Rc::downgrade(ui);
     let palette_for_resize = palette.clone();
+    let compact_palette_for_resize = compact_palette.clone();
+    let compact_modes_for_resize = compact_modes.clone();
     let path_for_resize = path.clone();
     let identity_for_resize = identity.downgrade();
     let modes_for_resize = modes.downgrade();
@@ -2841,12 +2986,56 @@ pub(crate) fn install(
             if ui.config.borrow().sidebar_visible { navigation_width as f32 } else { 0.0 },
             if chrome_for_resize.requested.get() == Some(false) { 0.0 } else { inspector_width as f32 });
         path_for_resize.set_visible(layout.inspector.is_some());
-        palette_for_resize.set_visible(width >= 1024);
+        let (visible_palette, hidden_palette) = if width >= 1024 {
+            (&palette_for_resize, &compact_palette_for_resize)
+        } else {
+            (&compact_palette_for_resize, &palette_for_resize)
+        };
+        visible_palette.set_visible(true);
+        if hidden_palette.has_focus() {
+            visible_palette.grab_focus();
+        }
+        hidden_palette.set_visible(false);
         if let Some(identity) = identity_for_resize.upgrade() {
             identity.set_visible(width >= 520);
         }
+        let compact_mode = width < 520;
         if let Some(modes) = modes_for_resize.upgrade() {
-            modes.set_visible(width >= 520);
+            if compact_modes_for_resize.is_visible() != compact_mode {
+                let focused = gtk4::prelude::RootExt::focus(&ui.window);
+                let owns_focus = |widget: &gtk4::Widget| {
+                    focused.as_ref().is_some_and(|focus| {
+                        super::pane_tree_edit::widget_is_within(focus, widget)
+                    })
+                };
+                if compact_mode {
+                    compact_modes_for_resize.set_visible(true);
+                    if owns_focus(modes.upcast_ref()) {
+                        compact_modes_for_resize.grab_focus();
+                    }
+                    modes.set_visible(false);
+                } else {
+                    modes.set_visible(true);
+                    let compact_had_focus = owns_focus(compact_modes_for_resize.upcast_ref());
+                    if let Some(popover) = compact_modes_for_resize.popover() {
+                        popover.popdown();
+                    }
+                    if compact_had_focus {
+                        let mut child = modes.first_child();
+                        while let Some(button) = child.and_downcast::<gtk4::ToggleButton>() {
+                            if button.is_active() {
+                                button.grab_focus();
+                                break;
+                            }
+                            child = button.next_sibling();
+                        }
+                    }
+                    compact_modes_for_resize.set_visible(false);
+                }
+            }
+        }
+        if let Some(dialog) = ui.command_palette_dialog.borrow().as_ref() {
+            super::command_palette::fit_palette_width(dialog, width);
         }
         palette_for_resize.set_width_request(if layout.inspector.is_some() { token::SEARCH_WIDTH as i32 } else { 180 });
         chrome_for_resize.sync(&ui, width, height);
@@ -2944,6 +3133,7 @@ pub(crate) fn install(
         }
     });
     main.append(&frame);
+    sync_palette_shortcut(ui);
     // Keep the reference navigation arrangement while retaining the legacy
     // persisted enum for older sessions and restoration code.
     ui.tab_placement.set(TabPlacement::Sidebar);
@@ -2989,6 +3179,7 @@ pub(crate) fn install(
         if let Some(footer) = footer_for_presentation.upgrade() {
             footer.set_visible(native_grid && legacy_tools_visible.get());
         }
+        sync_canvas_header(&ui, None);
         ui.reference_inspector.queue_allocate();
     });
     let refresh = refresh_presentation.clone();
@@ -3194,9 +3385,7 @@ pub(crate) fn install(
             if !workspace_window_visible(&ui.window) {
                 return;
             }
-            ui.refresh_pane_headers();
-            ui.refresh_tab_process_indicators();
-            ui.refresh_bottom_bar();
+            ui.refresh_terminal_chrome(true, true);
             context_on_show(true);
         });
     });

@@ -1180,6 +1180,7 @@ impl UiState {
 
         // Update keybindings
         *self.keybinding_map.borrow_mut() = new_keybindings;
+        super::reference_shell::sync_palette_shortcut(self);
 
         log::info!("Configuration reloaded from disk");
     }

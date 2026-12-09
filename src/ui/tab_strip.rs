@@ -3,6 +3,7 @@ use adw::prelude::*;
 use gtk4::glib;
 use gtk4::ToggleButton;
 use libadwaita as adw;
+use std::collections::HashSet;
 
 use super::pane_dnd::{tab_payload_can_split, PaneDragPayload, TabDragPayload};
 use super::tabs::notebook_page_named;
@@ -183,8 +184,8 @@ fn widget_pinned(widget: &gtk4::Widget) -> bool {
     }
 }
 
-// Top tabs keep terminal focus on activation, so GtkViewport's scroll-to-focus
-// cannot reveal them. Request native scrolling without changing focus or gestures.
+// Tabs keep terminal focus on activation, so GtkViewport's scroll-to-focus
+// cannot reveal them.
 fn reveal_strip_button(button: &ToggleButton) {
     let Some(strip) = button
         .parent()
@@ -203,6 +204,115 @@ fn reveal_strip_button(button: &ToggleButton) {
     };
     if button.is_mapped() && viewport.is_mapped() {
         viewport.scroll_to(button, None);
+    }
+}
+
+fn reveal_sidebar_tab(button: &ToggleButton) {
+    if !button.is_mapped() {
+        return;
+    }
+    // The tab strip sits inside the scrolling sidebar document. Measure both
+    // viewports before moving either and account for inner scrolling first.
+    let mut viewports = Vec::new();
+    let mut parent = button.parent();
+    while let Some(widget) = parent {
+        parent = widget.parent();
+        let Ok(viewport) = widget.downcast::<gtk4::Viewport>() else {
+            continue;
+        };
+        if let (Some(bounds), Some(adjustment)) =
+            (button.compute_bounds(&viewport), viewport.vadjustment())
+        {
+            if bounds.height() > 0.0 && adjustment.page_size() > 0.0 {
+                viewports.push((
+                    adjustment,
+                    f64::from(bounds.y()),
+                    f64::from(bounds.height()),
+                ));
+            }
+        }
+    }
+
+    let mut inner_scroll = 0.0;
+    for (adjustment, y, height) in viewports {
+        let page = adjustment.page_size();
+        let top = y - inner_scroll;
+        let bottom = top + height;
+        let shift = if height <= page {
+            0.0_f64.clamp(bottom - page, top)
+        } else if bottom <= 0.0 || top >= page {
+            top
+        } else {
+            0.0
+        };
+        let old = adjustment.value();
+        let upper = (adjustment.upper() - page).max(adjustment.lower());
+        let new = (old + shift).clamp(adjustment.lower(), upper);
+        if (new - old).abs() >= 0.5 {
+            adjustment.set_value(new);
+            inner_scroll += adjustment.value() - old;
+        }
+    }
+}
+
+pub(super) fn install_sidebar_tab_reveal(
+    strip: &gtk4::Box,
+    notebook: &gtk4::Notebook,
+    scrollers: [&gtk4::ScrolledWindow; 2],
+) {
+    let weak_strip = strip.downgrade();
+    let pending = Rc::new(Cell::new(false));
+    let reveal_active = Rc::new(move || {
+        let Some(strip) = weak_strip.upgrade() else {
+            return;
+        };
+        if !strip.is_mapped()
+            || strip.orientation() != gtk4::Orientation::Vertical
+            || pending.replace(true)
+        {
+            return;
+        }
+        let pending = pending.clone();
+        let after_layout = Cell::new(false);
+        strip.add_tick_callback(move |strip, _| {
+            if !after_layout.replace(true) {
+                return glib::ControlFlow::Continue;
+            }
+            pending.set(false);
+            if strip.orientation() == gtk4::Orientation::Vertical {
+                let mut child = strip.first_child();
+                while let Some(widget) = child {
+                    child = widget.next_sibling();
+                    if let Ok(button) = widget.downcast::<ToggleButton>() {
+                        if button.is_active() {
+                            reveal_sidebar_tab(&button);
+                            break;
+                        }
+                    }
+                }
+            }
+            glib::ControlFlow::Break
+        });
+    });
+    strip.connect_map({
+        let reveal_active = reveal_active.clone();
+        move |_| reveal_active()
+    });
+    // Use notebook selection: a pointer click can make its toggle active
+    // before Forge receives the page change.
+    notebook.connect_switch_page({
+        let reveal_active = reveal_active.clone();
+        move |_, _, _| reveal_active()
+    });
+    for scroll in scrollers {
+        let reveal_active = reveal_active.clone();
+        let page_size = Cell::new(scroll.vadjustment().page_size());
+        // Geometry can hide the active row. A value-only change is browsing.
+        scroll.vadjustment().connect_changed(move |adjustment| {
+            if page_size.replace(adjustment.page_size()) != adjustment.page_size() {
+                reveal_active();
+            }
+        });
     }
 }
 
@@ -493,24 +603,35 @@ impl UiState {
         self.refresh_sidebar_tab_mirror();
     }
 
-    fn tab_is_agent_session(&self, button: &ToggleButton) -> bool {
-        let Some(page) = notebook_page_named(&self.notebook, button.widget_name().as_str()) else {
-            return false;
-        };
-        let Some(node) = PaneNode::from_widget(&page) else {
+    fn bound_agent_panes(&self) -> HashSet<gtk4::Widget> {
+        self.agent_session_tabs
+            .borrow()
+            .values()
+            .filter_map(|pane| pane.upgrade())
+            .collect()
+    }
+
+    fn page_is_agent_session(page: &gtk4::Widget, bound: &HashSet<gtk4::Widget>) -> bool {
+        let Some(node) = PaneNode::from_widget(page) else {
             return false;
         };
         let leaves = node.leaves();
-        !leaves.is_empty()
-            && leaves.iter().all(|leaf| {
-                self.agent_session_tabs
-                    .borrow()
-                    .values()
-                    .any(|bound| bound.upgrade() == Some(leaf.root_widget()))
-            })
+        !leaves.is_empty() && leaves.iter().all(|leaf| bound.contains(&leaf.root_widget()))
     }
 
     pub(crate) fn apply_tab_filter(&self, query: &str) {
+        // Visit notebook pages once when there are hosted panes. Ordinary
+        // terminal tabs need no page lookup during a filter edit.
+        let bound = self.bound_agent_panes();
+        let hosted: HashSet<_> = if bound.is_empty() {
+            HashSet::new()
+        } else {
+            (0..self.notebook.n_pages())
+                .filter_map(|index| self.notebook.nth_page(Some(index)))
+                .filter(|page| Self::page_is_agent_session(page, &bound))
+                .map(|page| page.widget_name())
+                .collect()
+        };
         let mut child = self.tab_strip.first_child();
         while let Some(widget) = child {
             if let Ok(button) = widget.clone().downcast::<ToggleButton>() {
@@ -521,7 +642,7 @@ impl UiState {
                 }
                 .unwrap_or_default();
                 button.set_visible(
-                    !self.tab_is_agent_session(&button) && tab_title_matches(query, &title),
+                    !hosted.contains(&button.widget_name()) && tab_title_matches(query, &title),
                 );
             }
             child = widget.next_sibling();
@@ -538,14 +659,20 @@ impl UiState {
         let ui = self.clone();
         title.connect_notify_local(Some("label"), move |label, _| {
             label.set_tooltip_text(Some(label.text().as_str()));
-            button.set_visible(
-                !ui.tab_is_agent_session(&button)
-                    && tab_title_matches(filter.text().as_str(), label.text().as_str()),
-            );
+            let matches = tab_title_matches(filter.text().as_str(), label.text().as_str());
+            let hosted = if matches {
+                let bound = ui.bound_agent_panes();
+                !bound.is_empty()
+                    && notebook_page_named(&ui.notebook, button.widget_name().as_str())
+                        .is_some_and(|page| Self::page_is_agent_session(&page, &bound))
+            } else {
+                false
+            };
+            button.set_visible(matches && !hosted);
             // The mirror binds to this label for its text, but a filtered
             // tab appearing or disappearing is a visibility change it has to
             // be told about.
-            ui.refresh_sidebar_tab_mirror();
+            ui.refresh_sidebar_tab_title(button.widget_name().as_str());
         });
     }
 
@@ -778,7 +905,7 @@ impl UiState {
                     n.saturating_sub(1)
                 }
             };
-            self.notebook.set_current_page(Some(next));
+            self.activate_terminal_tab(next);
         }
     }
 
@@ -882,16 +1009,6 @@ impl UiState {
             return;
         }
 
-        // A selected zoomed page exposes only one leaf in the Notebook.
-        // Restore that target before gathering the confirmation details, so
-        // retained running siblings receive the same warning as visible panes.
-        // Unselected zooms and the captured selected-name set are untouched.
-        for tab_name in &selected {
-            if let Some(widget) = notebook_page_named(&self.notebook, tab_name) {
-                self.restore_zoom_before_close(&widget);
-            }
-        }
-
         let mut running = Vec::new();
         for tab_name in &selected {
             for page in 0..self.notebook.n_pages() {
@@ -903,7 +1020,7 @@ impl UiState {
                 }
                 let label = tab_display_title(&self.notebook, &page_widget)
                     .unwrap_or_else(|| format!("Tab {}", page + 1));
-                for process in Self::running_processes_in_widget(&page_widget) {
+                for process in self.running_processes_for_page(&page_widget) {
                     running.push(format!("{label} — {process}"));
                 }
                 break;
@@ -1285,18 +1402,8 @@ impl UiState {
         }
     }
 
-    /// Locate the connection-status dot inside a tab's strip button, if any.
-    fn find_conn_dot(&self, tab_num: u32) -> Option<gtk4::Widget> {
-        let btn = self.find_strip_button(&format!("tab-{}", tab_num))?;
-        let strip_box = btn.child()?;
-        let mut child = strip_box.first_child();
-        while let Some(c) = child {
-            if c.has_css_class("tab-conn-dot") {
-                return Some(c);
-            }
-            child = c.next_sibling();
-        }
-        None
+    fn find_conn_dot(&self, tab_num: u32) -> Option<gtk4::Label> {
+        tab_connection_indicator(&self.find_strip_button(&format!("tab-{tab_num}"))?)
     }
 
     /// Update the per-tab connection-status dot (yellow/green/red).
@@ -1305,12 +1412,27 @@ impl UiState {
             dot.remove_css_class("tab-connecting");
             dot.remove_css_class("tab-connected");
             dot.remove_css_class("tab-disconnected");
-            match status {
-                super::ConnStatus::Connecting => dot.add_css_class("tab-connecting"),
-                super::ConnStatus::Connected => dot.add_css_class("tab-connected"),
-                super::ConnStatus::Disconnected => dot.add_css_class("tab-disconnected"),
-            }
+            dot.remove_css_class("tab-reconnect-countdown");
+            let (class, tooltip) = match status {
+                super::ConnStatus::Connecting => ("tab-connecting", "Connecting"),
+                super::ConnStatus::Connected => ("tab-connected", "Connected"),
+                super::ConnStatus::Disconnected => ("tab-disconnected", "Disconnected"),
+            };
+            dot.add_css_class(class);
+            dot.set_text("●");
+            dot.set_tooltip_text(Some(tooltip));
             dot.set_visible(true);
+        }
+    }
+
+    /// Show retry timing in the connection indicator so filtering and privacy
+    /// continue to use the same tab title during the countdown.
+    pub(crate) fn set_tab_reconnect_countdown(&self, tab_num: u32, seconds: u64) {
+        if let Some(dot) = self.find_conn_dot(tab_num) {
+            dot.remove_css_class("tab-disconnected");
+            dot.add_css_class("tab-reconnect-countdown");
+            dot.set_text(&format!("Retry {seconds}s"));
+            dot.set_tooltip_text(Some(&format!("Reconnecting in {seconds}s")));
         }
     }
 
@@ -1321,29 +1443,35 @@ impl UiState {
             dot.remove_css_class("tab-connecting");
             dot.remove_css_class("tab-connected");
             dot.remove_css_class("tab-disconnected");
+            dot.remove_css_class("tab-reconnect-countdown");
             dot.set_visible(false);
         }
     }
 
-    /// Relabel a tab's strip button (used for the reconnect countdown).
+    /// Relabel a tab's strip button while respecting its title privacy.
     pub(crate) fn set_tab_strip_label(&self, tab_num: u32, text: &str) {
-        if let Some(btn) = self.find_strip_button(&format!("tab-{}", tab_num)) {
-            if let Some(strip_box) = btn.child() {
-                let mut child = strip_box.first_child();
-                while let Some(c) = child {
-                    if let Ok(label) = c.clone().downcast::<gtk4::Label>() {
-                        if !label.has_css_class("tab-conn-dot")
-                            && !label.has_css_class("tab-process-indicator")
-                        {
-                            label.set_text(text);
-                            return;
-                        }
-                    }
-                    child = c.next_sibling();
-                }
+        let name = format!("tab-{tab_num}");
+        let private = notebook_page_named(&self.notebook, &name)
+            .as_ref()
+            .and_then(tab_private_title_cell)
+            .is_some_and(|flag| flag.get());
+        if let Some(button) = self.find_strip_button(&name) {
+            if let Some(title) = unsafe { button.data::<gtk4::Label>("tab-title-label") } {
+                unsafe { title.as_ref() }.set_text(if private { "Private" } else { text });
             }
         }
     }
+}
+
+pub(super) fn tab_connection_indicator(button: &ToggleButton) -> Option<gtk4::Label> {
+    let mut child = button.child()?.first_child();
+    while let Some(widget) = child {
+        if widget.has_css_class("tab-conn-dot") {
+            return widget.downcast().ok();
+        }
+        child = widget.next_sibling();
+    }
+    None
 }
 
 /// Locate the pin icon (`tab-pin-icon`) inside a strip button's child box.
@@ -1478,7 +1606,7 @@ mod tests {
         assert!(!resolved_tab_pinned(false, false, &[false, false]));
     }
     #[test]
-    fn selected_close_restores_only_captured_targets_before_process_preflight() {
+    fn selected_close_preflights_captured_targets_without_restoring_zoom() {
         let source = include_str!("tab_strip.rs");
         let close = source
             .split_once("pub(crate) fn close_selected_tabs(&self)")
@@ -1490,17 +1618,15 @@ mod tests {
         let capture = close
             .find("let selected = self.selected_tabs.borrow().clone();")
             .unwrap();
-        let restore = close
-            .find("self.restore_zoom_before_close(&widget);")
-            .unwrap();
         let scan = close
-            .find("Self::running_processes_in_widget(&page_widget)")
+            .find("self.running_processes_for_page(&page_widget)")
             .unwrap();
         let prompt = close.find("Self::confirm_close_with_processes(").unwrap();
-        assert!(capture < restore && restore < scan && scan < prompt);
+        assert!(capture < scan && scan < prompt);
+        assert!(!close.contains("restore_zoom_before_close"));
         let preflight = &close[capture..scan];
         assert!(preflight.contains("for tab_name in &selected"));
-        assert!(preflight.contains("notebook_page_named(&self.notebook, tab_name)"));
+        assert!(preflight.contains("page_widget.widget_name().as_str() != tab_name"));
         assert_eq!(close.matches("self.selected_tabs.borrow()").count(), 1);
         let commit = close.split_once("let close_selected =").unwrap().1;
         assert!(commit.contains("for tab_name in &selected"));

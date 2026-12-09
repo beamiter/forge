@@ -255,6 +255,7 @@ struct SharedFind {
     terminal: Rc<super::shared_active::SharedActiveTerminal>,
     frame: jterm_gtk_view::FindFrame,
     hits: Rc<[jterm_gtk_view::FindMatch]>,
+    transcript_ranges: Option<Rc<[std::ops::Range<usize>]>>,
 }
 
 #[cfg(forge_shared_terminal)]
@@ -271,11 +272,24 @@ impl SharedFind {
                 budget.time_exhausted()
             })?;
         let mut hits = Vec::new();
+        let mut transcript_ranges =
+            (!screen_only && terminal.transcript().is_some()).then(Vec::new);
+        // The transcript snapshot searches from the viewport to the tail,
+        // then wraps to the prefix. Record the same hits in text-relative
+        // coordinates so a later viewport can recover the query's order.
+        let prefix_bytes = snapshot
+            .windows
+            .get(1)
+            .map_or(0, |prefix| prefix.text().len() + 1);
         let mut incomplete = snapshot.incomplete;
-        'windows: for window in snapshot.windows {
+        'windows: for (index, window) in snapshot.windows.into_iter().enumerate() {
             budget.consume_bytes(window.text().len());
             for found in expression.find_iter(window.text()) {
                 if let Some(hit) = window.match_at(found.range()) {
+                    if let Some(ranges) = &mut transcript_ranges {
+                        let offset = if index == 0 { prefix_bytes } else { 0 };
+                        ranges.push(offset + found.start()..offset + found.end());
+                    }
                     hits.push(hit);
                     if hits.len() == limit {
                         break 'windows;
@@ -292,9 +306,35 @@ impl SharedFind {
                 terminal,
                 frame: snapshot.frame,
                 hits: hits.into(),
+                transcript_ranges: transcript_ranges.map(Rc::from),
             },
             incomplete,
         ))
+    }
+
+    fn keep_transcript_order(&mut self, previous: &Self) -> bool {
+        let (Some(ranges), Some(previous)) =
+            (&mut self.transcript_ranges, &previous.transcript_ranges)
+        else {
+            return false;
+        };
+        let Some(first) = previous.first() else {
+            return false;
+        };
+        let Some(start) = ranges.iter().position(|range| range == first) else {
+            return false;
+        };
+        if ranges.len() != previous.len()
+            || !ranges[start..]
+                .iter()
+                .chain(&ranges[..start])
+                .eq(previous.iter())
+        {
+            return false;
+        }
+        Rc::make_mut(ranges).rotate_left(start);
+        Rc::make_mut(&mut self.hits).rotate_left(start);
+        true
     }
 }
 
@@ -2332,6 +2372,59 @@ impl TermView {
         self.step_find_with_refresh(direction, true)
     }
 
+    #[cfg(forge_shared_terminal)]
+    fn refresh_shared_find_after_resize(&self) -> bool {
+        let stamp = self.live_find_stamp();
+        let Some(terminal) = self.active.borrow().shared_active().cloned() else {
+            return false;
+        };
+        let (previous, pattern, count) = {
+            let state = self.find_state.borrow();
+            let (Some(previous), Some(pattern), Some(before), [surface]) = (
+                &state.shared,
+                &state.command_pattern,
+                &state.live_stamp,
+                state.surfaces.as_slice(),
+            ) else {
+                return false;
+            };
+            if state.invalidated
+                || state.capped
+                || !surface.is_live
+                || surface.block_id != 0
+                || state.searches_blocks != Some(true)
+                || !find_searches_blocks(self.bstate.get())
+                || !Rc::ptr_eq(&terminal, &previous.terminal)
+                || previous.transcript_ranges.is_none()
+                || before.contents_generation != stamp.contents_generation
+                || before.origin != stamp.origin
+                || (before.rows, before.columns) == (stamp.rows, stamp.columns)
+            {
+                return false;
+            }
+            (previous.clone(), pattern.clone(), surface.count)
+        };
+        let Some((mut refreshed, false)) = SharedFind::scan(
+            terminal,
+            false,
+            &pattern,
+            &mut FindScanBudget::new(),
+            FIND_MATCH_LIMIT,
+        ) else {
+            return false;
+        };
+        if refreshed.hits.len() != count
+            || !refreshed.keep_transcript_order(&previous)
+            || !refreshed.terminal.find_is_current(&refreshed.frame)
+        {
+            return false;
+        }
+        let mut state = self.find_state.borrow_mut();
+        state.shared = Some(refreshed);
+        state.live_stamp = Some(stamp);
+        true
+    }
+
     fn step_find_with_refresh(
         &self,
         direction: FindDirection,
@@ -2340,6 +2433,10 @@ impl TermView {
         // Invalidate before the one-hit/at-boundary shortcut: native output
         // can erase its selection or add hits without moving our old cursor.
         if !self.live_find_is_current() {
+            #[cfg(forge_shared_terminal)]
+            if allow_refresh && self.refresh_shared_find_after_resize() {
+                return self.step_find_with_refresh(direction, false);
+            }
             if allow_refresh && self.completed_find_cursor_is_current() {
                 let cursor = self.find_state.borrow().cursor;
                 if matches!(

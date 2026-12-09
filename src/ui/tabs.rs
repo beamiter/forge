@@ -85,6 +85,7 @@ struct RemoteLaunch {
     attempt: u32,
     profile_session_overridden: bool,
     plain_ssh_overlay: Option<super::remote_fs::FsExecutionOverlay>,
+    replacement: Option<gtk4::Widget>,
 }
 
 type TitleChangedCallback = Box<dyn Fn(&str)>;
@@ -118,12 +119,11 @@ fn tab_process_label(button: &ToggleButton) -> Option<Label> {
     }
 }
 
-fn tab_foreground_process(page: &gtk4::Widget) -> Option<String> {
-    PaneNode::from_widget(page).and_then(|node| {
-        node.leaves()
-            .into_iter()
-            .find_map(|leaf| leaf.foreground_process_name())
-    })
+fn tab_foreground_process(
+    page: &gtk4::Widget,
+    foreground: &mut dyn FnMut(&PaneLeaf) -> Option<String>,
+) -> Option<String> {
+    PaneNode::from_widget(page).and_then(|node| node.leaves().iter().find_map(foreground))
 }
 
 fn update_tab_process_label(label: &Label, process: Option<&str>) {
@@ -245,7 +245,7 @@ impl UiState {
                 let process = if private {
                     None
                 } else {
-                    tab_foreground_process(page)
+                    tab_foreground_process(page, &mut PaneLeaf::foreground_process_name)
                 };
                 update_tab_process_label(&process_label, process.as_deref());
             }
@@ -274,7 +274,10 @@ impl UiState {
     /// Refresh every tab's foreground-process badge from the single window
     /// heartbeat. Older code installed one permanent timer per tab, multiplying
     /// idle wakeups as a workspace grew.
-    pub(crate) fn refresh_tab_process_indicators(&self) {
+    pub(super) fn refresh_tab_process_indicators_with(
+        &self,
+        foreground: &mut dyn FnMut(&PaneLeaf) -> Option<String>,
+    ) {
         // Index Notebook pages once. Looking each button up with a fresh
         // linear page scan made this heartbeat quadratic in the tab count.
         let pages: HashMap<String, gtk4::Widget> = (0..self.notebook.n_pages())
@@ -294,7 +297,9 @@ impl UiState {
             let private = page
                 .and_then(tab_private_title_cell)
                 .is_some_and(|flag| flag.get());
-            let process = page.filter(|_| !private).and_then(tab_foreground_process);
+            let process = page
+                .filter(|_| !private)
+                .and_then(|page| tab_foreground_process(page, foreground));
             update_tab_process_label(&label, process.as_deref());
         }
     }
@@ -307,11 +312,30 @@ impl UiState {
                 .nth_page(Some(index))
                 .is_some_and(|page| page.widget_name().as_str() == name)
             {
-                self.notebook.set_current_page(Some(index));
-                self.sync_tab_strip_active(Some(index));
+                self.activate_terminal_tab(index);
                 break;
             }
         }
+    }
+
+    /// Explicit tab navigation also works when this page is already selected
+    /// in the hidden Notebook under another workspace.
+    pub(super) fn activate_terminal_tab(&self, index: u32) {
+        if self.notebook.current_page() != Some(index) {
+            self.notebook.set_current_page(Some(index));
+        } else if !self.terminal_workspace_visible() {
+            if let Some(page) = self.notebook.nth_page(Some(index)) {
+                self.show_terminal_workspace();
+                if self.search_bar.is_search_mode() {
+                    self.search_apply_in_page(&page);
+                    self.search_entry.grab_focus();
+                } else {
+                    self.focus_terminal_in_page(&page);
+                }
+                self.clear_tab_indicators(page.widget_name().as_str());
+            }
+        }
+        self.sync_tab_strip_active(Some(index));
     }
 
     fn make_tab_strip_button_keyboard_accessible(
@@ -367,7 +391,7 @@ impl UiState {
         }
     }
 
-    pub(super) fn restore_zoom_before_close(&self, target: &gtk4::Widget) {
+    pub(crate) fn restore_zoom_before_close(&self, target: &gtk4::Widget) {
         let state = {
             let mut slot = self.zoom_state.borrow_mut();
             let belongs_to_zoom = slot.as_ref().is_some_and(|state| {
@@ -383,11 +407,30 @@ impl UiState {
         if let Some(state) = state {
             let root = self.window.upcast_ref::<gtk4::Root>();
             let focus = root.focus();
-            let _ = restore_zoomed_leaf_preserving_selection(&self.notebook, &state.swap);
-            restore_surviving_focus(root, focus.as_ref());
+            self.while_closing_terminal(|| {
+                restore_zoomed_leaf_preserving_selection(&self.notebook, &state.swap)
+            });
+            self.restore_focus_after_close(focus.as_ref());
             self.sync_tab_strip_active(None);
             self.refresh_pane_headers();
         }
+    }
+
+    fn while_closing_terminal<T>(&self, edit: impl FnOnce() -> T) -> T {
+        let previous = self.terminal_close_in_progress.replace(true);
+        let result = edit();
+        self.terminal_close_in_progress.set(previous);
+        result
+    }
+
+    fn restore_focus_after_close(&self, focus: Option<&gtk4::Widget>) -> bool {
+        if !restore_surviving_focus(self.window.upcast_ref(), focus) {
+            return false;
+        }
+        // Notebook page replacement can queue terminal focus even after GTK
+        // returns to the same page. The surviving focus owns the keyboard.
+        self.invalidate_tab_focus_requests();
+        true
     }
 
     /// Resolve a descendant/controller widget to the actual Notebook page.
@@ -414,12 +457,16 @@ impl UiState {
         None
     }
 
-    pub(crate) fn running_processes_in_widget(widget: &gtk4::Widget) -> Vec<String> {
+    pub(super) fn running_processes_for_page(&self, widget: &gtk4::Widget) -> Vec<String> {
+        let zoom = self.zoom_state.borrow();
+        let swap = zoom.as_ref().map(|state| &state.swap);
         #[cfg(forge_shared_terminal)]
-        if let Some(session) = super::shared_terminal::SharedTerminal::from_page(widget) {
-            return session.close_blocker().into_iter().collect();
+        if !swap.is_some_and(|swap| &swap.zoomed_page == widget) {
+            if let Some(session) = super::shared_terminal::SharedTerminal::from_page(widget) {
+                return session.close_blocker().into_iter().collect();
+            }
         }
-        if let Some(node) = PaneNode::from_widget(widget) {
+        if let Some(node) = PaneNode::from_notebook_page(widget, swap) {
             return node
                 .leaves()
                 .into_iter()
@@ -455,18 +502,12 @@ impl UiState {
         }
     }
 
-    fn running_process_summary_in_widget(widget: &gtk4::Widget) -> Option<String> {
-        let running = Self::running_processes_in_widget(widget);
-        (!running.is_empty()).then(|| running.join("\n"))
-    }
-
     /// Summarise every foreground non-shell process in the window. This is
     /// intentionally independent of session-restorability: editors, pagers and
     /// arbitrary commands all deserve a close confirmation even when they
     /// cannot be replayed on startup.
-    pub(crate) fn running_process_summary_for_notebook(
-        notebook: &gtk4::Notebook,
-    ) -> Option<String> {
+    pub(crate) fn running_process_summary_for_notebook(&self) -> Option<String> {
+        let notebook = &self.notebook;
         let mut running = Vec::new();
         for page in 0..notebook.n_pages() {
             let Some(widget) = notebook.nth_page(Some(page)) else {
@@ -474,7 +515,7 @@ impl UiState {
             };
             let tab_name =
                 tab_display_title(notebook, &widget).unwrap_or_else(|| format!("Tab {}", page + 1));
-            for process in Self::running_processes_in_widget(&widget) {
+            for process in self.running_processes_for_page(&widget) {
                 running.push(format!("{tab_name} — {process}"));
             }
         }
@@ -489,11 +530,12 @@ impl UiState {
     }
 
     pub(crate) fn remove_tab_by_widget(&self, widget: &gtk4::Widget) {
-        self.restore_zoom_before_close(widget);
         let page_widget = self
             .notebook_page_for_widget(widget)
             .unwrap_or_else(|| widget.clone());
-        if let Some(process_info) = Self::running_process_summary_in_widget(&page_widget) {
+        let running = self.running_processes_for_page(&page_widget);
+        if !running.is_empty() {
+            let process_info = running.join("\n");
             let ui_state = self.clone();
             glib::MainContext::default().spawn_local(async move {
                 if Self::confirm_close_tab_with_process(&ui_state.window, &process_info).await {
@@ -566,9 +608,14 @@ impl UiState {
                     == Some(page)
             });
 
-        if let Some(sibling) = detach_leaf_and_promote(&self.notebook, &leaf_root) {
+        if let Some(sibling) =
+            self.while_closing_terminal(|| detach_leaf_and_promote(&self.notebook, &leaf_root))
+        {
             let _detached = PaneLeaf::detach_from(&leaf_root);
-            if !restore_surviving_focus(root, focus.as_ref()) && target_was_active {
+            if !self.restore_focus_after_close(focus.as_ref())
+                && target_was_active
+                && self.terminal_workspace_visible()
+            {
                 if let Some(node) = PaneNode::from_widget(&sibling) {
                     node.grab_focus();
                 }
@@ -638,13 +685,13 @@ impl UiState {
         }
 
         if let Some(page_num) = self.notebook.page_num(&widget) {
-            self.notebook.remove_page(Some(page_num));
+            self.while_closing_terminal(|| self.notebook.remove_page(Some(page_num)));
         }
         for leaf in pane_leaves {
             let _detached = PaneLeaf::detach_from(&leaf.root_widget());
         }
 
-        if self.notebook.n_pages() == 0 {
+        if self.notebook.n_pages() == 0 && self.terminal_workspace_visible() {
             // Route the last-tab path through the window close handler so it
             // synchronously publishes an empty snapshot before the process
             // quits. Direct destroy could race the deferred page-removed save
@@ -653,7 +700,10 @@ impl UiState {
         } else {
             self.sync_tab_strip_active(None);
             self.sync_tab_bar_visibility();
-            if !restore_surviving_focus(root, focus.as_ref()) && target_was_active {
+            if !self.restore_focus_after_close(focus.as_ref())
+                && target_was_active
+                && self.terminal_workspace_visible()
+            {
                 self.focus_current_terminal();
             }
         }
@@ -688,20 +738,21 @@ impl UiState {
         let Some(page_widget) = self.notebook.nth_page(Some(page_num)) else {
             return;
         };
-        // Capture the intended controller before any zoom restoration can
-        // replace a Notebook page or emit focus/switch notifications.
+        // A zoom swap displays one leaf but retains its split for close.
         let leaf = PaneNode::from_widget(&page_widget).and_then(|node| node.active_leaf());
         let target = leaf.as_ref().map_or(page_widget, PaneLeaf::root_widget);
         if crate::vim9_ide::request_embedded_close(&target) {
             return;
         }
-        self.restore_zoom_before_close(&target);
         if let Some(leaf) = leaf {
             let leaf_root = leaf.root_widget();
-            if leaf_root
+            let in_split = leaf_root
                 .parent()
                 .is_some_and(|parent| parent.is::<gtk4::Paned>())
-            {
+                || self.zoom_state.borrow().as_ref().is_some_and(|state| {
+                    state.swap.zoomed_page == leaf_root
+                });
+            if in_split {
                 let pending_remote = leaf.is_remote()
                     && tab_num_for_widget(&leaf_root).is_some_and(|tab_num| {
                         self.tab_connections
@@ -1122,18 +1173,7 @@ impl UiState {
             ) {
                 return;
             }
-            ui_for_release.clear_tab_selection();
-            for index in 0..ui_for_release.notebook.n_pages() {
-                if ui_for_release
-                    .notebook
-                    .nth_page(Some(index))
-                    .is_some_and(|page| page.widget_name().as_str() == name_for_release)
-                {
-                    ui_for_release.notebook.set_current_page(Some(index));
-                    ui_for_release.sync_tab_strip_active(Some(index));
-                    break;
-                }
-            }
+            ui_for_release.activate_tab_named(&name_for_release);
         });
         button.add_controller(select);
 
@@ -1404,15 +1444,21 @@ impl UiState {
         button.add_css_class("flat");
         button.set_widget_name(&name);
         button.set_hexpand(true);
+        button.set_focus_on_click(false);
         button.set_child(Some(&label));
         unsafe { button.set_data("tab-title-label", label.clone()) };
         self.track_tab_title_for_filter(&button, &label);
-        let notebook = self.notebook.downgrade();
+        let ui = self.clone();
         let weak_page = page.downgrade();
         button.connect_clicked(move |_| {
-            if let (Some(notebook), Some(page)) = (notebook.upgrade(), weak_page.upgrade()) {
-                notebook.set_current_page(notebook.page_num(&page));
-                if let Some(session) = SharedTerminal::from_page(&page) {
+            if let Some((page, index)) = weak_page
+                .upgrade()
+                .and_then(|page| ui.notebook.page_num(&page).map(|index| (page, index)))
+            {
+                ui.activate_terminal_tab(index);
+                if let Some(session) =
+                    SharedTerminal::from_page(&page).filter(|_| !ui.search_bar.is_search_mode())
+                {
                     session.focus();
                 }
             }
@@ -1630,7 +1676,7 @@ impl UiState {
 
     /// Open a new tab connecting to a saved remote host over ssh.
     pub(crate) fn connect_remote(&self, host: &crate::config::RemoteHost) -> Option<PaneLeaf> {
-        self.connect_remote_with_attempt(host, 0, false)
+        self.connect_remote_with_attempt(host, 0, false, None)
     }
 
     /// Open an observed, memory-only target as ordinary interactive SSH. It
@@ -1652,7 +1698,7 @@ impl UiState {
                 return None;
             }
         };
-        self.connect_plain_ssh_with_attempt(&host, overlay, 0)
+        self.connect_plain_ssh_with_attempt(&host, overlay, 0, None)
     }
 
     fn connect_plain_ssh_with_attempt(
@@ -1660,6 +1706,7 @@ impl UiState {
         host: &crate::config::RemoteHost,
         overlay: &super::remote_fs::FsExecutionOverlay,
         attempt: u32,
+        replacement: Option<&gtk4::Widget>,
     ) -> Option<PaneLeaf> {
         let argv = match super::remote_fs::plain_interactive_ssh_argv_for_host(host, overlay) {
             Ok(argv) => argv,
@@ -1683,6 +1730,7 @@ impl UiState {
                 attempt,
                 profile_session_overridden: false,
                 plain_ssh_overlay: Some(overlay.clone()),
+                replacement: replacement.cloned(),
             }),
             terminal_mode,
             task: None,
@@ -1696,6 +1744,7 @@ impl UiState {
         host: &crate::config::RemoteHost,
         attempt: u32,
         profile_session_overridden: bool,
+        replacement: Option<&gtk4::Widget>,
     ) -> Option<PaneLeaf> {
         self.launch_remote(
             host,
@@ -1703,6 +1752,7 @@ impl UiState {
             None,
             Some(host.name.clone()),
             profile_session_overridden,
+            replacement,
         )
     }
 
@@ -1715,7 +1765,7 @@ impl UiState {
         session_id: String,
         tab_name: Option<String>,
     ) -> Option<gtk4::Widget> {
-        self.launch_remote(host, 0, Some(session_id), tab_name, true)
+        self.launch_remote(host, 0, Some(session_id), tab_name, true, None)
             .map(|leaf| leaf.root_widget())
     }
 
@@ -1726,6 +1776,7 @@ impl UiState {
         session_id: Option<String>,
         tab_name: Option<String>,
         profile_session_overridden: bool,
+        replacement: Option<&gtk4::Widget>,
     ) -> Option<PaneLeaf> {
         let argv = match crate::config::checked_remote_argv(host) {
             Ok(argv) => argv,
@@ -1752,6 +1803,7 @@ impl UiState {
                 attempt,
                 profile_session_overridden,
                 plain_ssh_overlay: None,
+                replacement: replacement.cloned(),
             }),
             terminal_mode,
             task: None,
@@ -1848,7 +1900,7 @@ impl UiState {
         let ui = self.clone();
         let remaining = Rc::new(Cell::new(delay));
         let dead_terminal = PaneLeaf::from_widget(&dead_leaf).map(|leaf| leaf.focus_widget());
-        self.set_tab_strip_label(tab_num, &format!("{} — reconnect {}s", host.name, delay));
+        self.set_tab_reconnect_countdown(tab_num, delay);
 
         glib::timeout_add_seconds_local(1, move || {
             if ui.quit_draining.get() {
@@ -1903,10 +1955,7 @@ impl UiState {
             let left = remaining.get();
             if left > 1 {
                 remaining.set(left - 1);
-                ui.set_tab_strip_label(
-                    current_tab_num,
-                    &format!("{} — reconnect {}s", host.name, left - 1),
-                );
+                ui.set_tab_reconnect_countdown(current_tab_num, left - 1);
                 return glib::ControlFlow::Continue;
             }
             ui.do_reconnect(
@@ -1933,31 +1982,42 @@ impl UiState {
         plain_ssh_overlay: Option<&super::remote_fs::FsExecutionOverlay>,
     ) {
         let dead_name = format!("tab-{}", dead_tab_num);
-        let dead_idx = (0..self.notebook.n_pages()).find(|&i| {
-            self.notebook
-                .nth_page(Some(i))
-                .map(|w| w.widget_name() == dead_name)
-                .unwrap_or(false)
-        });
-        let Some(dead_idx) = dead_idx else {
+        let Some(dead_page) = notebook_page_named(&self.notebook, &dead_name) else {
             self.tab_connections.borrow_mut().remove(&dead_tab_num);
             return;
         };
+        let was_current = self
+            .notebook
+            .current_page()
+            .and_then(|index| self.notebook.nth_page(Some(index)))
+            .as_ref()
+            == Some(&dead_page);
+        let focus = self.window.upcast_ref::<gtk4::Root>().focus();
 
-        // Insert the replacement right after the dead page.
-        self.notebook.set_current_page(Some(dead_idx));
-        if let Some(overlay) = plain_ssh_overlay {
-            self.connect_plain_ssh_with_attempt(host, overlay, attempt);
+        let replacement = if let Some(overlay) = plain_ssh_overlay {
+            self.connect_plain_ssh_with_attempt(host, overlay, attempt, Some(&dead_page))
         } else {
-            self.connect_remote_with_attempt(host, attempt, profile_session_overridden);
-        }
-
-        // Remove the now-stale dead page (still at dead_idx); position is preserved.
-        self.tab_connections.borrow_mut().remove(&dead_tab_num);
-        if let Some(dead_widget) = self.notebook.nth_page(Some(dead_idx)) {
-            if dead_widget.widget_name() == dead_name {
-                self.remove_tab_by_widget_internal(&dead_widget);
+            self.connect_remote_with_attempt(
+                host,
+                attempt,
+                profile_session_overridden,
+                Some(&dead_page),
+            )
+        };
+        let Some(replacement) = replacement else {
+            return;
+        };
+        if was_current {
+            if let Some(index) = self.notebook.page_num(&replacement.root_widget()) {
+                self.while_closing_terminal(|| self.notebook.set_current_page(Some(index)));
             }
+        }
+        self.remove_tab_by_widget_internal(&dead_page);
+        if !self.restore_focus_after_close(focus.as_ref())
+            && was_current
+            && self.terminal_workspace_visible()
+        {
+            replacement.grab_focus();
         }
     }
 
@@ -1981,6 +2041,13 @@ impl UiState {
             task,
         } = launch;
         let tab_num = self.tab_counter.get();
+        let replacement = remote
+            .as_ref()
+            .and_then(|remote| remote.replacement.as_ref());
+        let pinned = replacement.is_some_and(|page| self.tab_page_is_pinned(page));
+        let tab_name = replacement
+            .and_then(|page| custom_tab_title(&self.notebook, page))
+            .or(tab_name);
 
         // Generate or reuse session ID for jsh session persistence
         let sid = session_id
@@ -2379,7 +2446,11 @@ impl UiState {
         };
         let label = Label::new(Some(&label_text));
         let custom_title = Rc::new(Cell::new(is_custom));
-        let private_title = Rc::new(Cell::new(false));
+        let private_title = Rc::new(Cell::new(
+            replacement
+                .and_then(tab_private_title_cell)
+                .is_some_and(|private| private.get()),
+        ));
         label.set_xalign(0.0);
         label.set_hexpand(true);
         label.set_width_chars(24);
@@ -2580,6 +2651,9 @@ impl UiState {
         attach_tab_custom_title_cell(&term_wrapper_widget, custom_title.clone());
         attach_tab_private_title_cell(&term_wrapper_widget, private_title.clone());
         view_type.attach_to(&term_wrapper_widget);
+        if pinned {
+            Self::set_tab_page_pinned(&term_wrapper_widget, true);
+        }
         view_type.set_session_id(&sid);
         view_type.set_remote(is_remote);
         if let Some(remote) = remote.as_ref() {
@@ -2600,20 +2674,29 @@ impl UiState {
             }
         });
 
-        // Add to notebook right after the current tab when possible.
-        let page_num = if let Some(current_page) = self.notebook.current_page() {
+        // A reconnect takes the old tab's position without activating it.
+        let predecessor = replacement
+            .and_then(|page| self.notebook.page_num(page))
+            .or_else(|| self.notebook.current_page());
+        let page_num = if let Some(current_page) = predecessor {
             self.notebook
                 .insert_page(&term_wrapper, Some(&tab_box), Some(current_page + 1))
         } else {
             self.notebook.append_page(&term_wrapper, Some(&tab_box))
         };
         self.notebook.set_tab_reorderable(&term_wrapper, true);
-        self.notebook.set_current_page(Some(page_num));
+        if replacement.is_none() {
+            self.notebook.set_current_page(Some(page_num));
+        }
         // Force tabs hidden — GTK may re-show them after page insertion
         self.notebook.set_show_tabs(false);
 
         // Create tab strip toggle button
-        let strip_label = Label::new(Some(&label_text));
+        let strip_label = Label::new(Some(if private_title.get() {
+            "Private"
+        } else {
+            &label_text
+        }));
         strip_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         strip_label.set_hexpand(true);
         strip_label.set_xalign(0.0);
@@ -2634,7 +2717,7 @@ impl UiState {
         let pin_icon = gtk4::Image::new();
         pin_icon.set_icon_name(Some("bookmark-symbolic"));
         pin_icon.add_css_class("tab-pin-icon");
-        pin_icon.set_visible(false); // Hidden by default
+        pin_icon.set_visible(pinned);
 
         // Connection-status dot (remote tabs only): yellow→green→red.
         let conn_dot = Label::new(Some("\u{25CF}"));
@@ -2664,7 +2747,22 @@ impl UiState {
         self.track_tab_title_for_filter(&strip_btn, &strip_label);
         strip_btn.add_css_class("tab-strip-btn");
         strip_btn.add_css_class("flat");
-        strip_btn.set_active(true); // new tab is current
+        strip_btn.set_active(replacement.is_none());
+        if pinned {
+            strip_btn.add_css_class("tab-pinned");
+        }
+        if let Some(page) = replacement {
+            let old_name = page.widget_name();
+            if let Some(selected) = self
+                .selected_tabs
+                .borrow_mut()
+                .iter_mut()
+                .find(|name| name.as_str() == old_name.as_str())
+            {
+                *selected = term_wrapper.widget_name().to_string();
+                strip_btn.add_css_class("tab-selected");
+            }
+        }
         strip_btn.set_hexpand(true); // Fill sidebar width
 
         // Show close icon on hover, hide on leave
@@ -3161,18 +3259,7 @@ impl UiState {
             ) {
                 return;
             }
-            ui_for_release.clear_tab_selection();
-            for index in 0..ui_for_release.notebook.n_pages() {
-                if ui_for_release
-                    .notebook
-                    .nth_page(Some(index))
-                    .is_some_and(|page| page.widget_name().as_str() == tab_name_for_release)
-                {
-                    ui_for_release.notebook.set_current_page(Some(index));
-                    ui_for_release.sync_tab_strip_active(Some(index));
-                    break;
-                }
-            }
+            ui_for_release.activate_tab_named(&tab_name_for_release);
         });
         strip_btn.add_controller(click_gesture);
 
@@ -3215,10 +3302,12 @@ impl UiState {
         self.apply_tab_filter(self.tab_search_entry.text().as_str());
 
         // Deactivate all other strip buttons
-        self.sync_tab_strip_active(Some(page_num));
+        self.sync_tab_strip_active(replacement.is_none().then_some(page_num));
         self.sync_tab_bar_visibility();
 
-        view_type.grab_focus();
+        if replacement.is_none() {
+            view_type.grab_focus();
+        }
         view_type
     }
 

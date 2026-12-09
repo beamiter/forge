@@ -56,7 +56,14 @@ pub(crate) enum Accept {
     Action(Action),
     TypeCommand(String),
     AskAi(String),
-    RunWorkflow(PathBuf),
+    PrepareWorkflow(PathBuf),
+    Unavailable,
+}
+
+impl Accept {
+    pub(crate) fn is_available(&self) -> bool {
+        !matches!(self, Self::Unavailable)
+    }
 }
 
 /// One immutable history row captured when the palette opens. Keeping this
@@ -153,7 +160,7 @@ pub(crate) fn gather(
                         searchable
                     }),
                     right: (!tag_text.is_empty()).then(|| format!(":{tag_text}")),
-                    accept: Accept::RunWorkflow(source_path),
+                    accept: Accept::PrepareWorkflow(source_path),
                 },
                 &mut entries,
             );
@@ -186,7 +193,7 @@ pub(crate) fn gather(
             }),
             right: Some("?".to_string()),
             accept: if text.is_empty() || too_large {
-                Accept::TypeCommand(String::new())
+                Accept::Unavailable
             } else {
                 Accept::AskAi(text.to_string())
             },
@@ -418,15 +425,20 @@ mod tests {
     }
 
     #[test]
-    fn oversized_ai_queries_are_not_activatable() {
-        let query = Query {
-            mode: PaletteMode::Ai,
-            text: "x".repeat(MAX_AI_QUERY_BYTES + 1),
-        };
-        let entries = gather(&query, &KeybindingMap::from_defaults(), &[], &[], 10);
+    fn ai_guidance_is_not_activatable() {
+        for (text, guidance) in [
+            (String::new(), "Type a natural-language request"),
+            ("x".repeat(MAX_AI_QUERY_BYTES + 1), "too large"),
+        ] {
+            let query = Query {
+                mode: PaletteMode::Ai,
+                text,
+            };
+            let entries = gather(&query, &KeybindingMap::from_defaults(), &[], &[], 10);
 
-        assert!(entries[0].label.contains("too large"));
-        assert!(matches!(&entries[0].accept, Accept::TypeCommand(text) if text.is_empty()));
+            assert!(entries[0].label.contains(guidance));
+            assert!(!entries[0].accept.is_available());
+        }
     }
 
     /// A workflow row is addressed by the file it came from, not by its index
@@ -461,7 +473,7 @@ mod tests {
         assert_eq!(entries[0].label, "\u{2699} Deploy");
         assert_eq!(entries[0].right.as_deref(), Some(":ops"));
         assert!(
-            matches!(&entries[0].accept, Accept::RunWorkflow(path) if path == std::path::Path::new("/w/deploy.toml"))
+            matches!(&entries[0].accept, Accept::PrepareWorkflow(path) if path == std::path::Path::new("/w/deploy.toml"))
         );
     }
 

@@ -5,6 +5,10 @@ use gtk4::prelude::{Cast, CastNone, WidgetExt};
 use libadwaita::prelude::{AdwDialogExt, AlertDialogExt, AlertDialogExtManual};
 
 impl UiState {
+    pub(crate) fn terminal_workspace_visible(&self) -> bool {
+        self.workspace_stack.visible_child_name().as_deref() == Some("terminal")
+    }
+
     pub(crate) fn show_terminal_workspace(&self) {
         self.agent_tasks.borrow_mut().panel_visible = false;
         self.ai_panel_visible.set(false);

@@ -134,6 +134,102 @@ fn measure(widget: &impl IsA<gtk::Widget>) -> (i32, i32, i32, i32, i32, i32) {
 }
 
 #[test]
+#[ignore = "requires an isolated GTK display"]
+fn sidebar_reveals_active_tab_through_nested_viewports() {
+    gtk::init().expect("GTK display");
+    let strip = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let buttons: Vec<_> = (1..=24)
+        .map(|number| {
+            let button = ToggleButton::with_label(&format!("Session {number}"));
+            button.set_height_request(30);
+            strip.append(&button);
+            button
+        })
+        .collect();
+    let inner = ScrolledWindow::new();
+    inner.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    inner.set_height_request(152);
+    inner.set_child(Some(&strip));
+    let document = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let workspace = Label::new(Some("Workspace"));
+    workspace.set_height_request(360);
+    document.append(&workspace);
+    document.append(&inner);
+    let outer = ScrolledWindow::new();
+    outer.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    outer.set_vexpand(true);
+    outer.set_child(Some(&document));
+    let notebook = gtk::Notebook::new();
+    for _ in &buttons {
+        notebook.append_page(&Label::new(None), None::<&gtk::Widget>);
+    }
+    notebook.connect_switch_page({
+        let strip = strip.clone();
+        move |_, _, index| super::tab_strip::sync_strip_buttons_active(&strip, index)
+    });
+    super::tab_strip::sync_strip_buttons_active(&strip, 0);
+    super::tab_strip::install_sidebar_tab_reveal(&strip, &notebook, [&inner, &outer]);
+
+    let entry = gtk::Entry::new();
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(&entry);
+    root.append(&outer);
+    let window = gtk::Window::builder()
+        .default_width(420)
+        .default_height(300)
+        .child(&root)
+        .build();
+    window.present();
+    entry.grab_focus();
+    settle();
+
+    let assert_visible = |button: &ToggleButton| {
+        for scroller in [&inner, &outer] {
+            let viewport = scroller.child().and_downcast::<gtk::Viewport>().unwrap();
+            let bounds = button.compute_bounds(&viewport).unwrap();
+            assert!(
+                bounds.y() >= -1.0
+                    && bounds.y() + bounds.height() <= viewport.height() as f32 + 1.0,
+                "{bounds:?} is outside the {} px viewport",
+                viewport.height(),
+            );
+        }
+    };
+    outer.vadjustment().set_value(0.0);
+    // GtkToggleButton can set its active state before a click selects the page.
+    buttons[23].set_active(true);
+    notebook.set_current_page(Some(23));
+    settle();
+    assert_visible(&buttons[23]);
+
+    inner.vadjustment().set_value(0.0);
+    outer.vadjustment().set_value(0.0);
+    super::tab_strip::sync_strip_buttons_active(&strip, 23);
+    settle();
+    assert_eq!(inner.vadjustment().value(), 0.0);
+    assert_eq!(outer.vadjustment().value(), 0.0);
+
+    notebook.set_current_page(Some(12));
+    settle();
+    assert_visible(&buttons[12]);
+    inner.vadjustment().set_value(0.0);
+    outer.vadjustment().set_value(0.0);
+    // Both viewports resize before the next frame. The middle row avoids
+    // masking a duplicate scroll at the end of the adjustment range.
+    inner.set_height_request(92);
+    window.set_default_size(420, 244);
+    settle();
+    settle();
+    assert_visible(&buttons[12]);
+    assert!(
+        gtk::prelude::RootExt::focus(&window).is_some_and(|focus| focus
+            == *entry.upcast_ref::<gtk::Widget>()
+            || focus.is_ancestor(&entry))
+    );
+    window.destroy();
+}
+
+#[test]
 #[ignore = "requires isolated hosted GTK display; never run in restricted cloud executor"]
 fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
     gtk::init().expect("GTK display");

@@ -1874,6 +1874,28 @@ fn scroll_dialog_row_into_view(list: &ListBox, row: &gtk4::ListBoxRow) {
     }
 }
 
+pub(super) fn reveal_dialog_selection(list: &ListBox, row: &gtk4::ListBoxRow) {
+    scroll_dialog_row_into_view(list, row);
+
+    // GTK ticks run before layout. After filtering, one complete frame
+    // gives the selected row its new position without shifting entry focus.
+    let selected = row.downgrade();
+    let after_first_layout = Cell::new(false);
+    list.add_tick_callback(move |list, _| {
+        let Some(row) = selected
+            .upgrade()
+            .filter(|row| row.is_visible() && list.selected_row().as_ref() == Some(row))
+        else {
+            return glib::ControlFlow::Break;
+        };
+        if !after_first_layout.replace(true) {
+            return glib::ControlFlow::Continue;
+        }
+        scroll_dialog_row_into_view(list, &row);
+        glib::ControlFlow::Break
+    });
+}
+
 fn substitute_preview_placeholders(template: &str, bindings: &[(&str, &str)]) -> String {
     let bytes = template.as_bytes();
     let mut out = String::with_capacity(template.len());
@@ -2910,7 +2932,7 @@ impl UiState {
     }
 
     pub(crate) fn toggle_sidebar(&self) {
-        if super::reference_shell::toggle_navigation_drawer_if_compact(self) {
+        if super::reference_shell::toggle_navigation_drawer_if_compact(self, None) {
             return;
         }
         let visible = if self.window.has_css_class("reference-shell") {
@@ -3273,13 +3295,20 @@ impl UiState {
         dialog.set_child(Some(&toolbar_view));
 
         // Substring filter over the haystack.
-        let list_box_for_filter = list_box.clone();
+        let list_box_for_filter = list_box.downgrade();
         let haystacks_for_filter = haystacks.clone();
         let empty_for_filter = empty_state.downgrade();
         let scrolled_for_filter = scrolled.downgrade();
         let count_for_filter = count_label.downgrade();
-        filter_entry.connect_search_changed(move |entry| {
-            let query = entry.text().to_string().to_lowercase();
+        let rendered_query = RefCell::new(String::new());
+        let refresh = Rc::new(move |query: &str| {
+            let query = query.to_lowercase();
+            if *rendered_query.borrow() == query {
+                return;
+            }
+            let Some(list_box_for_filter) = list_box_for_filter.upgrade() else {
+                return;
+            };
             let mut first_visible: Option<gtk4::ListBoxRow> = None;
             let mut visible_count = 0usize;
             for (idx, hay) in haystacks_for_filter.iter().enumerate() {
@@ -3294,6 +3323,7 @@ impl UiState {
                     }
                 }
             }
+            *rendered_query.borrow_mut() = query;
             if let Some(label) = empty_for_filter.upgrade() {
                 label.set_visible(visible_count == 0);
             }
@@ -3309,13 +3339,16 @@ impl UiState {
             }
             if let Some(row) = first_visible {
                 list_box_for_filter.select_row(Some(&row));
-                scroll_dialog_row_into_view(&list_box_for_filter, &row);
+                reveal_dialog_selection(&list_box_for_filter, &row);
             } else {
-                // Do not leave a now-hidden command selected: Enter must never
-                // insert a result the filter says does not exist.
+                // An empty query result has no connection target.
                 list_box_for_filter.unselect_all();
             }
         });
+        {
+            let refresh = refresh.clone();
+            filter_entry.connect_search_changed(move |entry| refresh(&entry.text()));
+        }
 
         let connect = {
             let ui = self.clone();
@@ -3327,19 +3360,30 @@ impl UiState {
             }
         };
 
-        let connect_for_activate = connect.clone();
-        let dialog_for_activate = dialog.clone();
-        list_box.connect_row_activated(move |_, row| {
-            let idx = row.index() as usize;
-            dialog_for_activate.force_close();
-            connect_for_activate(idx);
-        });
+        {
+            let connect = connect.clone();
+            let dialog = dialog.downgrade();
+            let filter = filter_entry.downgrade();
+            let refresh = refresh.clone();
+            list_box.connect_row_activated(move |_, row| {
+                let (Some(dialog), Some(filter)) = (dialog.upgrade(), filter.upgrade()) else {
+                    return;
+                };
+                refresh(&filter.text());
+                if row.is_visible() {
+                    let idx = row.index() as usize;
+                    dialog.force_close();
+                    connect(idx);
+                }
+            });
+        }
 
         let key_controller = EventControllerKey::new();
         key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let dialog_ref = self.remote_picker_dialog.clone();
         let list_box_for_key = list_box.clone();
-        let dialog_for_key = dialog.clone();
+        let dialog_for_key = dialog.downgrade();
+        let filter_for_key = filter_entry.clone();
         let connect_for_key = connect.clone();
         key_controller.connect_key_pressed(move |_, keyval, _, state| {
             let ctrl_only = state.contains(ModifierType::CONTROL_MASK)
@@ -3354,12 +3398,15 @@ impl UiState {
                 return true.into();
             }
             if matches!(keyval, Key::Return | Key::KP_Enter) {
-                if let Some(row) = list_box_for_key
-                    .selected_row()
-                    .filter(|row| row.is_visible())
-                {
+                refresh(&filter_for_key.text());
+                if let (Some(dialog), Some(row)) = (
+                    dialog_for_key.upgrade(),
+                    list_box_for_key
+                        .selected_row()
+                        .filter(|row| row.is_visible()),
+                ) {
                     let idx = row.index() as usize;
-                    dialog_for_key.force_close();
+                    dialog.force_close();
                     connect_for_key(idx);
                 }
                 return true.into();
@@ -3376,6 +3423,7 @@ impl UiState {
                 _ => None,
             };
             if let Some(delta) = step_delta {
+                refresh(&filter_for_key.text());
                 let mut visible_rows = Vec::new();
                 let mut index = 0i32;
                 while let Some(row) = list_box_for_key.row_at_index(index) {
@@ -3395,7 +3443,7 @@ impl UiState {
                         as usize;
                     let target = &visible_rows[next_pos];
                     list_box_for_key.select_row(Some(target));
-                    scroll_dialog_row_into_view(&list_box_for_key, target);
+                    reveal_dialog_selection(&list_box_for_key, target);
                 }
                 return true.into();
             }

@@ -10,7 +10,7 @@ use gtk4::{Paned, Widget};
 #[cfg(any(test, forge_legacy_renderer))]
 use vte4::Terminal;
 
-use super::PaneLeaf;
+use super::{PaneLeaf, ZoomPageSwap};
 
 #[derive(Clone)]
 pub(crate) enum PaneNode {
@@ -23,12 +23,29 @@ pub(crate) enum PaneNode {
 
 impl PaneNode {
     pub(crate) fn from_widget(widget: &Widget) -> Option<Self> {
+        Self::from_widget_with_zoomed_leaf(widget, &mut None)
+    }
+
+    /// Read the full logical page while its zoomed leaf is detached.
+    pub(crate) fn from_notebook_page(widget: &Widget, zoom: Option<&ZoomPageSwap>) -> Option<Self> {
+        let Some(swap) = zoom.filter(|swap| &swap.zoomed_page == widget) else {
+            return Self::from_widget(widget);
+        };
+        let mut zoomed_leaf = Some(&swap.zoomed_page);
+        let node = Self::from_widget_with_zoomed_leaf(&swap.original_page, &mut zoomed_leaf)?;
+        zoomed_leaf.is_none().then_some(node)
+    }
+
+    fn from_widget_with_zoomed_leaf(
+        widget: &Widget,
+        zoomed_leaf: &mut Option<&Widget>,
+    ) -> Option<Self> {
         if let Ok(paned) = widget.clone().downcast::<Paned>() {
-            let start = paned.start_child()?;
-            let end = paned.end_child()?;
+            let start = paned.start_child().or_else(|| zoomed_leaf.take().cloned())?;
+            let end = paned.end_child().or_else(|| zoomed_leaf.take().cloned())?;
             return Some(Self::Split {
-                start: Box::new(Self::from_widget(&start)?),
-                end: Box::new(Self::from_widget(&end)?),
+                start: Box::new(Self::from_widget_with_zoomed_leaf(&start, zoomed_leaf)?),
+                end: Box::new(Self::from_widget_with_zoomed_leaf(&end, zoomed_leaf)?),
             });
         }
 
@@ -43,6 +60,13 @@ impl PaneNode {
         let mut leaves = Vec::new();
         self.collect_leaves(&mut leaves);
         leaves
+    }
+
+    pub(crate) fn leaf_count(&self) -> usize {
+        match self {
+            Self::Leaf(_) => 1,
+            Self::Split { start, end } => start.leaf_count() + end.leaf_count(),
+        }
     }
 
     pub(crate) fn focused_leaf(&self) -> Option<PaneLeaf> {

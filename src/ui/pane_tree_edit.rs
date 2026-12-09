@@ -381,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn close_entrypoints_capture_target_before_scoped_zoom_restore() {
+    fn close_entrypoints_keep_zoom_until_the_close_commits() {
         let tabs = include_str!("tabs.rs");
         let close = tabs
             .split_once("pub(crate) fn close_focused_pane_or_tab(&self)")
@@ -390,12 +390,12 @@ mod tests {
             .split_once("pub(crate) fn duplicate_current_tab")
             .unwrap()
             .0;
-        let restore = close
-            .find("self.restore_zoom_before_close(&target);")
-            .unwrap();
-        assert!(close.find("let leaf =").unwrap() < restore);
-        assert!(close.find("let target =").unwrap() < restore);
-        assert!(!close[restore..].contains("current_page()"));
+        let confirm = close.find("Self::confirm_close_with_processes(").unwrap();
+        assert!(close.find("let leaf =").unwrap() < confirm);
+        assert!(close.find("let target =").unwrap() < confirm);
+        assert!(close.contains("state.swap.zoomed_page == leaf_root"));
+        assert!(!close.contains("restore_zoom_before_close"));
+        assert!(!close[confirm..].contains("current_page()"));
         assert!(!close.contains("self.remove_current_tab()"));
         assert!(close.contains("self.remove_tab_by_widget(&target)"));
         let restore = tabs
@@ -437,8 +437,11 @@ mod tests {
                 < close.find(".notebook_page_for_widget(widget)").unwrap()
         );
         for source in [exit, close] {
-            assert!(source
-                .contains("!restore_surviving_focus(root, focus.as_ref()) && target_was_active"));
+            let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(source.contains(concat!(
+                "!self.restore_focus_after_close(focus.as_ref()) && target_was_active",
+                " && self.terminal_workspace_visible()"
+            )));
         }
         let tree = include_str!("pane_tree_edit.rs")
             .split_once("#[cfg(test)]")

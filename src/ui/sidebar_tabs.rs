@@ -37,6 +37,7 @@ struct MirrorRow {
     /// The strip's own title label. The mirror binds to it rather than copying
     /// the text, so OSC title updates need no rebuild.
     title: Label,
+    connection: Option<Label>,
     pinned: bool,
     /// False when the tab filter has hidden this tab. This is the button's own
     /// visibility flag, never `is_visible()`: that one also answers for every
@@ -59,6 +60,7 @@ impl UiState {
                     rows.push(MirrorRow {
                         page_name: button.widget_name().to_string(),
                         title,
+                        connection: super::tab_strip::tab_connection_indicator(&button),
                         pinned: button.has_css_class("tab-pinned"),
                         visible: button.get_visible(),
                     });
@@ -73,9 +75,29 @@ impl UiState {
     /// when the page names and their order are unchanged it only refreshes
     /// per-row state, leaving the widgets (and any in-flight click) alone.
     pub(crate) fn refresh_sidebar_tab_mirror(&self) {
-        let rows = self.mirror_rows();
-        // Tab titles feed the canvas breadcrumb as well as the mirror rows.
+        // The breadcrumb is live even when the sidebar shows the strip itself.
         super::reference_shell::sync_canvas_header(self, None);
+        self.refresh_sidebar_tab_mirror_rows();
+    }
+
+    pub(super) fn refresh_sidebar_tab_title(&self, name: &str) {
+        if let Some(page) = self
+            .notebook
+            .current_page()
+            .and_then(|index| self.notebook.nth_page(Some(index)))
+            .filter(|page| page.widget_name() == name)
+        {
+            super::reference_shell::sync_canvas_header(self, Some(&page));
+        }
+        self.refresh_sidebar_tab_mirror_rows();
+    }
+
+    fn refresh_sidebar_tab_mirror_rows(&self) {
+        // Tab placement refreshes the mirror when its holder becomes visible.
+        if !self.sidebar_tab_mirror_scroll.get_visible() {
+            return;
+        }
+        let rows = self.mirror_rows();
 
         let mut existing: Vec<gtk4::Widget> = Vec::new();
         let mut child = self.sidebar_tab_mirror.first_child();
@@ -108,7 +130,9 @@ impl UiState {
     /// Use the switch-page target; Notebook::current_page is still the old page
     /// while that signal is being delivered.
     pub(crate) fn sync_sidebar_tab_mirror_active(&self, active: Option<&str>) {
-        sync_mirror_active(&self.sidebar_tab_mirror, active);
+        if self.sidebar_tab_mirror_scroll.get_visible() {
+            sync_mirror_active(&self.sidebar_tab_mirror, active);
+        }
     }
 
     /// Refresh only the parts that change without restructuring the list.
@@ -161,7 +185,21 @@ impl UiState {
             .bind_property("label", &label, "label")
             .sync_create()
             .build();
-        button.set_child(Some(&label));
+        if let Some(source) = &row.connection {
+            let connection = Label::new(None);
+            for property in ["label", "visible", "css-classes", "tooltip-text"] {
+                source
+                    .bind_property(property, &connection, property)
+                    .sync_create()
+                    .build();
+            }
+            let content = gtk4::Box::new(Orientation::Horizontal, 4);
+            content.append(&connection);
+            content.append(&label);
+            button.set_child(Some(&content));
+        } else {
+            button.set_child(Some(&label));
+        }
 
         // Selection hangs off `clicked`, not `toggled`: GTK4 emits `clicked`
         // only for real activation (pointer or keyboard), never for the

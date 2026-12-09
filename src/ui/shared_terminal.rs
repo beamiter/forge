@@ -245,6 +245,11 @@ impl SharedTerminal {
         self.pane.screen().clone().upcast()
     }
 
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    pub(super) fn find_controller(&self) -> &Rc<jterm_gtk_view::TerminalFind<OwnedPty>> {
+        &self.find
+    }
+
     pub(crate) fn focus(&self) {
         self.pane.focus();
     }

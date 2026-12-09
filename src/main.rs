@@ -49,6 +49,20 @@ fn shortcut_modifiers(state: ModifierType) -> ModifierType {
             | ModifierType::META_MASK)
 }
 
+pub(crate) fn text_clipboard_shortcut(
+    text: &gtk4::Text,
+    action: Action,
+    modifiers: ModifierType,
+) -> bool {
+    match action {
+        // Alt+Copy explicitly requests terminal output.
+        Action::Copy if !modifiers.contains(ModifierType::ALT_MASK) => text.emit_copy_clipboard(),
+        Action::Paste => text.emit_paste_clipboard(),
+        _ => return false,
+    }
+    true
+}
+
 /// GTK edge: translate a gdk key event into the family's toolkit-neutral
 /// [`Chord`], or `None` for keys no chord can bind.
 ///
@@ -385,6 +399,7 @@ pub(crate) fn connect_tab_search_focus_after_switch(
                 // emission before the after-handler is reached.
                 if notebook.current_page() == Some(page_num)
                     && notebook.nth_page(Some(page_num)).as_ref() == Some(&page)
+                    && notebook.is_mapped()
                     && search_bar.is_search_mode()
                 {
                     search_entry.grab_focus();
@@ -797,6 +812,7 @@ pub fn run() -> glib::ExitCode {
         // Create search bar
         let search_entry = SearchEntry::new();
         search_entry.set_hexpand(true);
+        search_entry.set_width_chars(16);
         search_entry.set_placeholder_text(Some("Find in blocks…"));
         search_entry.update_property(&[gtk4::accessible::Property::Label(
             "Find in terminal history",
@@ -805,8 +821,15 @@ pub fn run() -> glib::ExitCode {
         let search_status = gtk4::Label::new(None);
         search_status.add_css_class("dim-label");
         search_status.set_accessible_role(gtk4::AccessibleRole::Status);
-        search_status.set_width_chars(16);
+        search_status.set_width_chars(6);
+        search_status.set_max_width_chars(24);
+        search_status.set_hexpand(true);
+        search_status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         search_status.set_xalign(1.0);
+        search_status.connect_label_notify(|label| {
+            let text = label.label();
+            label.set_tooltip_text((!text.is_empty()).then_some(text.as_str()));
+        });
 
         let search_prev_btn = gtk4::Button::from_icon_name("go-up-symbolic");
         search_prev_btn.set_tooltip_text(Some("Previous match (Shift+Enter)"));
@@ -827,32 +850,47 @@ pub fn run() -> glib::ExitCode {
         search_close_btn.set_focus_on_click(false);
         search_close_btn.update_property(&[gtk4::accessible::Property::Label("Close search")]);
 
-        let search_box = gtk4::Box::new(Orientation::Horizontal, 4);
-        search_box.append(&search_entry);
-        search_box.append(&search_status);
-        search_box.append(&search_prev_btn);
-        search_box.append(&search_next_btn);
-        search_box.append(&search_preview_btn);
-        search_box.append(&search_close_btn);
-        search_box.set_margin_start(4);
-        search_box.set_margin_end(4);
-        search_box.set_margin_top(2);
-        search_box.set_margin_bottom(2);
+        let search_actions = gtk4::Box::new(Orientation::Horizontal, 4);
+        search_actions.append(&search_status);
+        search_actions.append(&search_prev_btn);
+        search_actions.append(&search_next_btn);
+        search_actions.append(&search_preview_btn);
+        search_actions.append(&search_close_btn);
 
-        // The hidden bar still reports its row's full minimum width (a
-        // GtkRevealer only collapses height), which held the whole center
-        // column at 433px and made GTK warn at the first measure of every
-        // launch. Let the row scroll instead of imposing that minimum; it
-        // keeps its natural width whenever the center can give it.
-        let search_scroll = ScrolledWindow::new();
-        search_scroll.set_policy(gtk4::PolicyType::External, gtk4::PolicyType::Never);
-        search_scroll.set_propagate_natural_width(true);
-        search_scroll.set_propagate_natural_height(true);
-        search_scroll.set_child(Some(&search_box));
+        // Keep navigation together when the entry needs its own row.
+        let search_layout = gtk4::FlowBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .activate_on_single_click(false)
+            .min_children_per_line(1)
+            .max_children_per_line(2)
+            .column_spacing(4)
+            .row_spacing(2)
+            .margin_start(4)
+            .margin_end(4)
+            .margin_top(2)
+            .margin_bottom(2)
+            .build();
+        search_layout.insert(
+            &gtk4::FlowBoxChild::builder()
+                .focusable(false)
+                .child(&search_entry)
+                .build(),
+            -1,
+        );
+        search_layout.insert(
+            &gtk4::FlowBoxChild::builder()
+                .focusable(false)
+                .child(&search_actions)
+                .build(),
+            -1,
+        );
         let search_bar = SearchBar::new();
-        search_bar.set_child(Some(&search_scroll));
+        search_bar.set_child(Some(&search_layout));
         search_bar.set_show_close_button(false);
         search_bar.connect_entry(&search_entry);
+        // The hidden revealer still measures the Find toolbar.
+        search_bar.set_visible(search_bar.is_search_mode());
+        search_bar.connect_search_mode_enabled_notify(|bar| bar.set_visible(bar.is_search_mode()));
 
         // Custom tab bar CSS
         let css_provider = CssProvider::new();
@@ -887,6 +925,7 @@ pub fn run() -> glib::ExitCode {
              .tab-pin-icon { font-size: 0.9em; opacity: 0.8; margin-right: 2px; }
              .tab-selected { background-color: alpha(currentColor, 0.14); outline: 2px solid alpha(currentColor, 0.8); outline-offset: -2px; }
              .tab-conn-dot { font-size: 0.7em; margin-right: 2px; }
+             .tab-conn-dot.tab-reconnect-countdown { font-size: 0.9em; }
  .window-controls { margin-left: 2px; }
              .window-control { min-width: 24px; min-height: 24px; padding: 0; border-radius: 999px; }
              @keyframes conn-pulse { 0% { opacity: 1.0; } 50% { opacity: 0.35; } 100% { opacity: 1.0; } }
@@ -1555,9 +1594,11 @@ pub fn run() -> glib::ExitCode {
             file_tree_filter_entry: file_tree_filter_entry.clone(),
             file_tree_filter_toggle: file_tree_filter_toggle.clone(),
             tab_search_entry: tab_search_entry.clone(),
+            sidebar_terminals: terminals.clone(),
             selected_tabs: Rc::new(RefCell::new(Vec::new())),
             tab_drag_state: Rc::new(RefCell::new(Default::default())),
             tab_focus_generation: Rc::new(Cell::new(0)),
+            terminal_close_in_progress: Rc::new(Cell::new(false)),
             command_palette_dialog: Rc::new(RefCell::new(None)),
             remote_picker_dialog: Rc::new(RefCell::new(None)),
             remote_desktop_window: Rc::new(glib::WeakRef::new()),
@@ -2103,6 +2144,10 @@ pub fn run() -> glib::ExitCode {
 
             if let Some(action) = action {
                 log::debug!("window shortcut matched: {action:?} ({chord:?})");
+                let focused_text = || {
+                    gtk4::prelude::GtkWindowExt::focus(&ui_clone.window)
+                        .and_downcast::<gtk4::Text>()
+                };
                 match action {
                     Action::NewTab => {
                         // Keep the old VTE/IME context focused until it has seen
@@ -2125,12 +2170,13 @@ pub fn run() -> glib::ExitCode {
                         if ui_clone.ai_panel.copy_focused_selection() {
                             return true.into();
                         }
-                        // copy_to_clipboard handles Warp block-selection,
-                        // VTE selection, TextBuffer selection, and PRIMARY
-                        // fallback in priority order. Pass Alt for the
-                        // CopyBlockOutput variant.
+                        let alt_held = state.contains(ModifierType::ALT_MASK);
+                        if focused_text()
+                            .is_some_and(|text| text_clipboard_shortcut(&text, action, state))
+                        {
+                            return true.into();
+                        }
                         if let Some(term_view) = ui_clone.current_term_view() {
-                            let alt_held = state.contains(ModifierType::ALT_MASK);
                             term_view.copy_to_clipboard_with_modifier(alt_held);
                             return true.into();
                         }
@@ -2139,6 +2185,11 @@ pub fn run() -> glib::ExitCode {
                     }
                     Action::Paste => {
                         if ui_clone.ai_panel.paste_into_composer_if_focused() {
+                            return true.into();
+                        }
+                        if focused_text()
+                            .is_some_and(|text| text_clipboard_shortcut(&text, action, state))
+                        {
                             return true.into();
                         }
                         ui_clone.execute_action(action);
@@ -2217,7 +2268,7 @@ pub fn run() -> glib::ExitCode {
             ui_for_search_close.toggle_search();
         });
 
-        // Search entry key handler for Enter (next), Shift+Enter (prev), Escape.
+        // Search entry key handler for Enter (next) and Shift+Enter (prev).
         // Capture phase so Enter is consumed before it can reach the live VTE
         // (otherwise it submits a stray empty command to the shell).
         let search_key_controller = EventControllerKey::new();
@@ -2233,15 +2284,24 @@ pub fn run() -> glib::ExitCode {
                     }
                     return true.into();
                 }
-                Key::Escape => {
-                    ui_for_search_key.toggle_search();
-                    return true.into();
-                }
                 _ => {}
             }
             false.into()
         });
         search_entry.add_controller(search_key_controller);
+
+        let search_escape = EventControllerKey::new();
+        search_escape.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let ui_for_search_escape = ui.clone();
+        search_escape.connect_key_pressed(move |_, key, _, _| {
+            if key == Key::Escape {
+                ui_for_search_escape.toggle_search();
+                true.into()
+            } else {
+                false.into()
+            }
+        });
+        search_bar.add_controller(search_escape);
 
         // Wire tab search entry: filter tabs by name
         let ui_for_tab_search = ui.clone();
@@ -2260,8 +2320,28 @@ pub fn run() -> glib::ExitCode {
             // Headers are only maintained for the visible tab, so the newly
             // selected one has to catch up before it is drawn.
             ui_for_switch.refresh_pane_headers_for(widget);
-            ui_for_switch.show_terminal_workspace();
+            // GTK emits switch-page for internal removals and replacements as
+            // well as user navigation. An underlying close must leave the
+            // current chat, task, or other workspace visible and focused.
+            let preserve_workspace = ui_for_switch.terminal_close_in_progress.get()
+                && !ui_for_switch.terminal_workspace_visible();
+            if !preserve_workspace {
+                ui_for_switch.show_terminal_workspace();
+            }
             ui::reference_shell::sync_canvas_header(&ui_for_switch, Some(widget));
+            ui_for_switch.sync_tab_strip_active(Some(page_num));
+            // File tree root and bottom bar follow the active tab, which the
+            // notebook has not switched to yet while this signal runs.
+            let ui_ft = ui_for_switch.clone();
+            glib::idle_add_local_once(move || {
+                ui_ft.file_tree_goto_current_cwd();
+                ui_ft.refresh_bottom_bar();
+                ui_ft.sync_organism_presence();
+            });
+            if preserve_workspace {
+                ui_for_switch.invalidate_tab_focus_requests();
+                return;
+            }
             focus_switched_page(
                 &ui_for_switch.search_bar,
                 &ui_for_switch.search_entry,
@@ -2280,29 +2360,27 @@ pub fn run() -> glib::ExitCode {
                 },
             );
             #[cfg(forge_shared_terminal)]
-            if let Some(session) = ui::shared_terminal::SharedTerminal::from_page(widget) {
+            if let Some(session) = ui::shared_terminal::SharedTerminal::from_page(widget)
+                .filter(|_| !ui_for_switch.search_bar.is_search_mode())
+            {
                 let widget = widget.downgrade();
                 let notebook = ui_for_switch.notebook.downgrade();
+                let search = ui_for_switch.search_bar.downgrade();
+                let generation = ui_for_switch.tab_focus_generation.clone();
+                let request = generation.get();
                 glib::idle_add_local_once(move || {
                     if let (Some(widget), Some(notebook)) = (widget.upgrade(), notebook.upgrade()) {
-                        if notebook.current_page() == notebook.page_num(&widget) && widget.is_mapped() {
+                        if generation.get() == request
+                            && notebook.current_page() == notebook.page_num(&widget)
+                            && widget.is_mapped()
+                            && search.upgrade().is_some_and(|bar| !bar.is_search_mode())
+                        {
                             session.focus();
                         }
                     }
                 });
             }
-            // Clear activity/bell indicators for the tab being switched to
-            let tab_name = widget.widget_name();
-            ui_for_switch.clear_tab_indicators(tab_name.as_str());
-            ui_for_switch.sync_tab_strip_active(Some(page_num));
-            // File tree root and bottom bar follow the active tab, which the
-            // notebook has not switched to yet while this signal runs.
-            let ui_ft = ui_for_switch.clone();
-            glib::idle_add_local_once(move || {
-                ui_ft.file_tree_goto_current_cwd();
-                ui_ft.refresh_bottom_bar();
-                ui_ft.sync_organism_presence();
-            });
+            ui_for_switch.clear_tab_indicators(widget.widget_name().as_str());
         });
 
         connect_tab_search_focus_after_switch(&notebook, &search_bar, &search_entry);
@@ -2375,23 +2453,25 @@ pub fn run() -> glib::ExitCode {
                 if crate::vim9_ide::request_embedded_close(window) {
                     return glib::Propagation::Stop;
                 }
+                let work_probe = || {
+                    let zoom = zoom_for_close.borrow();
+                    crate::state::withdrawal_work_probe(
+                        &notebook_for_close_request,
+                        zoom.as_ref().map(|state| &state.swap),
+                    )
+                };
                 if crate::eva_companion::close_waiting(window.upcast_ref()) {
                     crate::eva_companion::observe_close_work(
                         window.upcast_ref(),
-                        (crate::state::withdrawal_work_probe(&notebook_for_close_request))(),
+                        work_probe()(),
                     );
                 }
                 if !close_allowed.get() {
-                    // Restore any sibling hidden by a zoomed pane before
-                    // checking running processes and saving the layout.
-                    if let Some(state) = zoom_for_close.borrow_mut().take() {
-                        let _ = ui::restore_zoomed_leaf(&notebook_for_close_request, &state.swap);
-                    }
                     if close_confirmation_open.get() {
                         return glib::Propagation::Stop;
                     }
                     if let Some(processes) =
-                        UiState::running_process_summary_for_notebook(&notebook_for_close_request)
+                        ui_for_close_request.running_process_summary_for_notebook()
                     {
                         close_confirmation_open.set(true);
                         let window_for_confirmation = window.clone();
@@ -2420,7 +2500,7 @@ pub fn run() -> glib::ExitCode {
                 if crate::eva_companion::defer_close(
                     window.upcast_ref(),
                     !close_allowed.get(),
-                    crate::state::withdrawal_work_probe(&notebook_for_close_request),
+                    work_probe(),
                     move |revision| {
                         if let Some(window) = ready_window.upgrade() {
                             if crate::eva_companion::close_callback_current(
@@ -2437,6 +2517,15 @@ pub fn run() -> glib::ExitCode {
                 // Child-exit callbacks can run while the close waits for the
                 // PTYs to drain. Keep their panes and session IDs for the save.
                 ui_for_close_request.quit_draining.set(true);
+                // The close is committed. Restore the full layout for PTY
+                // teardown and session persistence without switching tabs.
+                let zoomed_page = zoom_for_close
+                    .borrow()
+                    .as_ref()
+                    .map(|state| state.swap.zoomed_page.clone());
+                if let Some(page) = zoomed_page {
+                    ui_for_close_request.restore_zoom_before_close(&page);
+                }
             }
             crate::state::finish_block_reads_before_close(&notebook_for_close_request);
             let window_after_drain = window.clone();
@@ -2584,17 +2673,14 @@ pub fn run() -> glib::ExitCode {
             let mut refresh_processes = false;
             glib::timeout_add_seconds_local(1, move || {
                 ui.poll_file_tree_remote_follow();
-                if ui::reference_shell::workspace_window_visible(&ui.window) {
-                    ui.refresh_pane_headers();
+                let visible = ui::reference_shell::workspace_window_visible(&ui.window);
+                if visible {
                     // Keep process-badge refreshes on their existing two-second cadence.
                     refresh_processes = !refresh_processes;
-                    if !refresh_processes {
-                        ui.refresh_tab_process_indicators();
-                    }
                 }
                 // Same poll keeps the bottom bar's running/cwd/grid segments
                 // honest for the focused pane.
-                ui.refresh_bottom_bar();
+                ui.refresh_terminal_chrome(visible, !refresh_processes);
                 ui.sync_organism_presence();
                 glib::ControlFlow::Continue
             });

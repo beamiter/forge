@@ -2,7 +2,9 @@
 //! Only pane lookup is a fixed classic-terminal fixture. This does not launch
 //! the complete application, spawn a shell, or inject operating-system keys.
 use crate::block_view::TermView;
+use crate::ui::PaneLeaf;
 use gtk4::glib;
+use gtk4::prelude::WidgetExt;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -38,6 +40,12 @@ impl UiState {
             .cloned()
             .map(crate::ui::PaneLeaf::Shared)
     }
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    fn current_standalone_shared_terminal(
+        &self,
+    ) -> Option<Rc<crate::ui::shared_terminal::SharedTerminal>> {
+        None
+    }
     fn current_terminal(&self) -> Option<vte4::Terminal> {
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
         if self.shared.borrow().is_some() {
@@ -55,8 +63,13 @@ impl UiState {
         None
     }
     fn focus_current_terminal(&self) {
-        use gtk4::prelude::WidgetExt;
         self.terminal.grab_focus();
+    }
+    fn terminal_workspace_visible(&self) -> bool {
+        self.terminal.is_mapped()
+    }
+    fn invalidate_tab_focus_requests(&self) {
+        // This fixture has one workspace and no pending tab focus requests.
     }
 }
 

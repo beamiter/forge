@@ -27,7 +27,7 @@ use gtk4::prelude::*;
 use gtk4::{gio, glib, ListView, SignalListItemFactory, TreeListModel, TreeListRow};
 use libadwaita as adw;
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1294,14 +1294,18 @@ where
 }
 
 fn append_entries(store: &gio::ListStore, entries: Vec<FileEntry>) {
-    for entry in entries {
-        store.append(&glib::BoxedAnyObject::new(entry));
+    let rows: Vec<_> = entries.into_iter().map(glib::BoxedAnyObject::new).collect();
+    if !rows.is_empty() {
+        store.extend_from_slice(&rows);
     }
 }
 
+fn boxed_entry_from_row(row: &TreeListRow) -> Option<glib::BoxedAnyObject> {
+    row.item()?.downcast().ok()
+}
+
 fn entry_from_row(row: &TreeListRow) -> Option<FileEntry> {
-    let object = row.item()?;
-    let boxed = object.downcast::<glib::BoxedAnyObject>().ok()?;
+    let boxed = boxed_entry_from_row(row)?;
     let entry = boxed.try_borrow::<FileEntry>().ok()?;
     Some((*entry).clone())
 }
@@ -1474,18 +1478,49 @@ pub(crate) struct FileTreeModel {
 }
 
 /// Live type-to-filter state: the current query, the path set staying visible
-/// (matches + ancestors), and which rows the filter auto-expanded (collapsed
-/// again on clear; stale paths dropped silently).
+/// (matches + ancestors) from the directories already loaded into the tree.
 #[derive(Default)]
 struct FilterState {
     query: String,
-    visible: std::collections::HashSet<PathBuf>,
-    filter_expanded: std::collections::HashSet<PathBuf>,
+    visible: HashSet<PathBuf>,
     show_hidden: bool,
 }
 
 fn file_name_is_hidden(name: &str) -> bool {
     name.starts_with('.') && name != "." && name != ".."
+}
+
+fn file_tree_row_visible(row: &TreeListRow, state: &FilterState) -> bool {
+    let Some(boxed) = boxed_entry_from_row(row) else {
+        return false;
+    };
+    let Ok(entry) = boxed.try_borrow::<FileEntry>() else {
+        return false;
+    };
+    if !state.query.is_empty() {
+        // A status row names its directory. Keep root-level load and retry
+        // messages visible even when the query has no matches.
+        return state.visible.contains(&entry.path) || !entry.is_item() && row.parent().is_none();
+    }
+    if state.show_hidden {
+        return true;
+    }
+    if entry.is_item() && file_name_is_hidden(&entry.name) {
+        return false;
+    }
+    // Filtering a flat GtkTreeListModel does not hide a row's descendants.
+    let mut ancestor = row.parent();
+    while let Some(parent) = ancestor {
+        if boxed_entry_from_row(&parent).is_some_and(|boxed| {
+            boxed
+                .try_borrow::<FileEntry>()
+                .is_ok_and(|entry| file_name_is_hidden(&entry.name))
+        }) {
+            return false;
+        }
+        ancestor = parent.parent();
+    }
+    true
 }
 
 impl FileTreeModel {
@@ -1514,18 +1549,9 @@ impl FileTreeModel {
         let filter = gtk4::CustomFilter::new({
             let filter_state = filter_state.clone();
             move |object| {
-                let state = filter_state.borrow();
-                let Some(row) = object.downcast_ref::<TreeListRow>() else {
-                    return true;
-                };
-                let Some(entry) = entry_from_row(row) else {
-                    return false;
-                };
-                if !entry.is_item() {
-                    return true;
-                }
-                (state.show_hidden || !file_name_is_hidden(&entry.name))
-                    && (state.query.is_empty() || state.visible.contains(&entry.path))
+                object
+                    .downcast_ref::<TreeListRow>()
+                    .is_none_or(|row| file_tree_row_visible(row, &filter_state.borrow()))
             }
         });
         let tree_model = TreeListModel::new(root_store.clone(), false, false, {
@@ -1675,12 +1701,6 @@ impl FileTreeModel {
                                                 .map(|snapshot| snapshot.completed_wall),
                                         ),
                                     );
-                                    reapply_filter_parts(
-                                        &root_store_for_filter,
-                                        &child_stores_for_filter,
-                                        &filter_state_for_scan,
-                                        &filter_for_scan,
-                                    );
                                 }
                             }
                         }
@@ -1822,13 +1842,22 @@ impl FileTreeModel {
     }
 
     fn reconcile_selection(&self, selected_before: &[FileEntry], preferred: Option<&[PathBuf]>) {
+        if selected_before.is_empty() && preferred.is_none() {
+            return;
+        }
         let current = self.materialized_entries();
         let survivors = selection_paths_after_reconcile(selected_before, &current, preferred);
-        self.selection.unselect_all();
+        let desired = gtk4::Bitset::new_empty();
         for path in survivors {
             if let Some(position) = self.flat_position_of(&path) {
-                self.selection.select_item(position, false);
+                desired.add(position);
             }
+        }
+        let selected = self.selection.selection();
+        if !selected.equals(&desired) {
+            let mask = desired.copy();
+            mask.union(&selected);
+            self.selection.set_selection(&desired, &mask);
         }
     }
 
@@ -1932,7 +1961,6 @@ impl FileTreeModel {
             return false;
         }
         set_directory_status(&self.root_store, root, status);
-        self.reapply_filter();
         true
     }
 
@@ -2039,7 +2067,6 @@ impl FileTreeModel {
                     last_good: self.last_good_snapshot(dir),
                 },
             );
-            self.reapply_filter();
             return true;
         }
         let generation = self.generation.get();
@@ -2052,8 +2079,6 @@ impl FileTreeModel {
                 last_good: self.last_good_snapshot(dir),
             },
         );
-        self.reapply_filter();
-
         let generation_for_scan = self.generation.clone();
         let location_for_scan = self.location.clone();
         let overlay_for_scan = self.execution_overlay.clone();
@@ -2111,6 +2136,9 @@ impl FileTreeModel {
                         set_drop_hover(&model_for_refresh.drop_hover, None);
                         let delta = update_store_in_place(&store_for_scan, listing.entries);
                         model_for_refresh.invalidate_removed_subtrees(&delta.removed_directories);
+                        // A renamed or created path enters the filtered model
+                        // before its pending selection is resolved.
+                        model_for_refresh.reapply_filter();
                         model_for_refresh
                             .reconcile_selection(&selected_before, preferred.as_deref());
                         log_scan_timing(
@@ -2119,7 +2147,6 @@ impl FileTreeModel {
                             reconcile_started.elapsed(),
                             &delta,
                         );
-                        model_for_refresh.reapply_filter();
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(error) => {
@@ -2141,7 +2168,6 @@ impl FileTreeModel {
                                 model_for_refresh.last_good_snapshot(&dir_for_result),
                             ),
                         );
-                        model_for_refresh.reapply_filter();
                     }
                 }
             },
@@ -2163,7 +2189,6 @@ impl FileTreeModel {
                 dir,
                 directory_error_status(&error, self.last_good_snapshot(dir)),
             );
-            self.reapply_filter();
         }
         true
     }
@@ -2213,96 +2238,59 @@ impl FileTreeModel {
         None
     }
 
-    /// Apply the type-to-filter query: recompute the visible path set from
-    /// the LOADED stores only (never a new scan), auto-expand materialized
-    /// ancestors of matches, and re-evaluate the stable filter wrap. An empty
-    /// query collapses exactly the rows the name filter expanded.
+    /// Filter the loaded tree without changing its expansion or starting scans.
     fn apply_filter(&self, query: String) {
-        if query.is_empty() {
-            let expanded = {
-                let mut state = self.filter_state.borrow_mut();
-                state.query.clear();
-                state.visible.clear();
-                std::mem::take(&mut state.filter_expanded)
-            };
-            // Restore expansion: collapse the rows the filter opened. Rows
-            // whose path vanished meanwhile are dropped silently.
-            for path in expanded {
-                if let Some(position) = self.flat_position_of(&path) {
-                    if let Some((row, _)) = self.row_entry(position) {
-                        row.set_expanded(false);
-                    }
-                }
+        let show_hidden = {
+            let state = self.filter_state.borrow();
+            if state.query == query {
+                return;
             }
-            self.filter.changed(gtk4::FilterChange::Different);
-            return;
-        }
-        // Compute the new visible set and publish it before touching the
-        // model: expansion and `emit_changed` re-enter the filter closure,
-        // which borrows `filter_state` — so no borrow may be held here.
-        let visible = {
-            let roots = store_entries(&self.root_store);
-            let visible = {
-                let child_stores = self.child_stores.borrow();
-                collect_visible_paths(
-                    &roots,
-                    &|path| {
-                        child_stores
-                            .get(path)
-                            .and_then(glib::WeakRef::upgrade)
-                            .map(|store| store_entries(&store))
-                    },
-                    &query,
-                )
-            };
-            let mut state = self.filter_state.borrow_mut();
-            state.query = query;
-            state.visible = visible.clone();
-            visible
+            state.show_hidden
         };
-
-        // Auto-expand ancestors of matches — but only rows whose children are
-        // already materialized, so filtering never triggers a fresh scan.
-        let mut newly_expanded = Vec::new();
-        for index in 0..self.tree_model.n_items() {
-            let Some(row) = self.tree_model.row(index) else {
-                continue;
-            };
-            let Some(entry) = entry_from_row(&row) else {
-                continue;
-            };
-            if !entry.is_item() || !entry.is_dir || !visible.contains(&entry.path) {
-                continue;
-            }
-            if !row.is_expanded() && row.children().is_some() {
-                row.set_expanded(true);
-                newly_expanded.push(entry.path.clone());
-            }
+        let visible = if query.is_empty() {
+            HashSet::new()
+        } else {
+            collect_loaded_filter_paths(
+                &self.root_store,
+                &self.child_stores.borrow(),
+                &query,
+                show_hidden,
+            )
+        };
+        let changed = {
+            let mut state = self.filter_state.borrow_mut();
+            let changed = state.query.is_empty() != query.is_empty() || state.visible != visible;
+            state.query = query;
+            state.visible = visible;
+            changed
+        };
+        // Changing the GTK filter can call its predicate synchronously.
+        if changed {
+            self.filter.changed(gtk4::FilterChange::Different);
         }
-        self.filter_state
-            .borrow_mut()
-            .filter_expanded
-            .extend(newly_expanded);
-
-        self.filter.changed(gtk4::FilterChange::Different);
-    }
-
-    /// Whether the type-to-filter query is currently active.
-    fn filter_is_active(&self) -> bool {
-        !self.filter_state.borrow().query.is_empty()
     }
 
     /// Toggle dot-prefixed rows over the materialized models. This never
     /// scans, resets the root, or changes remote/file-operation authority.
     pub(crate) fn set_show_hidden(&self, show_hidden: bool) {
-        {
+        let active = {
             let mut state = self.filter_state.borrow_mut();
             if state.show_hidden == show_hidden {
                 return;
             }
             state.show_hidden = show_hidden;
+            !state.query.is_empty()
+        };
+        if active {
+            reapply_filter_parts(
+                &self.root_store,
+                &self.child_stores,
+                &self.filter_state,
+                &self.filter,
+            );
+        } else {
+            self.filter.changed(gtk4::FilterChange::Different);
         }
-        self.filter.changed(gtk4::FilterChange::Different);
     }
 }
 
@@ -2552,11 +2540,26 @@ fn update_store_in_place(store: &gio::ListStore, entries: Vec<FileEntry>) -> Sto
         .filter_map(store_entry)
         .map(|entry| entry.path)
         .collect();
+    // Group adjacent additions so GTK can update the tree once per run while
+    // keeping existing rows, their selections, and expanded subtrees alive.
+    let mut insertion_at = 0;
+    let mut pending = Vec::new();
     for (position, entry) in entries.into_iter().enumerate() {
-        if !survivors.contains(&entry.path) {
-            store.insert(position as u32, &glib::BoxedAnyObject::new(entry));
-            delta.inserted_rows += 1;
+        if survivors.contains(&entry.path) {
+            if !pending.is_empty() {
+                store.splice(insertion_at, 0, &pending);
+                pending.clear();
+            }
+            continue;
         }
+        if pending.is_empty() {
+            insertion_at = position as u32;
+        }
+        pending.push(glib::BoxedAnyObject::new(entry));
+        delta.inserted_rows += 1;
+    }
+    if !pending.is_empty() {
+        store.splice(insertion_at, 0, &pending);
     }
     delta
 }
@@ -2602,66 +2605,56 @@ fn scan_timing_is_slow(timing: ScanTiming, reconcile_elapsed: Duration) -> bool 
         || reconcile_elapsed >= Duration::from_millis(100)
 }
 
-/// Flatten one store into (name, path, is_dir) triples — the shape the
-/// filter's pure matching core consumes.
-fn store_entries(store: &gio::ListStore) -> Vec<FilterNode> {
-    (0..store.n_items())
-        .filter_map(|index| {
-            store
-                .item(index)
-                .and_then(|item| item.downcast::<glib::BoxedAnyObject>().ok())
-                .and_then(|boxed| {
-                    boxed
-                        .try_borrow::<FileEntry>()
-                        .ok()
-                        .filter(|entry| entry.is_item())
-                        .map(|entry| (entry.name.clone(), entry.path.clone(), entry.is_dir))
-                })
-        })
-        .collect()
-}
-
-/// One node of the loaded tree as the filter sees it: name, path, is_dir.
-type FilterNode = (String, PathBuf, bool);
-/// Yields the LOADED children of a directory path (`None` when its store was
-/// never materialized), so filtering never scans.
-type FilterChildrenOf<'a> = dyn Fn(&Path) -> Option<Vec<FilterNode>> + 'a;
-
-/// The filter's pure core, separate for tests: the paths that stay visible
-/// for `query` — case-insensitive substring matches on names, plus all their
-/// ancestors. An empty query matches everything, i.e. the identity filter.
-fn collect_visible_paths(
-    roots: &[FilterNode],
-    children_of: &FilterChildrenOf,
+fn collect_loaded_filter_paths(
+    root_store: &gio::ListStore,
+    child_stores: &HashMap<PathBuf, glib::WeakRef<gio::ListStore>>,
     query: &str,
-) -> std::collections::HashSet<PathBuf> {
-    let query = query.to_lowercase();
-    let mut visible = std::collections::HashSet::new();
-    let mut ancestors: Vec<PathBuf> = Vec::new();
-    collect_visible_into(roots, children_of, &query, &mut ancestors, &mut visible);
+    show_hidden: bool,
+) -> HashSet<PathBuf> {
+    let mut visible = HashSet::new();
+    collect_store_matches(
+        root_store,
+        child_stores,
+        &query.to_lowercase(),
+        show_hidden,
+        &mut visible,
+    );
     visible
 }
 
-fn collect_visible_into(
-    entries: &[FilterNode],
-    children_of: &FilterChildrenOf,
+/// Borrow each loaded entry and bubble matches up to their ancestors. Only
+/// paths that actually become visible need to be copied.
+fn collect_store_matches(
+    store: &gio::ListStore,
+    child_stores: &HashMap<PathBuf, glib::WeakRef<gio::ListStore>>,
     query: &str,
-    ancestors: &mut Vec<PathBuf>,
-    visible: &mut std::collections::HashSet<PathBuf>,
-) {
-    for (name, path, is_dir) in entries {
-        if name.to_lowercase().contains(query) {
-            visible.insert(path.clone());
-            visible.extend(ancestors.iter().cloned());
+    show_hidden: bool,
+    visible: &mut HashSet<PathBuf>,
+) -> bool {
+    let mut matched = false;
+    for index in 0..store.n_items() {
+        let Some(boxed) = store.item(index).and_downcast::<glib::BoxedAnyObject>() else {
+            continue;
+        };
+        let Ok(entry) = boxed.try_borrow::<FileEntry>() else {
+            continue;
+        };
+        if !entry.is_item() || !show_hidden && file_name_is_hidden(&entry.name) {
+            continue;
         }
-        if *is_dir {
-            if let Some(children) = children_of(path) {
-                ancestors.push(path.clone());
-                collect_visible_into(&children, children_of, query, ancestors, visible);
-                ancestors.pop();
-            }
+        let child_matches = entry.is_dir
+            && child_stores
+                .get(&entry.path)
+                .and_then(glib::WeakRef::upgrade)
+                .is_some_and(|children| {
+                    collect_store_matches(&children, child_stores, query, show_hidden, visible)
+                });
+        if child_matches || entry.name.to_lowercase().contains(query) {
+            visible.insert(entry.path.clone());
+            matched = true;
         }
     }
+    matched
 }
 
 /// Re-evaluate an active filter after new directory contents landed:
@@ -2670,32 +2663,24 @@ fn collect_visible_into(
 /// when a row expands), so no expansion work happens here.
 fn reapply_filter_parts(
     root_store: &gio::ListStore,
-    child_stores: &Rc<RefCell<std::collections::HashMap<PathBuf, glib::WeakRef<gio::ListStore>>>>,
+    child_stores: &Rc<RefCell<HashMap<PathBuf, glib::WeakRef<gio::ListStore>>>>,
     filter_state: &Rc<RefCell<FilterState>>,
     filter: &gtk4::CustomFilter,
 ) {
-    let query = filter_state.borrow().query.clone();
+    let (query, show_hidden) = {
+        let state = filter_state.borrow();
+        (state.query.clone(), state.show_hidden)
+    };
     if query.is_empty() {
         return;
     }
-    let roots = store_entries(root_store);
-    let visible = {
-        let child_stores = child_stores.borrow();
-        collect_visible_paths(
-            &roots,
-            &|path| {
-                child_stores
-                    .get(path)
-                    .and_then(glib::WeakRef::upgrade)
-                    .map(|store| store_entries(&store))
-            },
-            &query,
-        )
-    };
+    let visible =
+        collect_loaded_filter_paths(root_store, &child_stores.borrow(), &query, show_hidden);
     {
         let mut state = filter_state.borrow_mut();
-        // The query may have moved on while the scan was in flight.
-        if state.query != query {
+        // Keep the current GTK predicate installed when it would accept
+        // exactly the same paths after a refresh.
+        if state.query != query || state.show_hidden != show_hidden || state.visible == visible {
             return;
         }
         state.visible = visible;
@@ -4215,8 +4200,7 @@ impl UiState {
         false
     }
 
-    /// Toggle the type-to-filter row open/closed. Closing clears the query,
-    /// removes the filter wrap, and restores pre-filter expansion.
+    /// Toggle the name filter. Closing clears the query and reveals the tree.
     pub(crate) fn toggle_file_tree_filter(&self) {
         if self.file_tree_filter_bar.is_visible() {
             self.close_file_tree_filter();
@@ -4230,8 +4214,12 @@ impl UiState {
     /// Esc / toggle-off path: clear the entry (which re-applies an empty
     /// query through the changed signal) and hide the row.
     fn close_file_tree_filter(&self) {
+        if gtk4::prelude::RootExt::focus(&self.window)
+            .is_some_and(|focus| focus.is_ancestor(&self.file_tree_filter_bar))
+        {
+            self.file_tree_filter_toggle.grab_focus();
+        }
         self.file_tree_filter_entry.set_text("");
-        self.file_tree_model.apply_filter(String::new());
         self.file_tree_filter_bar.set_visible(false);
         self.file_tree_filter_toggle.set_active(false);
     }
@@ -7752,11 +7740,17 @@ mod tests {
         update_store_in_place(&store, Vec::new());
         assert_eq!(store.n_items(), 0);
 
-        // Everything new.
+        // A whole new directory is one model update.
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        store.connect_items_changed({
+            let changes = changes.clone();
+            move |_, position, removed, added| changes.borrow_mut().push((position, removed, added))
+        });
         update_store_in_place(
             &store,
             vec![test_entry("/p/dir", true), test_entry("/p/file", false)],
         );
+        assert_eq!(*changes.borrow(), [(0, 0, 2)]);
         assert_eq!(
             store_paths(&store),
             vec![PathBuf::from("/p/dir"), PathBuf::from("/p/file")]
@@ -8256,45 +8250,58 @@ mod tests {
         assert_eq!(directory_action_target(root, None), root);
     }
 
-    /// A tiny (name, path, is_dir) node for the filter tests.
-    fn node(name: &str, path: &str, is_dir: bool) -> (String, PathBuf, bool) {
-        (name.to_string(), PathBuf::from(path), is_dir)
+    fn filter_test_entry(path: &str, is_dir: bool) -> FileEntry {
+        let mut entry = test_entry(path, is_dir);
+        entry.name = entry
+            .path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        entry
     }
 
     #[test]
     fn filter_keeps_matches_and_ancestors_from_loaded_subtrees() {
-        // Tree: /r/{a/{b/{match.txt}}, c/{other.txt}, MatchDir/{inner.txt},
-        // ghost/{…never loaded…}}
-        let children: std::collections::HashMap<PathBuf, Vec<(String, PathBuf, bool)>> =
-            std::collections::HashMap::from([
-                (
-                    PathBuf::from("/r"),
-                    vec![
-                        node("a", "/r/a", true),
-                        node("c", "/r/c", true),
-                        node("MatchDir", "/r/MatchDir", true),
-                        node("ghost", "/r/ghost", true),
-                    ],
-                ),
-                (PathBuf::from("/r/a"), vec![node("b", "/r/a/b", true)]),
-                (
-                    PathBuf::from("/r/a/b"),
-                    vec![node("match.txt", "/r/a/b/match.txt", false)],
-                ),
-                (
-                    PathBuf::from("/r/c"),
-                    vec![node("other.txt", "/r/c/other.txt", false)],
-                ),
-                (
-                    PathBuf::from("/r/MatchDir"),
-                    vec![node("inner.txt", "/r/MatchDir/inner.txt", false)],
-                ),
-                // /r/ghost has no entry: its store was never materialized.
-            ]);
-        let roots = children[&PathBuf::from("/r")].clone();
-        let children_of = |path: &Path| children.get(path).cloned();
+        let stores: HashMap<_, _> = [
+            (
+                "/r",
+                vec![
+                    filter_test_entry("/r/a", true),
+                    filter_test_entry("/r/c", true),
+                    filter_test_entry("/r/MatchDir", true),
+                    filter_test_entry("/r/ghost", true),
+                ],
+            ),
+            ("/r/a", vec![filter_test_entry("/r/a/b", true)]),
+            ("/r/a/b", vec![filter_test_entry("/r/a/b/match.txt", false)]),
+            (
+                "/r/c",
+                vec![
+                    filter_test_entry("/r/c/other.txt", false),
+                    filter_test_entry("/r/c/Écran.txt", false),
+                ],
+            ),
+            (
+                "/r/MatchDir",
+                vec![filter_test_entry("/r/MatchDir/inner.txt", false)],
+            ),
+            // The ghost's store was never materialized.
+        ]
+        .into_iter()
+        .map(|(path, entries)| {
+            let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+            append_entries(&store, entries);
+            (PathBuf::from(path), store)
+        })
+        .collect();
+        let children = stores
+            .iter()
+            .map(|(path, store)| (path.clone(), store.downgrade()))
+            .collect();
+        let roots = &stores[Path::new("/r")];
 
-        let visible = collect_visible_paths(&roots, &children_of, "match");
+        let visible = collect_loaded_filter_paths(roots, &children, "match", false);
         // The match itself, its ancestors, and the case-insensitive dir match.
         for path in ["/r/a", "/r/a/b", "/r/a/b/match.txt", "/r/MatchDir"] {
             assert!(visible.contains(Path::new(path)), "{path} must be visible");
@@ -8311,11 +8318,15 @@ mod tests {
         }
 
         // Case-insensitivity runs both ways.
-        let visible = collect_visible_paths(&roots, &children_of, "MATCH.TXT");
+        let visible = collect_loaded_filter_paths(roots, &children, "MATCH.TXT", false);
         assert!(visible.contains(Path::new("/r/a/b/match.txt")));
 
+        let visible = collect_loaded_filter_paths(roots, &children, "éCRAN", false);
+        assert!(visible.contains(Path::new("/r/c/Écran.txt")));
+        assert!(visible.contains(Path::new("/r/c")));
+
         // An empty query is the identity filter over loaded rows.
-        let visible = collect_visible_paths(&roots, &children_of, "");
+        let visible = collect_loaded_filter_paths(roots, &children, "", false);
         for path in [
             "/r/a",
             "/r/a/b",
@@ -8330,8 +8341,175 @@ mod tests {
         }
 
         // A query with no match keeps nothing.
-        let visible = collect_visible_paths(&roots, &children_of, "absent");
+        let visible = collect_loaded_filter_paths(roots, &children, "absent", false);
         assert!(visible.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn stable_file_filter_results_do_not_refilter_the_model() {
+        gtk4::init().expect("GTK display");
+        let model = FileTreeModel::new(
+            Rc::new(RefCell::new(FsLocation::Local)),
+            Rc::new(RefCell::new(FsExecutionOverlay::default())),
+            Rc::new(RefCell::new(crate::config::Config::safe_defaults())),
+        );
+        let root_changes = Rc::new(Cell::new(0));
+        model.root_store.connect_items_changed({
+            let root_changes = root_changes.clone();
+            move |_, _, _, added| {
+                if added > 0 {
+                    root_changes.set(root_changes.get() + 1);
+                }
+            }
+        });
+        assert!(model.replace_root(
+            model.generation.get(),
+            vec![
+                filter_test_entry("/r/match.txt", false),
+                filter_test_entry("/r/other.txt", false),
+            ],
+        ));
+        assert_eq!(root_changes.get(), 1, "publish the root rows as one update");
+        let changes = Rc::new(Cell::new(0));
+        model.filter.connect_changed({
+            let changes = changes.clone();
+            move |_, _| changes.set(changes.get() + 1)
+        });
+
+        model.apply_filter("future".into());
+        assert_eq!(model.filter_model.n_items(), 0);
+        model.apply_filter("future-match".into());
+        assert_eq!(
+            changes.get(),
+            1,
+            "two empty results share the same predicate"
+        );
+
+        append_entries(
+            &model.root_store,
+            vec![filter_test_entry("/r/future-match.txt", false)],
+        );
+        model.reapply_filter();
+        assert_eq!(model.filter_model.n_items(), 1);
+        assert_eq!(changes.get(), 2);
+        model.apply_filter("FUTURE-MATCH.TXT".into());
+        assert_eq!(changes.get(), 2, "the same matching path stays visible");
+
+        model.set_root_path(Path::new("/r"));
+        assert!(model.set_root_status(
+            model.generation.get(),
+            Path::new("/r"),
+            DirectoryRowStatus::Loading,
+        ));
+        assert_eq!(model.filter_model.n_items(), 2, "show the root status row");
+        assert_eq!(changes.get(), 2, "status rows cannot change the path set");
+        clear_directory_status(&model.root_store);
+        model.reapply_filter();
+        assert_eq!(model.filter_model.n_items(), 1);
+        assert_eq!(changes.get(), 2, "an unchanged listing avoids a refilter");
+
+        let selection_changes = Rc::new(Cell::new(0));
+        model.selection.connect_selection_changed({
+            let selection_changes = selection_changes.clone();
+            move |_, _, _| selection_changes.set(selection_changes.get() + 1)
+        });
+        assert!(model.selection.select_item(0, true));
+        let selected = model.selected_entries_snapshot();
+        model.reconcile_selection(&selected, None);
+        assert_eq!(selection_changes.get(), 1, "keep an existing selection");
+
+        model.apply_filter(String::new());
+        assert_eq!(model.filter_model.n_items(), 3);
+        assert_eq!(changes.get(), 3);
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn hidden_directories_filter_complete_subtrees_and_query_ancestors() {
+        gtk4::init().expect("GTK display");
+        let root = gio::ListStore::new::<glib::BoxedAnyObject>();
+        append_entries(
+            &root,
+            vec![
+                filter_test_entry("/fixture/.hidden", true),
+                filter_test_entry("/fixture/public", true),
+            ],
+        );
+        set_directory_status(&root, Path::new("/fixture"), DirectoryRowStatus::Loading);
+        let hidden = gio::ListStore::new::<glib::BoxedAnyObject>();
+        append_entries(
+            &hidden,
+            vec![filter_test_entry("/fixture/.hidden/match.txt", false)],
+        );
+        set_directory_status(
+            &hidden,
+            Path::new("/fixture/.hidden"),
+            DirectoryRowStatus::Loading,
+        );
+        let public = gio::ListStore::new::<glib::BoxedAnyObject>();
+        append_entries(
+            &public,
+            vec![filter_test_entry("/fixture/public/.match.txt", false)],
+        );
+        let stores = Rc::new(RefCell::new(std::collections::HashMap::from([
+            (PathBuf::from("/fixture/.hidden"), hidden.downgrade()),
+            (PathBuf::from("/fixture/public"), public.downgrade()),
+        ])));
+        let model = TreeListModel::new(root.clone(), false, true, {
+            let stores = stores.clone();
+            move |object| {
+                let entry = object
+                    .downcast_ref::<glib::BoxedAnyObject>()?
+                    .try_borrow::<FileEntry>()
+                    .ok()?;
+                if !entry.is_dir {
+                    return None;
+                }
+                stores
+                    .borrow()
+                    .get(&entry.path)?
+                    .upgrade()
+                    .map(|store| store.upcast())
+            }
+        });
+        assert_eq!(model.n_items(), 6);
+
+        let state = Rc::new(RefCell::new(FilterState::default()));
+        let filter = gtk4::CustomFilter::new({
+            let state = state.clone();
+            move |object| {
+                file_tree_row_visible(
+                    object.downcast_ref::<TreeListRow>().unwrap(),
+                    &state.borrow(),
+                )
+            }
+        });
+        let shown = gtk4::FilterListModel::new(Some(model), Some(filter.clone()));
+        assert_eq!(shown.n_items(), 2, "public directory and root status");
+        let query = "match";
+        {
+            let mut state = state.borrow_mut();
+            state.query = query.into();
+            state.visible = collect_loaded_filter_paths(&root, &stores.borrow(), query, false);
+        }
+        // Starting a query changes the predicate even when its path set is empty.
+        filter.changed(gtk4::FilterChange::Different);
+        assert_eq!(
+            shown.n_items(),
+            1,
+            "hidden matches do not retain a public ancestor"
+        );
+        state.borrow_mut().show_hidden = true;
+        reapply_filter_parts(&root, &stores, &state, &filter);
+        assert_eq!(
+            shown.n_items(),
+            6,
+            "revealing hidden rows restores both matches and status"
+        );
+        state.borrow_mut().show_hidden = false;
+        reapply_filter_parts(&root, &stores, &state, &filter);
+        assert_eq!(shown.n_items(), 1, "root status remains visible");
     }
 
     #[test]

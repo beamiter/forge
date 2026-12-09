@@ -9,12 +9,13 @@
 
 use gtk4::glib;
 use gtk4::prelude::*;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use jterm_core::bottom_bar::{compose, Segment, SegmentKind, Snapshot, Tone};
 
-use super::{PaneLeaf, UiState};
+use super::{PaneLeaf, PaneNode, UiState};
 use crate::block_view::TermView;
 
 /// GObject data key on a Block view's root: `(exit_code, duration_ms)` of the
@@ -114,8 +115,34 @@ impl UiState {
     /// Re-collect the focused pane's snapshot and repaint the bar. Cheap when
     /// nothing changed: identical content skips the label rebuild entirely.
     pub(crate) fn refresh_bottom_bar(&self) {
-        let index = self.notebook.current_page().unwrap_or(0);
+        self.refresh_bottom_bar_with(&mut PaneLeaf::foreground_process_name);
+    }
+
+    pub(crate) fn refresh_terminal_chrome(&self, visible: bool, badges: bool) {
+        // Headers, badges and the bottom bar can describe the same PTY on
+        // this pass. Sample its foreground process once, including misses.
+        let mut processes = HashMap::new();
+        let mut foreground = |leaf: &PaneLeaf| {
+            let pty = leaf.process_probe();
+            processes
+                .entry(pty)
+                .or_insert_with(|| PaneLeaf::foreground_name_for_pty(pty))
+                .clone()
+        };
+        if visible {
+            self.refresh_pane_headers_with(&mut foreground);
+            if badges {
+                self.refresh_tab_process_indicators_with(&mut foreground);
+            }
+        }
+        self.refresh_bottom_bar_with(&mut foreground);
+    }
+
+    fn refresh_bottom_bar_with(&self, foreground: &mut dyn FnMut(&PaneLeaf) -> Option<String>) {
+        let selected = self.notebook.current_page();
+        let index = selected.unwrap_or(0);
         let page = self.notebook.nth_page(Some(index));
+        let panes = page.as_ref().and_then(PaneNode::from_widget);
         let private = page
             .as_ref()
             .and_then(super::tab_private_title_cell)
@@ -124,7 +151,7 @@ impl UiState {
             .as_ref()
             .and_then(|page| super::tab_display_title(&self.notebook, page))
             .unwrap_or_default();
-        let leaf = self.current_pane_leaf();
+        let leaf = selected.and_then(|_| panes.as_ref().and_then(PaneNode::active_leaf));
         crate::eva_companion::observe_terminal_grid(
             self.window.upcast_ref(),
             leaf.as_ref()
@@ -144,10 +171,7 @@ impl UiState {
             tab_index: index as usize,
             tab_count: self.notebook.n_pages() as usize,
             private,
-            pane_count: page
-                .as_ref()
-                .and_then(super::PaneNode::from_widget)
-                .map_or(0, |node| node.leaves().len()),
+            pane_count: panes.as_ref().map_or(0, PaneNode::leaf_count),
         });
         if self.window.title().as_deref() != Some(content.window_title.as_str()) {
             self.window.set_title(Some(&content.window_title));
@@ -171,10 +195,10 @@ impl UiState {
                     .map(|status| *status.as_ref())
             })
             .unwrap_or((None, None));
-        let running = leaf.as_ref().is_some_and(|leaf| {
-            leaf.foreground_process_name()
-                .is_some_and(|name| !name.is_empty())
-        });
+        let running = leaf
+            .as_ref()
+            .and_then(foreground)
+            .is_some_and(|name| !name.is_empty());
         let (cols, rows) = leaf.as_ref().map(PaneLeaf::grid_size).unwrap_or((0, 0));
         let home = glib::home_dir();
 

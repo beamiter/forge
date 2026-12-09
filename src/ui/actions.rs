@@ -174,6 +174,18 @@ impl UiState {
     }
 
     pub(crate) fn execute_action(&self, action: Action) {
+        if action == Action::ToggleSearch && !self.terminal_workspace_visible() {
+            let Some(page) = self.notebook.current_page() else {
+                return;
+            };
+            if self.search_bar.is_search_mode() {
+                // Revealing the selected page also rebinds its open Find.
+                self.activate_terminal_tab(page);
+                return;
+            }
+            self.show_terminal_workspace();
+        }
+
         #[cfg(forge_shared_terminal)]
         if matches!(
             action,
@@ -192,13 +204,12 @@ impl UiState {
                 }
                 return;
             }
-            let session = self
-                .notebook
-                .current_page()
-                .and_then(|index| self.notebook.nth_page(Some(index)))
-                .and_then(|page| super::shared_terminal::SharedTerminal::from_page(&page));
-            if let Some(session) = session {
-                session.terminal_action(action);
+            if let Some(session) = self.current_standalone_shared_terminal() {
+                if action == Action::ToggleSearch && self.search_bar.is_search_mode() {
+                    self.toggle_search();
+                } else {
+                    session.terminal_action(action);
+                }
                 return;
             }
         }
@@ -366,10 +377,18 @@ impl UiState {
             }
             Action::FilterTabs => {
                 log::debug!("Filter tabs");
-                // The filter only ever lives in the sidebar's Tabs view, so
-                // reveal it regardless of where the tab strip is docked.
-                self.set_sidebar_visible(true, true);
                 self.apply_sidebar_view(crate::config::SidebarView::Tabs, false);
+                self.sidebar_terminals.set_expanded(true);
+                // The same filter lives in the drawer at compact widths.
+                // Open the current presentation without closing an open one.
+                if !self.sidebar.get_visible()
+                    && !super::reference_shell::toggle_navigation_drawer_if_compact(
+                        self,
+                        Some(self.tab_search_entry.upcast_ref()),
+                    )
+                {
+                    self.set_sidebar_visible(true, true);
+                }
                 self.tab_search_entry.set_can_focus(true);
                 self.tab_search_entry.set_focusable(true);
                 self.tab_search_entry.grab_focus();
@@ -435,7 +454,7 @@ impl UiState {
                     } else {
                         (n as u32).min(n_pages - 1)
                     };
-                    self.notebook.set_current_page(Some(target));
+                    self.activate_terminal_tab(target);
                 }
             }
             Action::ConnectRemote(index) => {
@@ -999,6 +1018,15 @@ impl UiState {
                 self.focus_terminal_in_page(&widget);
             }
         }
+    }
+
+    #[cfg(forge_shared_terminal)]
+    pub(super) fn current_standalone_shared_terminal(
+        &self,
+    ) -> Option<Rc<super::shared_terminal::SharedTerminal>> {
+        let index = self.notebook.current_page()?;
+        let page = self.notebook.nth_page(Some(index))?;
+        super::shared_terminal::SharedTerminal::from_page(&page)
     }
 
     /// Focus the active leaf through the recursive typed pane tree.

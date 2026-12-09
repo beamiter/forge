@@ -448,6 +448,7 @@ pub(crate) struct UiState {
     /// heartbeat and lets the same SSH command trigger again after it exits.
     pub(crate) file_tree_remote_follow_observed: Rc<RefCell<Option<FileTreeRemoteObservation>>>,
     pub(crate) tab_search_entry: SearchEntry,
+    pub(crate) sidebar_terminals: gtk4::Expander,
     pub(crate) selected_tabs: Rc<RefCell<Vec<String>>>,
     /// Global identity/generation for one native tab drag. Delayed hover work
     /// must be bound to this state rather than to a target button alone.
@@ -455,6 +456,8 @@ pub(crate) struct UiState {
     /// Invalidates frame-clock focus requests when a layout mutation keeps the
     /// same Notebook page selected but changes which live pane should own focus.
     pub(crate) tab_focus_generation: Rc<Cell<u64>>,
+    /// Notebook switches emitted synchronously while a terminal is removed.
+    pub(crate) terminal_close_in_progress: Rc<Cell<bool>>,
     pub(crate) command_palette_dialog: Rc<RefCell<Option<adw::Dialog>>>,
     pub(crate) remote_picker_dialog: Rc<RefCell<Option<adw::Dialog>>>,
     pub(crate) remote_desktop_window: Rc<gtk4::glib::WeakRef<gtk4::Window>>,

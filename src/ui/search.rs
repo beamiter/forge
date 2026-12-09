@@ -14,6 +14,62 @@ use super::*;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const SEARCH_QUERY_BYTE_LIMIT: usize = 8 * 1024;
 
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+type SharedFind = jterm_gtk_view::TerminalFind<crate::pty::OwnedPty>;
+
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+enum SharedSearchTarget {
+    Pane(Rc<crate::ui::shared_terminal::SharedPane>),
+    Standalone(Rc<crate::ui::shared_terminal::SharedTerminal>),
+}
+
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+impl SharedSearchTarget {
+    fn root(&self) -> gtk4::Widget {
+        match self {
+            Self::Pane(pane) => pane.root().clone(),
+            Self::Standalone(pane) => pane.focus_widget(),
+        }
+    }
+
+    fn focus_widget(&self) -> gtk4::Widget {
+        match self {
+            Self::Pane(pane) => pane.focus_widget(),
+            Self::Standalone(pane) => pane.focus_widget(),
+        }
+    }
+
+    fn find_controller(&self) -> Option<&Rc<SharedFind>> {
+        match self {
+            Self::Pane(pane) => pane.find_controller(),
+            Self::Standalone(pane) => Some(pane.find_controller()),
+        }
+    }
+
+    fn downgrade(&self) -> WeakSharedSearchTarget {
+        match self {
+            Self::Pane(pane) => WeakSharedSearchTarget::Pane(Rc::downgrade(pane)),
+            Self::Standalone(pane) => WeakSharedSearchTarget::Standalone(Rc::downgrade(pane)),
+        }
+    }
+}
+
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+enum WeakSharedSearchTarget {
+    Pane(Weak<crate::ui::shared_terminal::SharedPane>),
+    Standalone(Weak<crate::ui::shared_terminal::SharedTerminal>),
+}
+
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+impl WeakSharedSearchTarget {
+    fn upgrade(&self) -> Option<SharedSearchTarget> {
+        match self {
+            Self::Pane(pane) => pane.upgrade().map(SharedSearchTarget::Pane),
+            Self::Standalone(pane) => pane.upgrade().map(SharedSearchTarget::Standalone),
+        }
+    }
+}
+
 /// The pane that owns the installed query, independently of later focus.
 /// Neither backend may be kept alive solely by an open search bar.
 pub(crate) struct SearchOwner {
@@ -24,16 +80,14 @@ pub(crate) struct SearchOwner {
     /// focus. Debounced edits and steps keep that owner until a page switch.
     pinned: bool,
     #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-    shared: Option<Weak<crate::ui::shared_terminal::SharedPane>>,
+    shared: Option<WeakSharedSearchTarget>,
 }
 
 impl SearchOwner {
     fn new(
         #[cfg(any(test, forge_legacy_renderer))] terminal: Option<&vte4::Terminal>,
         view: Option<&Rc<TermView>>,
-        #[cfg(all(forge_shared_terminal, target_os = "linux"))] shared: Option<
-            &Rc<crate::ui::shared_terminal::SharedPane>,
-        >,
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))] shared: Option<&SharedSearchTarget>,
     ) -> Self {
         Self {
             #[cfg(any(test, forge_legacy_renderer))]
@@ -41,7 +95,7 @@ impl SearchOwner {
             view: view.map(Rc::downgrade),
             pinned: false,
             #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-            shared: shared.map(Rc::downgrade),
+            shared: shared.map(SharedSearchTarget::downgrade),
         }
     }
 
@@ -49,9 +103,7 @@ impl SearchOwner {
         &self,
         #[cfg(any(test, forge_legacy_renderer))] terminal: Option<&vte4::Terminal>,
         view: Option<&Rc<TermView>>,
-        #[cfg(all(forge_shared_terminal, target_os = "linux"))] shared: Option<
-            &Rc<crate::ui::shared_terminal::SharedPane>,
-        >,
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))] shared: Option<&SharedSearchTarget>,
     ) -> bool {
         #[cfg(any(test, forge_legacy_renderer))]
         let same_terminal = match (&self.terminal, terminal) {
@@ -70,7 +122,7 @@ impl SearchOwner {
         let same_shared = match (&self.shared, shared) {
             (Some(previous), Some(current)) => previous
                 .upgrade()
-                .is_some_and(|previous| Rc::ptr_eq(&previous, current)),
+                .is_some_and(|previous| previous.root() == current.root()),
             (None, None) => true,
             _ => false,
         };
@@ -85,8 +137,12 @@ impl SearchOwner {
 
     fn clear(&self) {
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-        if let Some(view) = self.shared.as_ref().and_then(Weak::upgrade) {
-            if let Some(find) = view.find_controller() {
+        if let Some(target) = self
+            .shared
+            .as_ref()
+            .and_then(WeakSharedSearchTarget::upgrade)
+        {
+            if let Some(find) = target.find_controller() {
                 find.clear();
             }
         }
@@ -216,7 +272,7 @@ impl UiState {
     }
 
     #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-    fn shared_search_target(&self) -> Option<Rc<crate::ui::shared_terminal::SharedPane>> {
+    fn shared_search_target(&self) -> Option<SharedSearchTarget> {
         if let Some(owner) = self
             .search_owner
             .borrow()
@@ -226,22 +282,24 @@ impl UiState {
             return owner
                 .shared
                 .as_ref()
-                .and_then(Weak::upgrade)
-                .filter(|pane| pane.root().is_mapped());
+                .and_then(WeakSharedSearchTarget::upgrade)
+                .filter(|target| target.root().is_mapped());
         }
-        match self.current_pane_leaf()? {
-            crate::ui::PaneLeaf::Shared(pane) => Some(pane),
-            _ => None,
+        match self.current_pane_leaf() {
+            Some(crate::ui::PaneLeaf::Shared(pane)) => Some(SharedSearchTarget::Pane(pane)),
+            _ => self
+                .current_standalone_shared_terminal()
+                .map(SharedSearchTarget::Standalone),
         }
     }
 
     #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-    fn shared_search_in_page(
-        &self,
-        page: &gtk4::Widget,
-    ) -> Option<Rc<crate::ui::shared_terminal::SharedPane>> {
+    fn shared_search_in_page(&self, page: &gtk4::Widget) -> Option<SharedSearchTarget> {
+        if let Some(pane) = crate::ui::shared_terminal::SharedTerminal::from_page(page) {
+            return Some(SharedSearchTarget::Standalone(pane));
+        }
         match crate::ui::PaneNode::from_widget(page)?.active_leaf()? {
-            crate::ui::PaneLeaf::Shared(pane) => Some(pane),
+            crate::ui::PaneLeaf::Shared(pane) => Some(SharedSearchTarget::Pane(pane)),
             _ => None,
         }
     }
@@ -257,7 +315,7 @@ impl UiState {
         // Capture ownership before hiding the bar: unmapping its focused
         // entry can let GTK choose another pane. A user who already focused
         // something outside the bar keeps that new focus when it closes.
-        let restore_pinned = pinned
+        let restore_terminal_focus = visible
             && self
                 .search_bar
                 .root()
@@ -266,9 +324,11 @@ impl UiState {
                     focus == *self.search_bar.upcast_ref::<gtk4::Widget>()
                         || focus.is_ancestor(&self.search_bar)
                 });
-        let pinned_target = restore_pinned.then(|| self.search_view()).flatten();
+        let pinned_target = (pinned && restore_terminal_focus)
+            .then(|| self.search_view())
+            .flatten();
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-        let pinned_shared_target = restore_pinned
+        let pinned_shared_target = (pinned && restore_terminal_focus)
             .then(|| self.shared_search_target())
             .flatten();
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
@@ -295,6 +355,9 @@ impl UiState {
             // Focus may have moved to another split since this query ran.
             self.clear_search_owner();
             self.search_status.set_text("");
+            if !restore_terminal_focus {
+                return;
+            }
             #[cfg(all(forge_shared_terminal, target_os = "linux"))]
             if let Some(pane) = pinned_shared_target {
                 pane.focus_widget().grab_focus();
@@ -302,7 +365,9 @@ impl UiState {
             }
             if let Some(view) = pinned_target {
                 view.grab_focus();
-            } else if !pinned {
+            } else if !pinned || self.terminal_workspace_visible() {
+                // An exited pane can take its pinned target with it. Only an
+                // explicit dismissal from the editor hands focus to a survivor.
                 self.focus_current_terminal();
             }
         }
@@ -368,6 +433,39 @@ impl UiState {
         self.apply_search_now();
     }
 
+    /// A pane navigation shortcut can move Find's target while the search
+    /// bar retains GTK focus. This also preserves the entry's open selection.
+    pub(super) fn retarget_focused_search_to_pane(&self, pane: &PaneLeaf) -> bool {
+        if !self.search_bar.is_search_mode()
+            || !self
+                .search_bar
+                .root()
+                .and_then(|root| root.focus())
+                .is_some_and(|focus| {
+                    focus == *self.search_bar.upcast_ref::<gtk4::Widget>()
+                        || focus.is_ancestor(&self.search_bar)
+                })
+        {
+            return false;
+        }
+        self.invalidate_tab_focus_requests();
+        self.cancel_pending_search();
+        pane.mark_active();
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        let shared = match pane {
+            PaneLeaf::Shared(pane) => Some(SharedSearchTarget::Pane(pane.clone())),
+            _ => None,
+        };
+        self.apply_search_to(
+            #[cfg(any(test, forge_legacy_renderer))]
+            pane.terminal(),
+            pane.block_view().as_ref(),
+            #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+            shared.as_ref(),
+        );
+        true
+    }
+
     /// `switch-page` runs before GtkNotebook commits `current_page`. Bind the
     /// query to its explicit destination instead of resolving the old page.
     pub(crate) fn search_apply_in_page(&self, page: &gtk4::Widget) {
@@ -401,9 +499,7 @@ impl UiState {
         &self,
         #[cfg(any(test, forge_legacy_renderer))] terminal: Option<&vte4::Terminal>,
         term_view: Option<&Rc<TermView>>,
-        #[cfg(all(forge_shared_terminal, target_os = "linux"))] shared: Option<
-            &Rc<crate::ui::shared_terminal::SharedPane>,
-        >,
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))] shared: Option<&SharedSearchTarget>,
     ) {
         if !self.search_bar.is_search_mode() {
             return;
@@ -476,10 +572,10 @@ impl UiState {
                 let status = self.search_status.downgrade();
                 let generation = self.search_generation.clone();
                 let installed = generation.get();
-                let source = Rc::downgrade(pane);
+                let source = pane.root().downgrade();
                 find.set_status_handler(move |result| {
                     if generation.get() == installed
-                        && source.upgrade().is_some_and(|pane| pane.root().is_mapped())
+                        && source.upgrade().is_some_and(|widget| widget.is_mapped())
                     {
                         if let Some(status) = status.upgrade() {
                             status.set_text(&shared_status_text(result));
@@ -597,8 +693,9 @@ impl UiState {
             return;
         }
         if self.search_debounce_source.borrow().is_some() || !self.search_owner_is_current() {
+            // Applying the query selects its first match. A Previous action
+            // must still step backward from there, even before debounce fires.
             self.search_apply();
-            return;
         }
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
         if let Some(pane) = self.shared_search_target() {

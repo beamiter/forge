@@ -312,6 +312,7 @@ type SwitchCallback = Rc<dyn Fn(Notebook, gtk4::Widget, u32)>;
 struct Notebook {
     current: Rc<Cell<Option<u32>>>,
     pages: Rc<RefCell<Vec<gtk4::Widget>>>,
+    mapped: Rc<Cell<bool>>,
     after: Rc<Cell<bool>>,
     callback: Rc<RefCell<Option<SwitchCallback>>>,
 }
@@ -328,6 +329,9 @@ impl Notebook {
     }
     fn current_page(&self) -> Option<u32> {
         self.current.get()
+    }
+    fn is_mapped(&self) -> bool {
+        self.mapped.get()
     }
     fn nth_page(&self, page: Option<u32>) -> Option<gtk4::Widget> {
         self.pages.borrow().get(page? as usize).cloned()
@@ -455,6 +459,7 @@ mod ui {
 
     fn setup_notebook(ui: &UiState) -> Notebook {
         let notebook = Notebook::default();
+        notebook.mapped.set(true);
         *notebook.pages.borrow_mut() = vec![gtk4::Widget(0), gtk4::Widget(1)];
         notebook.current.set(Some(ui.current.get() as u32));
         let search_bar = ui.search_bar.clone();
@@ -693,6 +698,10 @@ mod ui {
         notebook.emit(gtk4::Widget(2), 2);
         assert_eq!(ui.search_entry.focus_count.get(), 0);
         notebook.current.set(Some(1));
+        notebook.mapped.set(false);
+        notebook.emit(gtk4::Widget(1), 1);
+        assert_eq!(ui.search_entry.focus_count.get(), 0);
+        notebook.mapped.set(true);
         notebook.emit(gtk4::Widget(1), 1);
         assert_eq!(ui.search_entry.focus_count.get(), 1);
         assert!(ui.terminal_focus_requests.borrow().is_empty());

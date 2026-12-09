@@ -284,9 +284,6 @@ impl ReviewSurface {
             .into_iter()
             .find(|row| &row.id == id)
     }
-    pub fn catalog_rows(&self) -> Vec<WorkspaceRow> {
-        self.state.borrow().combined_rows(&self.local_rows.borrow())
-    }
     pub fn task_indexed(&self, id: &ConversationId) -> bool {
         self.state.borrow().task_indexed(id)
     }
@@ -297,7 +294,7 @@ impl ReviewSurface {
         self.state.borrow_mut().clear_task();
         self.render();
     }
-    pub fn sync(&self, rows: Vec<WorkspaceRow>) {
+    pub fn sync(&self, rows: Vec<WorkspaceRow>) -> Vec<WorkspaceRow> {
         let mut state = self.state.borrow_mut();
         // The same client admits new task identities before catalog/queue reads.
         // A receipt, not optimistic local metadata, unlocks writes.
@@ -306,10 +303,10 @@ impl ReviewSurface {
         state.start();
         state.poll();
         drop(state);
-        self.render();
+        self.render()
     }
 
-    fn render(&self) {
+    fn render(&self) -> Vec<WorkspaceRow> {
         let state = self.state.borrow();
         let rows = state.combined_rows(&self.local_rows.borrow());
         let overview = WorkspaceOverview::from_rows(&rows, state.catalog_complete);
@@ -550,6 +547,7 @@ impl ReviewSurface {
         self.rendering.set(false);
         let queue = state.queue.project(&rows);
         self.render_queue(&queue);
+        rows
     }
 
     fn render_queue(&self, queue: &[WorkspaceQueueRow]) {

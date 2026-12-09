@@ -1880,15 +1880,20 @@ pub(crate) fn terminal_children(notebook: &Notebook) -> Vec<crate::gtk_process::
     children
 }
 
-pub(crate) fn withdrawal_work_probe(notebook: &Notebook) -> Box<dyn Fn() -> bool> {
+pub(crate) fn withdrawal_work_probe(
+    notebook: &Notebook,
+    zoom: Option<&crate::ui::ZoomPageSwap>,
+) -> Box<dyn Fn() -> bool> {
     let mut probes = Vec::new();
     for page in (0..notebook.n_pages()).filter_map(|index| notebook.nth_page(Some(index))) {
         #[cfg(forge_shared_terminal)]
-        if let Some(session) = crate::ui::shared_terminal::SharedTerminal::from_page(&page) {
-            probes.push(session.withdrawal_work_probe());
-            continue;
+        if !zoom.is_some_and(|swap| swap.zoomed_page == page) {
+            if let Some(session) = crate::ui::shared_terminal::SharedTerminal::from_page(&page) {
+                probes.push(session.withdrawal_work_probe());
+                continue;
+            }
         }
-        if let Some(node) = PaneNode::from_widget(&page) {
+        if let Some(node) = PaneNode::from_notebook_page(&page, zoom) {
             probes.extend(
                 node.leaves()
                     .into_iter()

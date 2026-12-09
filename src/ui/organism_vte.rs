@@ -1944,7 +1944,7 @@ fn exercise_expanded_fixture(
             let queried = Rc::new(Cell::new(false));
             let query_callback = queried.clone();
             let keys = super::command_palette::palette_controller(
-                crate::palette::PaletteMode::All,
+                |_, _| false,
                 &list,
                 &dialog,
                 slot.clone(),

@@ -76,7 +76,10 @@ tests=(
     ui::reference_conversation::tests::user_capsules_follow_reading_edge_and_wrap_in_narrow_windows
     block_view::chat_layout_tests::chat_bubbles_keep_alignment_through_resize_and_font_changes
     ui::sidebar_tabs::layout_tests::sidebar_resize_and_vertical_scroll_keep_the_leading_edge_visible
+    ui::tab_geometry_tests::sidebar_reveals_active_tab_through_nested_viewports
     ui::sidebar_resize::tests::native_sidebar_drags_preserve_requests_and_input_focus
+    ui::file_tree::tests::stable_file_filter_results_do_not_refilter_the_model
+    ui::file_tree::tests::hidden_directories_filter_complete_subtrees_and_query_ancestors
     block_view::tests::chat_completion_never_expands_between_shell_markers
     block_view::scroll::canvas_native_tests::fullscreen_reader_restores_retained_anchor_and_yields_to_new_navigation
     block_view::scroll::canvas_native_tests::capped_output_hands_remaining_pixels_to_retained_canvas

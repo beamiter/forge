@@ -14,22 +14,34 @@ use std::rc::{Rc, Weak};
 use super::command_review::{
     set_review_feedback, CommandReviewCard, CommandReviewSpec, ReviewPresentation,
 };
+use super::dialogs::reveal_dialog_selection;
 use super::UiState;
 use crate::block_view::TermView;
+use crate::keybindings::{Action, KeybindingMap};
 use crate::palette::{Accept, Entry, HistoryEntry, PaletteMode, Query};
 
 const MAX_PALETTE_QUERY_CHARS: i32 = 16 * 1024;
+const PALETTE_CONTENT_WIDTH: i32 = 620;
 
 /// The live header search, action, history and workflow entry points all use
 /// this constructor, so new palette modes retain the workspace surface scope.
 fn unified_palette_dialog(mode: PaletteMode) -> adw::Dialog {
     let dialog = adw::Dialog::builder()
         .title(palette_title(mode))
-        .content_width(620)
+        .content_width(PALETTE_CONTENT_WIDTH)
         .content_height(520)
         .build();
     super::reference_shell::style_workspace_dialog(&dialog);
     dialog
+}
+
+pub(super) fn fit_palette_width(dialog: &adw::Dialog, available_width: i32) {
+    if available_width > 0 {
+        let width = available_width.min(PALETTE_CONTENT_WIDTH);
+        if dialog.content_width() != width {
+            dialog.set_content_width(width);
+        }
+    }
 }
 
 /// One live review-first natural-language command suggestion. It is kept
@@ -326,10 +338,13 @@ fn render_rows(list: &ListBox, entries: &[Entry]) {
     clear_rows(list);
     for entry in entries {
         let title = jterm_core::review_input::safe_inline_display(&entry.label, 16 * 1024);
+        let available = entry.accept.is_available();
         let row = adw::ActionRow::builder()
             .title(&title)
             .use_markup(false)
-            .activatable(true)
+            .activatable(available)
+            .selectable(available)
+            .focusable(available)
             .build();
         if let Some(subtitle) = entry.sublabel.as_deref() {
             row.set_subtitle(&jterm_core::review_input::safe_inline_display(
@@ -341,6 +356,9 @@ fn render_rows(list: &ListBox, entries: &[Entry]) {
             let right = jterm_core::review_input::safe_inline_display(right, 4 * 1024);
             let label = Label::new(Some(&right));
             label.set_valign(gtk4::Align::Center);
+            label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            label.set_max_width_chars(14);
+            label.set_tooltip_text(Some(&right));
             label.add_css_class("dim-label");
             label.add_css_class("palette-shortcut");
             row.add_suffix(&label);
@@ -352,25 +370,13 @@ fn render_rows(list: &ListBox, entries: &[Entry]) {
     }
 }
 
-fn scroll_palette_row_into_view(list: &ListBox, row: &gtk4::ListBoxRow) {
-    let Some(scroll) = list
-        .ancestor(ScrolledWindow::static_type())
-        .and_then(|w| w.downcast::<ScrolledWindow>().ok())
-    else {
-        return;
-    };
-    let Some(bounds) = row.compute_bounds(list) else {
-        return;
-    };
-    let adj = scroll.vadjustment();
-    let top = f64::from(bounds.y());
-    let bottom = f64::from(bounds.y() + bounds.height());
-    let view_top = adj.value();
-    let view_bottom = view_top + adj.page_size();
-    if top < view_top {
-        adj.set_value(top);
-    } else if bottom > view_bottom {
-        adj.set_value((bottom - adj.page_size()).max(adj.lower()));
+fn palette_navigation_hint(accept: Option<&Accept>) -> &'static str {
+    match accept {
+        Some(Accept::Action(_)) => "↑↓ Navigate  ·  ↵ Select  ·  Esc Close",
+        Some(Accept::TypeCommand(_)) => "↑↓ Navigate  ·  ↵ Insert for review  ·  Esc Close",
+        Some(Accept::PrepareWorkflow(_)) => "↑↓ Navigate  ·  ↵ Prepare workflow  ·  Esc Close",
+        Some(Accept::AskAi(_)) => "↑↓ Navigate  ·  ↵ Draft command  ·  Esc Close",
+        Some(Accept::Unavailable) | None => "Esc Close",
     }
 }
 
@@ -464,15 +470,18 @@ fn palette_placeholder(mode: PaletteMode) -> &'static str {
     }
 }
 
-fn palette_toggle_key(mode: PaletteMode, key: Key, state: ModifierType) -> bool {
-    if !state.contains(ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK) {
-        return false;
-    }
-    match mode {
-        PaletteMode::History => matches!(key, Key::H | Key::h),
-        PaletteMode::Workflows => matches!(key, Key::M | Key::m),
-        _ => matches!(key, Key::P | Key::p),
-    }
+fn palette_toggle_key(
+    mode: PaletteMode,
+    key: Key,
+    state: ModifierType,
+    bindings: &KeybindingMap,
+) -> bool {
+    let toggle = match mode {
+        PaletteMode::History => Action::HistoryPalette,
+        PaletteMode::Workflows => Action::WorkflowsPalette,
+        _ => Action::ToggleCommandPalette,
+    };
+    crate::app::chord_from_gdk(key, state).and_then(|chord| bindings.lookup(&chord)) == Some(toggle)
 }
 
 impl UiState {
@@ -612,11 +621,8 @@ impl UiState {
     ) {
         match entry.accept {
             Accept::Action(action) => self.execute_action(action),
+            Accept::Unavailable => {}
             accept => {
-                if matches!(&accept, Accept::TypeCommand(text) | Accept::AskAi(text) if text.is_empty())
-                {
-                    return;
-                }
                 let Some(pane) = self.palette_input_target(target) else {
                     self.toast_overlay.add_toast(adw::Toast::new(
                         "Nothing was inserted: the palette's original pane is no longer active.",
@@ -628,7 +634,7 @@ impl UiState {
                         self.insert_review_text(&pane, &command);
                     }
                     Accept::AskAi(request) => self.generate_command_for_review(request, pane),
-                    Accept::RunWorkflow(path) => {
+                    Accept::PrepareWorkflow(path) => {
                         let Some(workflow) = workflows.iter().find(|workflow| {
                             workflow.source_path.as_deref() == Some(path.as_path())
                         }) else {
@@ -647,7 +653,9 @@ impl UiState {
                             self.show_workflow_args_dialog(workflow.clone(), pane);
                         }
                     }
-                    Accept::Action(_) => unreachable!("global actions were dispatched above"),
+                    Accept::Action(_) | Accept::Unavailable => {
+                        unreachable!("only pane-scoped choices reach this branch")
+                    }
                 }
             }
         }
@@ -912,6 +920,7 @@ impl UiState {
         self.refresh_workflow_library();
         let snapshot = Rc::new(RefCell::new(snapshot));
         let dialog = unified_palette_dialog(initial_mode);
+        fit_palette_width(&dialog, self.window.width());
         let header = adw::HeaderBar::new();
         let filter = SearchEntry::new();
         if let Some(text) = filter
@@ -919,8 +928,28 @@ impl UiState {
             .and_then(|delegate| delegate.downcast::<gtk4::Text>().ok())
         {
             text.set_max_length(MAX_PALETTE_QUERY_CHARS);
+            // The dialog has its own key path, separate from the window's
+            // terminal shortcuts. Apply the same configured editing actions.
+            let keys = EventControllerKey::new();
+            keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            let text = text.downgrade();
+            let bindings = self.keybinding_map.clone();
+            keys.connect_key_pressed(move |_, key, _, modifiers| {
+                let action = crate::app::chord_from_gdk(key, modifiers)
+                    .and_then(|chord| bindings.borrow().lookup(&chord));
+                text.upgrade()
+                    .zip(action)
+                    .is_some_and(|(text, action)| {
+                        text.has_focus()
+                            && crate::app::text_clipboard_shortcut(&text, action, modifiers)
+                    })
+                    .into()
+            });
+            filter.add_controller(keys);
         }
         filter.set_placeholder_text(Some(palette_placeholder(initial_mode)));
+        filter.update_property(&[gtk4::accessible::Property::Label("Search commands")]);
+        filter.set_width_chars(6);
         filter.set_hexpand(true);
 
         let list = ListBox::new();
@@ -937,6 +966,7 @@ impl UiState {
         render_rows(&list, &entries.borrow());
 
         let scrolled = ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
             .hexpand(true)
             .vexpand(true)
             .child(&list)
@@ -952,26 +982,53 @@ impl UiState {
         empty_state.add_css_class("dim-label");
         empty_state.add_css_class("dialog-empty-state");
 
-        let footer = gtk4::Box::new(Orientation::Horizontal, 10);
+        let footer = gtk4::FlowBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .activate_on_single_click(false)
+            .min_children_per_line(1)
+            .max_children_per_line(3)
+            .column_spacing(10)
+            .row_spacing(2)
+            .build();
         footer.add_css_class("dialog-footer-hints");
-        let nav_hint = Label::new(Some("↑↓ Navigate  ·  ↵ Run  ·  Esc Close"));
-        nav_hint.set_hexpand(true);
+        let nav_hint = Label::new(None);
         nav_hint.set_xalign(0.0);
+        {
+            let nav_hint = nav_hint.downgrade();
+            let entries = entries.clone();
+            let update_hint = move |row: Option<&gtk4::ListBoxRow>| {
+                if let Some(label) = nav_hint.upgrade() {
+                    let entries = entries.borrow();
+                    let accept = row
+                        .and_then(|row| entries.get(row.index() as usize))
+                        .map(|entry| &entry.accept);
+                    label.set_text(palette_navigation_hint(accept));
+                }
+            };
+            update_hint(list.selected_row().as_ref());
+            list.connect_row_selected(move |_, row| update_hint(row));
+        }
         let count_label = Label::new(None);
         count_label.set_xalign(1.0);
         count_label.add_css_class("dialog-count");
         let mode_hint = Label::new(Some("> cmd  @ hist  : flow  ? AI"));
         mode_hint.set_xalign(1.0);
-        footer.append(&nav_hint);
-        footer.append(&count_label);
-        footer.append(&mode_hint);
+        for label in [&nav_hint, &count_label, &mode_hint] {
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            let child = gtk4::FlowBoxChild::builder()
+                .focusable(false)
+                .child(label)
+                .build();
+            footer.insert(&child, -1);
+        }
 
         let sync_palette_chrome = {
             let empty_state = empty_state.downgrade();
             let scrolled = scrolled.downgrade();
             let count_label = count_label.downgrade();
-            Rc::new(move |count: usize| {
-                let empty = count == 0;
+            Rc::new(move |entries: &[Entry]| {
+                let empty = entries.is_empty();
                 if let Some(label) = empty_state.upgrade() {
                     label.set_visible(empty);
                 }
@@ -979,6 +1036,10 @@ impl UiState {
                     scrolled.set_visible(!empty);
                 }
                 if let Some(label) = count_label.upgrade() {
+                    let count = entries
+                        .iter()
+                        .filter(|entry| entry.accept.is_available())
+                        .count();
                     label.set_text(&match count {
                         0 => "0 results".to_string(),
                         1 => "1 result".to_string(),
@@ -987,7 +1048,7 @@ impl UiState {
                 }
             })
         };
-        sync_palette_chrome(entries.borrow().len());
+        sync_palette_chrome(&entries.borrow());
 
         let body = gtk4::Box::new(Orientation::Vertical, 0);
         filter.set_margin_start(12);
@@ -1015,7 +1076,7 @@ impl UiState {
         let rendered_query = Rc::new(RefCell::new(String::new()));
         let refresh_query = {
             let ui = self.clone();
-            let list = list.clone();
+            let list = list.downgrade();
             let entries = entries.clone();
             let snapshot = snapshot.clone();
             let rendered_query = rendered_query.clone();
@@ -1024,10 +1085,17 @@ impl UiState {
                 if *rendered_query.borrow() == query {
                     return;
                 }
+                let Some(list) = list.upgrade() else {
+                    return;
+                };
                 let next = ui.gather_palette_entries(query, initial_mode, &snapshot.borrow());
-                render_rows(&list, &next);
-                sync_palette_chrome(next.len());
-                *entries.borrow_mut() = next;
+                entries.replace(next);
+                let entries = entries.borrow();
+                render_rows(&list, &entries);
+                sync_palette_chrome(&entries);
+                if let Some(row) = list.selected_row() {
+                    reveal_dialog_selection(&list, &row);
+                }
                 *rendered_query.borrow_mut() = query.to_string();
             })
         };
@@ -1042,7 +1110,12 @@ impl UiState {
             let dialog = dialog.downgrade();
             let snapshot = snapshot.clone();
             Rc::new(move |index: usize| {
-                let Some(entry) = entries.borrow().get(index).cloned() else {
+                let Some(entry) = entries
+                    .borrow()
+                    .get(index)
+                    .filter(|entry| entry.accept.is_available())
+                    .cloned()
+                else {
                     return;
                 };
                 let Some(dialog) = dialog.upgrade() else {
@@ -1085,7 +1158,12 @@ impl UiState {
         };
         {
             let activate = activate.clone();
+            let refresh_query = refresh_query.clone();
+            let filter = filter.downgrade();
             list.connect_row_activated(move |list, row| {
+                if let Some(filter) = filter.upgrade() {
+                    refresh_query(&filter.text());
+                }
                 let index = row.index();
                 if index >= 0 && list.row_at_index(index).as_ref() == Some(row) {
                     activate(index as usize);
@@ -1093,8 +1171,9 @@ impl UiState {
             });
         }
 
+        let bindings = self.keybinding_map.clone();
         let keys = palette_controller(
-            initial_mode,
+            move |key, state| palette_toggle_key(initial_mode, key, state, &bindings.borrow()),
             &list,
             &dialog,
             self.command_palette_dialog.clone(),
@@ -1125,13 +1204,16 @@ impl UiState {
                 let next = ui.gather_palette_entries(&query, initial_mode, &snapshot.borrow());
                 let selected = selected
                     .and_then(|accept| next.iter().position(|entry| entry.accept == accept));
-                render_rows(&list, &next);
-                sync_palette_chrome(next.len());
+                entries.replace(next);
+                let entries = entries.borrow();
+                render_rows(&list, &entries);
+                sync_palette_chrome(&entries);
                 if let Some(row) = selected.and_then(|index| list.row_at_index(index as i32)) {
                     list.select_row(Some(&row));
-                    scroll_palette_row_into_view(&list, &row);
                 }
-                *entries.borrow_mut() = next;
+                if let Some(row) = list.selected_row() {
+                    reveal_dialog_selection(&list, &row);
+                }
                 *rendered_query.borrow_mut() = query.to_string();
             })
         };
@@ -1185,7 +1267,7 @@ impl UiState {
 /// Shared native controller wiring; pane capture and action routing stay in the
 /// caller. The existing fixture exercises this same Return/Escape controller.
 pub(super) fn palette_controller(
-    initial_mode: PaletteMode,
+    is_toggle: impl Fn(Key, ModifierType) -> bool + 'static,
     list: &ListBox,
     dialog: &adw::Dialog,
     dialog_slot: Rc<RefCell<Option<adw::Dialog>>>,
@@ -1203,7 +1285,7 @@ pub(super) fn palette_controller(
         let Some(dialog) = dialog.upgrade() else {
             return false.into();
         };
-        if key == Key::Escape || palette_toggle_key(initial_mode, key, state) {
+        if key == Key::Escape || is_toggle(key, state) {
             dialog_slot.borrow_mut().take();
             dialog.force_close();
             return true.into();
@@ -1233,6 +1315,9 @@ pub(super) fn palette_controller(
             _ => None,
         };
         if let Some(delta) = step_delta {
+            // Match the displayed text before moving. The delayed signal
+            // skips this same query, so it cannot reset the new selection.
+            refresh_query(&filter.text());
             let mut count = 0i32;
             while list.row_at_index(count).is_some() {
                 count += 1;
@@ -1242,7 +1327,7 @@ pub(super) fn palette_controller(
                 let next = current.saturating_add(delta).clamp(0, count - 1);
                 if let Some(row) = list.row_at_index(next) {
                     list.select_row(Some(&row));
-                    scroll_palette_row_into_view(&list, &row);
+                    reveal_dialog_selection(&list, &row);
                 }
             }
             return true.into();
@@ -1272,6 +1357,7 @@ mod tests {
         }
     }
 
+    use crate::keybindings::KeybindingMap;
     use crate::palette::PaletteMode;
     use gtk4::gdk::{Key, ModifierType};
 
@@ -1349,7 +1435,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_refreshes_the_current_query_before_resolving_selection() {
+    fn keyboard_refreshes_the_current_query_before_moving_or_accepting() {
         // Source-wiring regression, independent of a display server. Native
         // GTK signal ordering still requires an integration test.
         let source = include_str!("command_palette.rs");
@@ -1364,6 +1450,20 @@ mod tests {
         let selection = enter.find("list.selected_row()").unwrap();
         let activation = enter.find("activate(row.index() as usize)").unwrap();
         assert!(refresh < selection && selection < activation);
+
+        let movement = source
+            .split_once("if let Some(delta) = step_delta {")
+            .unwrap()
+            .1
+            .split_once("return true.into();")
+            .unwrap()
+            .0;
+        let refresh = movement.find("refresh_query(&filter.text());").unwrap();
+        let selection = movement.find("list.selected_row()").unwrap();
+        let reveal = movement
+            .find("reveal_dialog_selection(&list, &row)")
+            .unwrap();
+        assert!(refresh < selection && selection < reveal);
     }
 
     #[test]
@@ -1401,18 +1501,54 @@ mod tests {
 
     #[test]
     fn initial_palette_modes_keep_their_own_toggle_shortcut() {
+        let mut bindings = KeybindingMap::from_defaults();
         let ctrl_shift = ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK;
-        assert!(palette_toggle_key(PaletteMode::All, Key::p, ctrl_shift));
-        assert!(palette_toggle_key(PaletteMode::History, Key::h, ctrl_shift));
+        assert!(palette_toggle_key(
+            PaletteMode::All,
+            Key::p,
+            ctrl_shift,
+            &bindings
+        ));
+        assert!(palette_toggle_key(
+            PaletteMode::History,
+            Key::h,
+            ctrl_shift,
+            &bindings
+        ));
         assert!(palette_toggle_key(
             PaletteMode::Workflows,
             Key::m,
-            ctrl_shift
+            ctrl_shift,
+            &bindings,
         ));
         assert!(!palette_toggle_key(
             PaletteMode::History,
             Key::p,
-            ctrl_shift
+            ctrl_shift,
+            &bindings
+        ));
+
+        let remap = "open_palette = 'F9'\nopen_history_palette = false"
+            .parse::<toml::Table>()
+            .unwrap();
+        bindings.apply_user_overrides(&remap).unwrap();
+        assert!(palette_toggle_key(
+            PaletteMode::All,
+            Key::F9,
+            ModifierType::empty(),
+            &bindings
+        ));
+        assert!(!palette_toggle_key(
+            PaletteMode::All,
+            Key::p,
+            ctrl_shift,
+            &bindings
+        ));
+        assert!(!palette_toggle_key(
+            PaletteMode::History,
+            Key::h,
+            ctrl_shift,
+            &bindings
         ));
     }
     fn wait_history(state: &jterm_core::workflows::BackgroundRefresh<super::PaletteHistoryLoad>) {

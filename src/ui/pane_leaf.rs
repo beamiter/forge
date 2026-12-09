@@ -242,7 +242,7 @@ impl PaneLeaf {
         }
     }
 
-    fn mark_active(&self) {
+    pub(super) fn mark_active(&self) {
         let serial = NEXT_PANE_FOCUS_SERIAL.fetch_add(1, Ordering::Relaxed);
         let root = self.root_widget();
         unsafe {
@@ -471,7 +471,10 @@ impl PaneLeaf {
     }
 
     pub(crate) fn foreground_process_name(&self) -> Option<String> {
-        let (pty_fd, shell_pid) = self.process_probe();
+        Self::foreground_name_for_pty(self.process_probe())
+    }
+
+    pub(super) fn foreground_name_for_pty((pty_fd, shell_pid): (i32, i32)) -> Option<String> {
         crate::process::foreground_process_name(pty_fd, shell_pid)
             .map(|name| jterm_core::review_input::safe_inline_display(&name, 256))
     }

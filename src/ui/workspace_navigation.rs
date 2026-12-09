@@ -160,6 +160,9 @@ impl Row {
             )
     }
     fn matches_query(&self, query: &jterm_core::agent_workspace::WorkspaceQuery) -> bool {
+        if query.is_empty() {
+            return true;
+        }
         if matches!(self.action, Action::Mission(_)) && !mission_query_uses_plain_text(query) {
             // Mission is a delivery plan, not an API/CLI/task conversation.
             // Never invent conversation kind, runtime or failure predicates.
@@ -260,6 +263,7 @@ struct RowWidgets {
     pin: Option<(gtk::Button, Rc<RefCell<Action>>)>,
     archive: Option<(gtk::Button, Rc<RefCell<Action>>)>,
     popover: Option<gtk::Popover>,
+    organization_deferred: Cell<bool>,
     delete: Option<gtk::Button>,
 }
 
@@ -585,7 +589,8 @@ impl Navigation {
         rows.retain(|row| row.shared_id().is_none_or(|id| !retired.contains(id)));
         drop(retired);
         self.context.poll();
-        self.review
+        let mut catalog = self
+            .review
             .sync(rows.iter().filter_map(|row| row.source.clone()).collect());
         self.missions.poll();
         self.search
@@ -600,12 +605,7 @@ impl Navigation {
             return;
         }
         let retired = self.retired_cli.borrow();
-        let catalog: Vec<_> = self
-            .review
-            .catalog_rows()
-            .into_iter()
-            .filter(|row| !retired.contains(&row.id))
-            .collect();
+        catalog.retain(|row| !retired.contains(&row.id));
         drop(retired);
         let catalog_by_id: HashMap<_, _> = catalog.iter().map(|row| (&row.id, row)).collect();
         for row in &mut rows {
@@ -669,8 +669,10 @@ impl Navigation {
         }
         let query = jterm_core::agent_workspace::WorkspaceQuery::parse(&filter.query);
         let error = query.as_ref().err().cloned();
-        self.notice.set_text(error.as_deref().unwrap_or_default());
-        self.notice.set_visible(error.is_some());
+        if filter_changed {
+            self.notice.set_text(error.as_deref().unwrap_or_default());
+            self.notice.set_visible(error.is_some());
+        }
         let mut visible: Vec<Row> = if error.is_some() {
             Vec::new()
         } else {
@@ -679,20 +681,11 @@ impl Navigation {
                 .filter(|row| filter.matches_scope(row, query) && row.matches_query(query))
                 .collect()
         };
-        visible.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then(b.updated.cmp(&a.updated))
-                .then_with(|| format!("{:?}", a.action).cmp(&format!("{:?}", b.action)))
-        });
+        sort_workspace_rows(&mut visible);
         let total = visible.len();
         let all_attention = visible.iter().filter(|row| row.attention).count();
         let old_order: Vec<RowIdentity> = self.rows.borrow().iter().map(Row::identity).collect();
-        let menu_open = self.widgets.borrow().iter().any(|row| {
-            row.popover
-                .as_ref()
-                .is_some_and(|popover| popover.is_visible())
-        });
+        let menu_open = self.widgets.borrow().iter().any(RowWidgets::menu_is_open);
         let force = self.force_reorder.replace(false);
         let freeze = !filter_changed
             && !force
@@ -701,7 +694,9 @@ impl Navigation {
                 || self.scroll.vadjustment().value() > 1.0);
         let order_changed = stable_reading_order(&mut visible, &old_order, freeze);
         self.reorder.set_visible(order_changed);
-        *self.all_rows.borrow_mut() = visible.clone();
+        if self.all_rows.borrow().as_slice() != visible.as_slice() {
+            self.all_rows.borrow_mut().clone_from(&visible);
+        }
         if let Some(requested) = self.requested_selection.borrow().as_ref() {
             if let Some(index) = visible.iter().position(|row| &row.identity() == requested) {
                 self.visible_limit
@@ -710,20 +705,60 @@ impl Navigation {
         }
         visible.truncate(self.visible_limit.get());
         self.summary.set_visible(error.is_none());
-        self.summary.set_text(&if total > visible.len() {
+        let summary = if total > visible.len() {
             format!("{} of {total} conversations", visible.len())
         } else {
             conversation_summary(total, filter != &Filter::default(), false)
-        });
-        self.next_attention
-            .set_label(&format!("Needs you · {all_attention}"));
+        };
+        if self.summary.text().as_str() != summary {
+            self.summary.set_text(&summary);
+        }
+        let attention_label = format!("Needs you · {all_attention}");
+        if self.next_attention.label().as_deref() != Some(attention_label.as_str()) {
+            self.next_attention.set_label(&attention_label);
+        }
         self.next_attention.set_visible(all_attention > 0);
         self.next_attention.set_sensitive(all_attention > 0);
         self.more.set_visible(total > visible.len());
-        self.more.set_label(&format!(
+        let more_label = format!(
             "Show more · {} remaining",
             total.saturating_sub(visible.len())
-        ));
+        );
+        if self.more.label().as_deref() != Some(more_label.as_str()) {
+            self.more.set_label(&more_label);
+        }
+
+        let headers_changed = self
+            .rows
+            .borrow()
+            .iter()
+            .map(|row| (&row.action, row.pinned))
+            .ne(visible.iter().map(|row| (&row.action, row.pinned)));
+        let same_order = old_order.len() == visible.len()
+            && old_order
+                .iter()
+                .zip(&visible)
+                .all(|(previous, row)| *previous == row.identity());
+        if same_order && self.requested_selection.borrow().is_none() {
+            // The native rows and selection already match this order. Update
+            // changed content without looking up or reselecting each row.
+            let previous = self.rows.replace(visible);
+            for ((widget, old), row) in self
+                .widgets
+                .borrow()
+                .iter()
+                .zip(previous.iter())
+                .zip(self.rows.borrow().iter())
+            {
+                if row != old || (widget.organization_deferred.get() && !widget.menu_is_open()) {
+                    widget.update(row);
+                }
+            }
+            if headers_changed {
+                self.list.invalidate_headers();
+            }
+            return;
+        }
 
         let selected = self.requested_selection.borrow_mut().take().or_else(|| {
             self.list.selected_row().and_then(|selected| {
@@ -739,12 +774,6 @@ impl Navigation {
             old.into_iter().map(|row| (row.key.clone(), row)).collect();
         // Headers and row activation resolve the same exact order throughout
         // reconciliation; an index never becomes execution authority.
-        let headers_changed = self
-            .rows
-            .borrow()
-            .iter()
-            .map(|row| (&row.action, row.pinned))
-            .ne(visible.iter().map(|row| (&row.action, row.pinned)));
         *self.rows.borrow_mut() = visible.clone();
         let mut next = Vec::with_capacity(visible.len());
         for row in &visible {
@@ -1010,6 +1039,17 @@ pub(crate) fn wrap_button_labels(root: &impl IsA<gtk::Widget>) {
     visit(root.as_ref());
 }
 
+fn sort_workspace_rows(rows: &mut [Row]) {
+    let priority = |row: &Row| std::cmp::Reverse((row.pinned, row.updated));
+    rows.sort_by_key(priority);
+    // Imported sessions can share a timestamp. Format each tied action once.
+    for tied in rows.chunk_by_mut(|left, right| priority(left) == priority(right)) {
+        if tied.len() > 1 {
+            tied.sort_by_cached_key(|row| format!("{:?}", row.action));
+        }
+    }
+}
+
 /// Preserve existing identities while the user is reading or interacting.
 /// Newly discovered rows remain reachable, after the retained rows, until an
 /// explicit refresh or an idle-at-top update applies the chronological order.
@@ -1054,6 +1094,7 @@ impl RowWidgets {
             pin: None,
             archive: None,
             popover: None,
+            organization_deferred: Cell::new(false),
             delete: None,
         };
         if let Some(id) = row.shared_id() {
@@ -1118,6 +1159,12 @@ impl RowWidgets {
         result
     }
 
+    fn menu_is_open(&self) -> bool {
+        self.popover
+            .as_ref()
+            .is_some_and(|popover| popover.is_visible())
+    }
+
     fn update(&self, row: &Row) {
         if self.title.text().as_str() != row.title {
             self.title.set_text(&row.title);
@@ -1166,11 +1213,9 @@ impl RowWidgets {
         }
         // A visible menu is a concrete action snapshot. A remote change must
         // not reverse Pin/Unpin between the user's press and release.
-        if !self
-            .popover
-            .as_ref()
-            .is_some_and(|popup| popup.is_visible())
-        {
+        let menu_open = self.menu_is_open();
+        self.organization_deferred.set(menu_open);
+        if !menu_open {
             if let Some((button, action)) = &self.pin {
                 let label = if row.pinned { "Unpin" } else { "Pin" };
                 if button.label().as_deref() != Some(label) {
@@ -1414,6 +1459,34 @@ mod tests {
     }
 
     #[test]
+    fn workspace_sort_preserves_pin_recency_and_lexical_ties() {
+        let mut rows = [
+            Row {
+                action: Action::Api(2),
+                pinned: false,
+                ..row()
+            },
+            Row {
+                action: Action::Api(3),
+                pinned: false,
+                updated: 2,
+                ..row()
+            },
+            Row {
+                action: Action::Api(10),
+                pinned: false,
+                ..row()
+            },
+            row(),
+        ];
+        sort_workspace_rows(&mut rows);
+        assert_eq!(
+            rows.map(|row| row.action),
+            [Action::Api(1), Action::Api(3), Action::Api(10), Action::Api(2)]
+        );
+    }
+
+    #[test]
     fn project_attention_archive_and_provider_filters_apply_to_every_source() {
         let row = row();
         assert!(Filter {
@@ -1648,6 +1721,30 @@ mod tests {
         assert!(delete.is_sensitive());
         navigation.sync(vec![cli.clone()], &Filter::default());
         assert_eq!((row_updates.get(), delete_updates.get()), (1, 1));
+
+        let (popover, pin, pin_action) = {
+            let widgets = navigation.widgets.borrow();
+            let (pin, action) = widgets[0].pin.as_ref().unwrap();
+            (
+                widgets[0].popover.clone().unwrap(),
+                pin.clone(),
+                action.clone(),
+            )
+        };
+        assert_eq!(pin.label().as_deref(), Some("Unpin"));
+        popover.popup();
+        assert!(popover.is_visible());
+        cli.pinned = false;
+        cli.source.as_mut().unwrap().pinned = false;
+        navigation.sync(vec![cli.clone()], &Filter::default());
+        assert_eq!(pin.label().as_deref(), Some("Unpin"));
+        assert_eq!(*pin_action.borrow(), Action::PinCli(id.clone(), false));
+        popover.popdown();
+        navigation.sync(vec![cli.clone()], &Filter::default());
+        assert_eq!(pin.label().as_deref(), Some("Pin"));
+        assert_eq!(*pin_action.borrow(), Action::PinCli(id.clone(), true));
+        assert_eq!(navigation.widgets.borrow()[0].widget, cli_widget);
+
         delete.emit_clicked();
         assert_eq!(
             actions.borrow().last(),

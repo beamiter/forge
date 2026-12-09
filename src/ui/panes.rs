@@ -757,6 +757,13 @@ impl UiState {
     /// window title already name it, and the strip would only cost a row.
     /// Background tabs are not rendered, so their PTYs are left alone.
     pub(crate) fn refresh_pane_headers(&self) {
+        self.refresh_pane_headers_with(&mut PaneLeaf::foreground_process_name);
+    }
+
+    pub(super) fn refresh_pane_headers_with(
+        &self,
+        foreground: &mut dyn FnMut(&PaneLeaf) -> Option<String>,
+    ) {
         let Some(page_widget) = self
             .notebook
             .current_page()
@@ -764,13 +771,21 @@ impl UiState {
         else {
             return;
         };
-        self.refresh_pane_headers_for(&page_widget);
+        self.refresh_pane_headers_for_with(&page_widget, foreground);
     }
 
     /// Refresh one specific page's headers. `switch-page` fires before the
     /// notebook's current page has moved, so the new tab must be named
     /// explicitly rather than looked up.
     pub(crate) fn refresh_pane_headers_for(&self, page_widget: &gtk4::Widget) {
+        self.refresh_pane_headers_for_with(page_widget, &mut PaneLeaf::foreground_process_name);
+    }
+
+    fn refresh_pane_headers_for_with(
+        &self,
+        page_widget: &gtk4::Widget,
+        foreground: &mut dyn FnMut(&PaneLeaf) -> Option<String>,
+    ) {
         let Some(node) = PaneNode::from_widget(page_widget) else {
             return;
         };
@@ -799,7 +814,7 @@ impl UiState {
                 cwd.as_deref()
                     .map(super::pane_header::abbreviate_home)
                     .as_deref(),
-                leaf.foreground_process_name().as_deref(),
+                foreground(leaf).as_deref(),
             );
         }
     }
@@ -1075,7 +1090,16 @@ impl UiState {
         } else {
             focused - 1
         };
-        leaves[next].grab_focus();
+        self.focus_navigated_pane(&leaves[next]);
+    }
+
+    fn focus_navigated_pane(&self, pane: &PaneLeaf) {
+        if self.retarget_focused_search_to_pane(pane) {
+            super::reference_shell::sync_canvas_header(self, None);
+            self.refresh_bottom_bar();
+        } else {
+            pane.grab_focus();
+        }
         self.refresh_pane_headers();
     }
 
@@ -1221,8 +1245,7 @@ impl UiState {
             return;
         };
         log::debug!("focus_pane_directional: focusing pane {target}");
-        positioned[target].0.grab_focus();
-        self.refresh_pane_headers();
+        self.focus_navigated_pane(&positioned[target].0);
     }
 }
 
