@@ -1335,12 +1335,22 @@ pub fn run() -> glib::ExitCode {
         file_tree_filter_bar.set_margin_bottom(2);
         file_tree_filter_bar.append(&file_tree_filter_entry);
         file_tree_filter_bar.set_visible(false);
+        let file_tree_filter_empty = gtk4::Label::new(Some("No loaded files match"));
+        file_tree_filter_empty.add_css_class("dim-label");
+        file_tree_filter_empty.set_wrap(true);
+        file_tree_filter_empty.set_xalign(0.0);
+        file_tree_filter_empty.set_margin_start(8);
+        file_tree_filter_empty.set_margin_end(8);
+        file_tree_filter_empty.set_margin_top(8);
+        file_tree_filter_empty.set_margin_bottom(8);
+        file_tree_filter_empty.set_visible(false);
 
         let file_tree_box = gtk4::Box::new(Orientation::Vertical, 0);
         file_tree_box.add_css_class("file-tree-box");
         file_tree_box.set_vexpand(true);
         file_tree_box.append(&file_tree_header);
         file_tree_box.append(&file_tree_filter_bar);
+        file_tree_box.append(&file_tree_filter_empty);
         file_tree_box.append(&file_tree_scroll);
 
         // Segmented switcher at the top of the sidebar: Tabs | Files.
@@ -1894,7 +1904,7 @@ pub fn run() -> glib::ExitCode {
         });
 
         // Wire the type-to-filter row and its header toggle.
-        ui.connect_file_tree_filter_bar();
+        ui.connect_file_tree_filter_bar(&file_tree_filter_empty);
         let ui_for_filter_toggle = ui.clone();
         file_tree_filter_toggle.connect_clicked(move |_| {
             ui_for_filter_toggle.toggle_file_tree_filter();

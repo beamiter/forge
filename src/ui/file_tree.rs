@@ -4225,10 +4225,28 @@ impl UiState {
     }
 
     /// Wire the filter row: text changes drive the model filter, Esc closes.
-    pub(crate) fn connect_file_tree_filter_bar(&self) {
+    pub(crate) fn connect_file_tree_filter_bar(&self, empty: &gtk4::Label) {
+        let sync_empty =
+            |empty: &gtk4::Label, entry: &gtk4::Entry, model: &gtk4::FilterListModel| {
+                // Loading and retry rows already explain an otherwise empty listing.
+                empty.set_visible(!entry.text().is_empty() && model.n_items() == 0);
+            };
         let model = self.file_tree_model.clone();
+        let entry = self.file_tree_filter_entry.downgrade();
+        let empty = empty.downgrade();
+        model.filter_model.connect_items_changed({
+            let empty = empty.clone();
+            move |model, _, _, _| {
+                if let (Some(empty), Some(entry)) = (empty.upgrade(), entry.upgrade()) {
+                    sync_empty(&empty, &entry, model);
+                }
+            }
+        });
         self.file_tree_filter_entry.connect_changed(move |entry| {
             model.apply_filter(entry.text().to_string());
+            if let Some(empty) = empty.upgrade() {
+                sync_empty(&empty, entry, &model.filter_model);
+            }
         });
         let key = gtk4::EventControllerKey::new();
         let ui = self.clone();
