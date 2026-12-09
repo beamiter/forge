@@ -92,6 +92,7 @@ mod vte4 {
     pub struct TerminalState {
         pub installed: Rc<RefCell<Option<String>>>,
         pub steps: Rc<Cell<usize>>,
+        pub previous_steps: Rc<Cell<usize>>,
     }
     #[derive(Clone, Default)]
     pub struct Terminal(Rc<TerminalState>);
@@ -127,7 +128,11 @@ mod vte4 {
             }
         }
         pub fn search_find_previous(&self) -> bool {
-            self.search_find_next()
+            let found = self.search_find_next();
+            if found {
+                self.previous_steps.set(self.previous_steps.get() + 1);
+            }
+            found
         }
     }
 }
@@ -350,7 +355,12 @@ mod ui {
     // pane can supply a focus widget without supplying a VTE search terminal.
     pub struct PaneNode(PaneLeaf);
     #[derive(Clone)]
-    pub struct PaneLeaf(gtk4::Widget);
+    pub struct PaneLeaf {
+        widget: gtk4::Widget,
+        terminal: Option<vte4::Terminal>,
+        view: Option<Rc<TermView>>,
+        active: Rc<Cell<bool>>,
+    }
 
     impl PaneNode {
         pub fn from_widget(page: &gtk4::Widget) -> Option<Self> {
@@ -360,7 +370,12 @@ mod ui {
                 3 => gtk4::Widget(103), // shared pane, no VTE terminal
                 _ => return None,
             };
-            Some(Self(PaneLeaf(focus)))
+            Some(Self(PaneLeaf {
+                widget: focus,
+                terminal: None,
+                view: None,
+                active: Default::default(),
+            }))
         }
 
         pub fn active_leaf(&self) -> Option<PaneLeaf> {
@@ -370,7 +385,19 @@ mod ui {
 
     impl PaneLeaf {
         pub fn focus_widget(&self) -> gtk4::Widget {
-            self.0.clone()
+            self.widget.clone()
+        }
+
+        pub fn terminal(&self) -> Option<&vte4::Terminal> {
+            self.terminal.as_ref()
+        }
+
+        pub fn block_view(&self) -> Option<Rc<TermView>> {
+            self.view.clone()
+        }
+
+        pub fn mark_active(&self) {
+            self.active.set(true);
         }
     }
 
@@ -385,6 +412,7 @@ mod ui {
         current: Rc<Cell<usize>>,
         terminals: Vec<vte4::Terminal>,
         views: Vec<Option<Rc<TermView>>>,
+        terminal_workspace_visible: bool,
         tab_focus_generation: Rc<Cell<u64>>,
         terminal_focus_requests: Rc<RefCell<Vec<(gtk4::Widget, u32)>>>,
         current_terminal_focuses: Rc<Cell<usize>>,
@@ -405,6 +433,9 @@ mod ui {
         fn focus_current_terminal(&self) {
             self.current_terminal_focuses
                 .set(self.current_terminal_focuses.get() + 1);
+        }
+        fn terminal_workspace_visible(&self) -> bool {
+            self.terminal_workspace_visible
         }
         fn invalidate_tab_focus_requests(&self) -> u64 {
             let generation = self.tab_focus_generation.get().wrapping_add(1);
@@ -441,6 +472,7 @@ mod ui {
             current: Rc::new(Cell::new(0)),
             terminals: vec![vte4::Terminal::default(), vte4::Terminal::default()],
             views: vec![None, None],
+            terminal_workspace_visible: true,
             tab_focus_generation: Rc::new(Cell::new(0)),
             terminal_focus_requests: Rc::new(RefCell::new(Vec::new())),
             current_terminal_focuses: Rc::new(Cell::new(0)),
@@ -578,8 +610,11 @@ mod ui {
 
     #[test]
     fn hidden_or_destroyed_pinned_owner_never_retargets_its_sibling() {
-        for hidden in [true, false] {
+        for (hidden, workspace_visible) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
             let mut ui = setup();
+            ui.terminal_workspace_visible = workspace_visible;
             let owner = Rc::new(TermView {
                 terminal: ui.terminals[0].clone(),
                 ..TermView::default()
@@ -611,8 +646,47 @@ mod ui {
                 .all(|term| term.installed.borrow().is_none()));
             assert_eq!(ui.terminals[1].steps.get(), 0);
             ui.toggle_search();
-            assert_eq!(ui.current_terminal_focuses.get(), 0);
+            assert_eq!(
+                ui.current_terminal_focuses.get(),
+                usize::from(workspace_visible)
+            );
         }
+    }
+
+    #[test]
+    fn pane_navigation_applies_pending_query_to_the_destination_without_stealing_editor_focus() {
+        let ui = setup();
+        let first = Rc::new(TermView {
+            terminal: ui.terminals[0].clone(),
+            ..TermView::default()
+        });
+        let second = Rc::new(TermView {
+            terminal: ui.terminals[1].clone(),
+            ..TermView::default()
+        });
+        let pane = PaneLeaf {
+            widget: gtk4::Widget(101),
+            terminal: Some(ui.terminals[1].clone()),
+            view: Some(second.clone()),
+            active: Default::default(),
+        };
+        ui.search_entry.set_text("old");
+        ui.show_search_for(&first);
+        ui.search_entry.set_text("edited");
+        ui.schedule_search_apply();
+
+        assert!(ui.retarget_focused_search_to_pane(&pane));
+        assert!(pane.active.get());
+        assert_eq!(ui.tab_focus_generation.get(), 1);
+        assert_eq!(
+            ui.search_bar.root().unwrap().focus(),
+            Some(ui.search_bar.entry_widget.clone())
+        );
+        assert!(ui.terminals[0].installed.borrow().is_none());
+        assert_eq!(*ui.terminals[1].installed.borrow(), Some("edited".into()));
+        glib::run_pending();
+        assert_eq!(first.queries.borrow().as_slice(), ["old"]);
+        assert_eq!(second.queries.borrow().as_slice(), ["edited"]);
     }
 
     #[test]
@@ -974,13 +1048,16 @@ mod ui {
         ui.search_next();
         assert_eq!(ui.terminals[1].steps.get(), 2);
         ui.current.set(0);
+        let prior_steps = ui.terminals[0].steps.get();
         ui.search_prev();
         assert!(ui.terminals[1].installed.borrow().is_none());
         assert_eq!(
             *ui.terminals[0].installed.borrow(),
             Some("same-query".into())
         );
-        assert_eq!(ui.terminals[0].steps.get(), 2);
+        // Reinstalling finds the initial match; Previous then steps backward.
+        assert_eq!(ui.terminals[0].steps.get(), prior_steps + 2);
+        assert_eq!(ui.terminals[0].previous_steps.get(), 1);
     }
 
     #[test]

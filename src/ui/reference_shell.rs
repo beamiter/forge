@@ -413,8 +413,8 @@ pub(crate) fn toggle_navigation_drawer_if_compact(
             let chrome = controller.clone();
             let weak_ui = Rc::downgrade(&ui);
             let opening_focus = opening_focus.map(|target| target.downgrade());
-            let provisional_focus = gtk4::prelude::RootExt::focus(&ui.window)
-                .map(|target| target.downgrade());
+            let provisional_focus =
+                gtk4::prelude::RootExt::focus(&ui.window).map(|target| target.downgrade());
             glib::idle_add_local_once(move || {
                 let Some(ui) = weak_ui.upgrade() else {
                     return;
@@ -1300,8 +1300,8 @@ pub(super) fn sync_palette_shortcut(ui: &UiState) {
         .menu_binding_display(&crate::keybindings::Action::ToggleCommandPalette);
     // Startup creates the workspace under this host before attaching the window.
     let root = ui.toast_overlay.upcast_ref();
-    if let Some(hint) = widget_with_class_any(root, "reference-palette-shortcut")
-        .and_downcast::<gtk4::Label>()
+    if let Some(hint) =
+        widget_with_class_any(root, "reference-palette-shortcut").and_downcast::<gtk4::Label>()
     {
         hint.set_text(if shortcut == "Ctrl+Shift+P" {
             "Ctrl ⇧ P"
@@ -2891,10 +2891,7 @@ pub(crate) fn install(
     let navigation_keys = gtk4::EventControllerKey::new();
     navigation_keys.set_propagation_phase(gtk4::PropagationPhase::Bubble);
     navigation_keys.connect_key_pressed(move |_, key, _, modifiers| {
-        if key == gtk4::gdk::Key::Escape
-            && modifiers.is_empty()
-            && dismiss_navigation()
-        {
+        if key == gtk4::gdk::Key::Escape && modifiers.is_empty() && dismiss_navigation() {
             return glib::Propagation::Stop;
         }
         glib::Propagation::Proceed

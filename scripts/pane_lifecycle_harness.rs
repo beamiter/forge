@@ -108,10 +108,27 @@ impl Notebook {
 }
 struct UiState {
     notebook: Notebook,
+    search_focused: Cell<bool>,
+    search_target: Cell<Option<usize>>,
 }
-impl UiState {
-    fn refresh_pane_headers(&self) {}
-    // @pane-lifecycle:cycle
+mod reference_shell {
+    pub(super) fn sync_canvas_header(_: &super::UiState, _: Option<()>) {}
+}
+mod panes {
+    use super::*;
+    impl UiState {
+        fn retarget_focused_search_to_pane(&self, pane: &PaneLeaf) -> bool {
+            if !self.search_focused.get() {
+                return false;
+            }
+            self.search_target.set(Some(pane.root.id));
+            true
+        }
+        fn refresh_pane_headers(&self) {}
+        fn refresh_bottom_bar(&self) {}
+        // @pane-lifecycle:cycle
+        // @pane-lifecycle:focus-navigated
+    }
 }
 fn reattach_terminal_to_tree(_: &Widget, _: &Widget) {}
 // @pane-lifecycle:swap
@@ -140,6 +157,8 @@ fn focus_fixture(
                 pages: RefCell::new(vec![Widget::new(99)]),
                 current: Cell::new(Some(0)),
             },
+            search_focused: Cell::new(false),
+            search_target: Cell::new(None),
         },
         focused,
     )
@@ -161,6 +180,14 @@ fn cycle_from_search_or_scrollbar_uses_last_active_leaf() {
     let (ui, focused) = focus_fixture(Some(2), None, 4);
     ui.cycle_pane_focus(1);
     assert_eq!(focused.get(), Some(3));
+}
+#[test]
+fn cycle_from_the_find_editor_retargets_without_focusing_a_terminal() {
+    let (ui, focused) = focus_fixture(Some(2), None, 4);
+    ui.search_focused.set(true);
+    ui.cycle_pane_focus(1);
+    assert_eq!(ui.search_target.get(), Some(3));
+    assert_eq!(focused.get(), None);
 }
 #[test]
 fn live_focus_wraps_normally_in_both_directions() {

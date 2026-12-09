@@ -28,6 +28,7 @@ def build_harness():
     fixture = (ROOT / "scripts/pane_lifecycle_harness.rs").read_text()
     for marker, value in [
         ("cycle", item(panes, "pub(crate) fn cycle_pane_focus(")),
+        ("focus-navigated", item(panes, "fn focus_navigated_pane(")),
         ("swap", item(tree, "pub(crate) struct ZoomPageSwap")),
         ("restore", item(tree, "pub(crate) fn restore_zoomed_leaf(")),
         ("restore_preserving", item(tree, "pub(crate) fn restore_zoomed_leaf_preserving_selection(")),

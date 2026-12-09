@@ -749,9 +749,11 @@ impl UiState {
             let in_split = leaf_root
                 .parent()
                 .is_some_and(|parent| parent.is::<gtk4::Paned>())
-                || self.zoom_state.borrow().as_ref().is_some_and(|state| {
-                    state.swap.zoomed_page == leaf_root
-                });
+                || self
+                    .zoom_state
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|state| state.swap.zoomed_page == leaf_root);
             if in_split {
                 let pending_remote = leaf.is_remote()
                     && tab_num_for_widget(&leaf_root).is_some_and(|tab_num| {

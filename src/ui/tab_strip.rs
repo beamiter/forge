@@ -616,7 +616,10 @@ impl UiState {
             return false;
         };
         let leaves = node.leaves();
-        !leaves.is_empty() && leaves.iter().all(|leaf| bound.contains(&leaf.root_widget()))
+        !leaves.is_empty()
+            && leaves
+                .iter()
+                .all(|leaf| bound.contains(&leaf.root_widget()))
     }
 
     pub(crate) fn apply_tab_filter(&self, query: &str) {

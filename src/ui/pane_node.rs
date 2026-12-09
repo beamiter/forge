@@ -41,7 +41,9 @@ impl PaneNode {
         zoomed_leaf: &mut Option<&Widget>,
     ) -> Option<Self> {
         if let Ok(paned) = widget.clone().downcast::<Paned>() {
-            let start = paned.start_child().or_else(|| zoomed_leaf.take().cloned())?;
+            let start = paned
+                .start_child()
+                .or_else(|| zoomed_leaf.take().cloned())?;
             let end = paned.end_child().or_else(|| zoomed_leaf.take().cloned())?;
             return Some(Self::Split {
                 start: Box::new(Self::from_widget_with_zoomed_leaf(&start, zoomed_leaf)?),

@@ -1482,7 +1482,12 @@ mod tests {
         sort_workspace_rows(&mut rows);
         assert_eq!(
             rows.map(|row| row.action),
-            [Action::Api(1), Action::Api(3), Action::Api(10), Action::Api(2)]
+            [
+                Action::Api(1),
+                Action::Api(3),
+                Action::Api(10),
+                Action::Api(2)
+            ]
         );
     }
 
