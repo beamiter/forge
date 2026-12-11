@@ -219,4 +219,29 @@ mod tests {
         review.facts.task_accepted = true;
         assert!(for_row(&review, None, None).is_none());
     }
+
+    #[test]
+    fn newer_reply_replaces_stale_approval_for_the_same_task() {
+        let mut approval_row = row("Same task", 10);
+        approval_row.facts.task_status = Some(TaskStatus::WaitingForApproval);
+        approval_row.facts.attention = Some(WorkspaceAttention::Approval);
+        approval_row.facts.approval_id = Some("approval-receipt".into());
+
+        let mut reply_row = approval_row.clone();
+        reply_row.updated_at_ms = 20;
+        reply_row.runtime = RuntimeState::Running;
+        reply_row.facts.task_status = Some(TaskStatus::WaitingForHuman);
+        reply_row.facts.attention = Some(WorkspaceAttention::Reply);
+        reply_row.facts.approval_id = None;
+        reply_row.facts.agent_stream = true;
+
+        let approval = for_row(&approval_row, None, None).expect("approval destination");
+        let reply = for_row(&reply_row, None, None).expect("reply destination");
+        assert_eq!(approval.reason, Reason::Approval);
+        assert_eq!(reply.reason, Reason::Reply);
+
+        let destinations = ordered(vec![approval.clone(), reply.clone()]);
+        assert_eq!(destinations, vec![reply]);
+        assert!(!destinations[0].same_destination(&approval));
+    }
 }
