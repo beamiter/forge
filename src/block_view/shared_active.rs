@@ -24,6 +24,7 @@ pub(super) struct SharedActiveTerminal {
     transcript: Option<TranscriptView<Transport>>,
     output_start: Cell<Option<TranscriptAnchor>>,
     pub(super) widget: gtk4::Widget,
+    space_layout: gtk4::pango::Layout,
     input: Rc<OnceCell<InputBinding>>,
     resize_error: Rc<Cell<Option<io::ErrorKind>>>,
     mode: TerminalMode,
@@ -172,9 +173,10 @@ impl SharedActiveTerminal {
             TerminalProfile::Embedded,
             links.admit,
         )?;
+        let theme = Self::theme(config, config.default_font_scale, mode);
         let (widget, terminal) = EmbeddedTerminal::attach(
             runtime.handle(),
-            Self::theme(config, config.default_font_scale, mode),
+            theme.clone(),
             |message, _| message.to_owned(),
             links,
         )?;
@@ -188,6 +190,8 @@ impl SharedActiveTerminal {
             .update_property(&[gtk4::accessible::Property::Description(
                 "Shared active terminal",
             )]);
+        let space_layout = terminal.pane().screen().create_pango_layout(Some(" "));
+        space_layout.set_font_description(Some(&theme.font));
         let transcript = mode
             .is_unified()
             .then(|| TranscriptView::new(terminal.clone()));
@@ -201,6 +205,7 @@ impl SharedActiveTerminal {
             transcript,
             output_start: Cell::new(None),
             widget,
+            space_layout,
             input,
             resize_error,
             mode: mode.clone(),
@@ -324,11 +329,29 @@ impl SharedActiveTerminal {
     }
 
     pub(super) fn fit_grid(&self, width: i32, height: i32) -> (u16, u16) {
-        self.terminal.fit_grid(width, height)
+        let (columns, rows) = self.terminal.fit_grid(width, height);
+        let (_, _, cell_width, _) = self.cell_metrics();
+        let screen = self.screen();
+        // The embedded grid uses integer cell metrics, while GTK advances
+        // through a rendered row using Pango's fractional font width. GTK
+        // also leaves a pixel for the native caret after the last glyph.
+        let available = (width - screen.left_margin() - screen.right_margin() - 1).max(0);
+        let advance = f64::from(self.space_layout.size().0) / f64::from(gtk4::pango::SCALE);
+        let painted_columns = (f64::from(available) / advance.max(f64::from(cell_width))) as u16;
+        (columns.min(painted_columns.max(1)), rows)
     }
 
     pub(super) fn cell_metrics(&self) -> (i32, i32, i32, i32) {
         self.terminal.pane().cell_metrics()
+    }
+
+    pub(super) fn rendered_rows_height(&self, rows: i64) -> i32 {
+        let screen = self.screen();
+        let Some(last) = screen.buffer().iter_at_line((rows - 1) as i32) else {
+            return 0;
+        };
+        let (y, height) = screen.line_yrange(&last);
+        y + height + screen.top_margin() + screen.bottom_margin()
     }
 
     pub(super) fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
@@ -344,9 +367,9 @@ impl SharedActiveTerminal {
     }
 
     pub(super) fn update_theme(&self, config: &Config, scale: f64) {
-        self.terminal
-            .pane()
-            .set_theme(Self::theme(config, scale, &self.mode));
+        let theme = Self::theme(config, scale, &self.mode);
+        self.space_layout.set_font_description(Some(&theme.font));
+        self.terminal.pane().set_theme(theme);
         self.set_history_row_limit(config.terminal_scrollback_lines as usize);
     }
 
@@ -355,9 +378,9 @@ impl SharedActiveTerminal {
     }
 
     pub(super) fn update_font(&self, config: &Config) {
-        self.terminal
-            .pane()
-            .set_font(&SharedPane::scaled_font(config, config.default_font_scale));
+        let font = SharedPane::scaled_font(config, config.default_font_scale);
+        self.space_layout.set_font_description(Some(&font));
+        self.terminal.pane().set_font(&font);
     }
 
     pub(super) fn output_colors(&self) -> DynamicColors {

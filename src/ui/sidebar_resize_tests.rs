@@ -18,14 +18,19 @@ fn navigation_drag_fixture_has_a_visible_clamp() {
     let (initial, narrow) = navigation_fixture_widths();
     let requested = initial + 60;
     assert!(requested <= NAV_MAX);
-    let wide = token::Layout::for_size_with_sidebars(1356.0, 704.0, initial as f32, 306.0);
+    let wide = super::layout(1356.0, 704.0, initial as f32, 306.0);
     assert_eq!(wide.navigation.unwrap().width, initial as f32);
-    let clamped =
-        token::Layout::for_size_with_sidebars(narrow as f32, 600.0, requested as f32, 346.0);
+    let clamped = super::layout(narrow as f32, 600.0, requested as f32, 346.0);
     assert!(clamped.inspector.is_none());
     let navigation = clamped.navigation.expect("clamp must not hide navigation");
     assert!(navigation.width >= NAV_MIN as f32);
     assert!(navigation.width < requested as f32);
+    let expanded = super::layout(1800.0, 800.0, 540.0, 306.0);
+    assert_eq!(expanded.navigation.unwrap().width, 540.0);
+    assert!(expanded.center.width >= token::MIN_CENTER_WIDTH);
+    let constrained = super::layout(1000.0, 800.0, 540.0, 306.0);
+    assert!(constrained.navigation.unwrap().width < 540.0);
+    assert!(constrained.center.width >= token::MIN_CENTER_WIDTH);
 }
 
 fn settle() {
@@ -147,7 +152,7 @@ fn native_sidebar_drags_preserve_requests_and_input_focus() {
                 return;
             };
             let widths = sizing.preferences();
-            let layout = token::Layout::for_size_with_sidebars(
+            let layout = super::layout(
                 frame.width() as f32,
                 frame.height() as f32,
                 if config.borrow().sidebar_visible {
@@ -272,15 +277,21 @@ fn native_sidebar_drags_preserve_requests_and_input_focus() {
         drag_widget(&handle(paned).expect("real GtkPaned handle"), offset)
     };
     assert_eq!(left.position(), initial_navigation);
-    drag(&left, 60);
+    drag(&left, 140);
     assert!(
-        (config.borrow().sidebar_width as i32 - (initial_navigation + 60)).abs() <= 2,
+        (config.borrow().sidebar_width as i32 - (initial_navigation + 140)).abs() <= 2,
         "navigation drag must persist its allocated origin plus offset: saved={}, position={}",
         config.borrow().sidebar_width,
         left.position()
     );
     drag(&right, -40);
-    assert!((config.borrow().ai_panel_width as i32 - 346).abs() <= 2);
+    assert!(
+        (config.borrow().ai_panel_width as i32 - 346).abs() <= 2,
+        "inspector drag must retain its requested width: saved={}, position={}, allocation={}",
+        config.borrow().ai_panel_width,
+        right.position(),
+        right.width(),
+    );
     let saved = (
         config.borrow().sidebar_width,
         config.borrow().ai_panel_width,

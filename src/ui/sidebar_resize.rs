@@ -7,9 +7,44 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const NAV_MIN: i32 = token::MIN_NAVIGATION_WIDTH as i32;
-const NAV_MAX: i32 = token::MAX_NAVIGATION_WIDTH as i32;
+const NAV_MAX: i32 = 800;
 const INSPECTOR_MIN: i32 = token::MIN_INSPECTOR_WIDTH as i32;
 const INSPECTOR_MAX: i32 = token::MAX_INSPECTOR_WIDTH as i32;
+
+pub(super) fn layout(
+    width: f32,
+    height: f32,
+    navigation_width: f32,
+    inspector_width: f32,
+) -> token::Layout {
+    let mut layout =
+        token::Layout::for_size_with_sidebars(width, height, navigation_width, inspector_width);
+    let Some(navigation) = layout.navigation.as_mut() else {
+        return layout;
+    };
+    let inspector_budget = layout.inspector.map_or(0.0, |inspector| {
+        inspector.width + token::SIDEBAR_DIVIDER_WIDTH
+    });
+    let available = layout.titlebar.width
+        - layout.rail.width
+        - token::SIDEBAR_DIVIDER_WIDTH
+        - inspector_budget
+        - token::MIN_CENTER_WIDTH;
+    let preferred = if navigation_width.is_finite() {
+        navigation_width.clamp(NAV_MIN as f32, NAV_MAX as f32)
+    } else {
+        token::NAVIGATION_WIDTH
+    };
+    navigation.width = preferred.min(available.max(NAV_MIN as f32));
+    layout.center.x = navigation.x + navigation.width + token::SIDEBAR_DIVIDER_WIDTH;
+    layout.center.width = (layout.titlebar.width - layout.center.x - inspector_budget).max(0.0);
+    layout.header.x = layout.center.x;
+    layout.header.width = layout.center.width;
+    let inset = token::COMPOSER_INSET.min(layout.center.width / 8.0);
+    layout.composer.x = layout.center.x + inset;
+    layout.composer.width = (layout.center.width - 2.0 * inset).max(0.0);
+    layout
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {

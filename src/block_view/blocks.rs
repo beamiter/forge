@@ -5403,10 +5403,8 @@ pub(crate) struct ActiveBlock {
     /// It exists (hidden) in Block mode so the widget tree stays mode-neutral.
     #[cfg(any(test, forge_legacy_renderer))]
     pub(crate) unified_chrome_surface: gtk4::DrawingArea,
-    /// Slim overlay scrollbar bound to the live VTE's own adjustment, so the
-    /// still-running command's scrollback is visibly navigable. An overlay —
-    /// not a sibling like the finished-block scrollbar — because appearing
-    /// mid-command must not narrow the grid and SIGWINCH the child.
+    /// Scrolls the live terminal's own buffer from a gutter at the card edge.
+    /// The gutter is reserved before scrollback exists to keep the PTY grid stable.
     pub(crate) live_scrollbar: gtk4::Scrollbar,
     /// The feature-level visibility requested by the organism runtime.  Alt
     /// screen temporarily overrides it without losing the requested state.
@@ -5441,10 +5439,9 @@ pub(super) fn terminal_vertical_insets(vte: &Terminal) -> i32 {
     .max(0)
 }
 
-// Chat keeps a measured gutter even without scrollback: changing scrollbar
-// paint visibility must never resize the shell's grid. Other presentations
-// retain their existing overlay policy.
-fn chat_live_width_budget(clip: i32, minimum: i32, gutter: i32) -> (i32, i32) {
+// Keep the grid stable when the scrollbar starts painting. In an unusually
+// narrow split, give the available width to the terminal's minimum grid.
+fn live_width_budget(clip: i32, minimum: i32, gutter: i32) -> (i32, i32) {
     let clip = clip.max(0);
     let gutter = gutter.max(0);
     if clip.saturating_sub(gutter) >= minimum.max(1) {
@@ -5455,6 +5452,13 @@ fn chat_live_width_budget(clip: i32, minimum: i32, gutter: i32) -> (i32, i32) {
         // live_clip, but its request must not retain a previous wide grid.
         (clip, 0)
     }
+}
+
+fn set_live_scrollbar_interactive(scrollbar: &gtk4::Scrollbar, interactive: bool) {
+    scrollbar.set_opacity(if interactive { 1.0 } else { 0.0 });
+    scrollbar.set_can_target(interactive);
+    scrollbar.set_can_focus(interactive);
+    scrollbar.update_state(&[gtk4::accessible::State::Hidden(!interactive)]);
 }
 
 #[cfg(any(test, forge_legacy_renderer))]
@@ -5468,12 +5472,9 @@ fn sync_live_scrollbar_visibility(
         scrollbar.set_visible(true);
         let natural = scrollbar.measure(Orientation::Horizontal, -1).1;
         let minimum = vte.measure(Orientation::Horizontal, -1).0;
-        let (_, gutter) = chat_live_width_budget(clip.width(), minimum, natural);
+        let (_, gutter) = live_width_budget(clip.width(), minimum, natural);
         let interactive = overflows && gutter > 0;
-        scrollbar.set_opacity(if interactive { 1.0 } else { 0.0 });
-        scrollbar.set_can_target(interactive);
-        scrollbar.set_can_focus(interactive);
-        scrollbar.update_state(&[gtk4::accessible::State::Hidden(!interactive)]);
+        set_live_scrollbar_interactive(scrollbar, interactive);
         gutter
     } else {
         scrollbar.set_visible(overflows);
@@ -5622,6 +5623,12 @@ impl ActiveBlock {
         live_scrollbar.set_tooltip_text(Some("Scroll within the running output"));
         live_scrollbar.set_halign(gtk4::Align::End);
         live_scrollbar.set_visible(false);
+        #[cfg(forge_shared_terminal)]
+        if matches!(&surface, ActiveSurface::Shared(_)) {
+            // Let GTK resolve the rail's themed width before the first grid fit.
+            live_scrollbar.set_visible(true);
+            set_live_scrollbar_interactive(&live_scrollbar, false);
+        }
         // Add the scrollbar last: GTK paints later overlays above earlier ones.
 
         // ── Live card clip ────────────────────────────────────────────────
@@ -5660,9 +5667,8 @@ impl ActiveBlock {
         live_clip.add_overlay(&live_surface);
         live_clip.set_measure_overlay(&live_surface, false);
         live_clip.set_clip_overlay(&live_surface, true);
-        // The scrollbar rides the CLIP, not the terminal: `vte_overlay` is now
-        // allocated the whole grid, so a scrollbar inside it would be sized
-        // against rows the card is not showing and cut off halfway.
+        // The rail follows the visible card height. The terminal's allocation
+        // and any retained resize frame are clipped inside the gutter.
         live_clip.add_overlay(&live_scrollbar);
         widget.append(&live_clip);
         // Same adjustment-driven visibility as the finished-block scrollbar:
@@ -5788,24 +5794,23 @@ impl ActiveBlock {
         }
         let (left, top, cell_width, cell_height) = terminal.cell_metrics();
         // The history insertion slot stays allocated while the visible
-        // surface is moved to the composer or its fullscreen seat.
-        let width = self.widget.width().min(viewport_width);
+        // surface moves. The clip also excludes the padding around Block's
+        // input seat, so its allocation sets the right edge of the grid.
+        let width = self
+            .widget
+            .width()
+            .min(self.live_clip.width())
+            .min(viewport_width);
         if width <= 1 {
             return None;
         }
-        self.live_scrollbar.set_visible(true);
         let reserved = self.live_scrollbar.measure(Orientation::Horizontal, -1).1;
-        let (width, gutter) = chat_live_width_budget(width, left * 2 + cell_width, reserved);
+        let (width, gutter) = live_width_budget(width, left * 2 + cell_width, reserved);
+        self.resize_surface.set_margin_end(gutter);
         let rail = terminal.scrollback();
         let scrollable =
             gutter > 0 && rail.upper() - rail.lower() > rail.page_size() + f64::EPSILON;
-        self.live_scrollbar.set_visible(gutter > 0);
-        self.live_scrollbar
-            .set_opacity(if scrollable { 1.0 } else { 0.0 });
-        self.live_scrollbar.set_can_target(scrollable);
-        self.live_scrollbar.set_can_focus(scrollable);
-        self.live_scrollbar
-            .update_state(&[gtk4::accessible::State::Hidden(!scrollable)]);
+        set_live_scrollbar_interactive(&self.live_scrollbar, scrollable);
         let header = if self.developer_header.is_some() {
             super::developer_block::HEADER_HEIGHT + 2
         } else {
@@ -5834,11 +5839,18 @@ impl ActiveBlock {
         } else {
             i64::from(terminal.drawn_rows()).clamp(1, rows)
         };
-        let geometry = (
-            width,
-            live_rows_height_px(cell_height, rows, top * 2),
-            live_rows_height_px(cell_height, visible_rows, top * 2),
-        );
+        let grid_height = live_rows_height_px(cell_height, rows, top * 2);
+        let mut visible_height = live_rows_height_px(cell_height, visible_rows, top * 2);
+        if matches!(
+            state,
+            BlockState::CollectingOutput | BlockState::PostCommand
+        ) {
+            // GTK paragraphs using fallback fonts can be taller than the PTY
+            // cell. Give them room inside the scrollable card without sending
+            // the child a different winsize during a repaint.
+            visible_height = visible_height.max(terminal.rendered_rows_height(visible_rows));
+        }
+        let geometry = (width, grid_height.max(visible_height), visible_height);
         if self.live_geometry.replace(geometry) != geometry {
             self.vte_overlay.set_size_request(geometry.0, geometry.1);
             self.live_spacer.set_height_request(geometry.2);
@@ -5925,6 +5937,7 @@ impl ActiveBlock {
             0
         };
         let width_px = clip_width.saturating_sub(gutter).max(0);
+        self.resize_surface.set_margin_end(gutter);
         let insets = terminal_vertical_insets(terminal);
         let visible_px = live_rows_height_px(cell_h, visible_rows, insets);
         if width_px <= 0 {
@@ -5968,7 +5981,7 @@ impl ActiveBlock {
             self.live_clip.allocate(width, original.1, -1, None);
             assert_eq!(self.live_clip.width(), width);
             let natural = self.live_scrollbar.measure(Orientation::Horizontal, -1).1;
-            let (requested, gutter) = chat_live_width_budget(width, minimum, natural);
+            let (requested, gutter) = live_width_budget(width, minimum, natural);
             assert_eq!(self.vte_overlay.width_request(), requested);
             assert_eq!(self.live_geometry.get().0, requested);
             let bounds = self
@@ -6557,10 +6570,7 @@ mod tests {
             (780, 24, 17, (763, 17)),
             (i32::MAX, i32::MAX, 17, (i32::MAX, 0)),
         ] {
-            assert_eq!(
-                super::chat_live_width_budget(clip, minimum, gutter),
-                expected
-            );
+            assert_eq!(super::live_width_budget(clip, minimum, gutter), expected);
         }
     }
     use super::{
@@ -6584,6 +6594,149 @@ mod tests {
         let hits = super::OUTPUT_VISUAL_ROWS_CACHE_HITS.with(Cell::get);
         let misses = super::OUTPUT_VISUAL_ROWS_CACHE_MISSES.with(Cell::get);
         (hits, misses)
+    }
+
+    #[test]
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    #[ignore = "requires DISPLAY; run explicitly under Xvfb"]
+    fn shared_live_scrollbar_stays_clear_of_terminal_grid() {
+        use crate::config::{Config, TerminalMode};
+        use crate::pty::{OwnedPty, PtyForeground};
+        use gtk4::prelude::*;
+
+        gtk4::init().expect("gtk init");
+        let mut config = Config::safe_defaults();
+        config.terminal_mode = TerminalMode::Block;
+        super::super::install_block_css(&config);
+        let pty = Rc::new(OwnedPty::for_live_display_tests(PtyForeground::Other).unwrap());
+        let terminal = super::super::shared_active::SharedActiveTerminal::new(
+            &config,
+            pty.clone(),
+            &config.terminal_mode,
+        )
+        .unwrap();
+        let active = super::ActiveBlock::new(
+            &config,
+            Rc::new(RefCell::new(super::BoundedByteRing::new(1024))),
+            Some(terminal.clone()),
+        );
+        let clip = active.live_clip();
+        // Reproduce the margins around Block's docked and running input seats.
+        clip.set_margin_start(16);
+        clip.set_margin_end(16);
+        let window = gtk4::Window::builder()
+            .default_width(720)
+            .default_height(480)
+            .child(active.widget())
+            .build();
+        window.present();
+        let settle = || {
+            let context = gtk4::glib::MainContext::default();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(120);
+            while std::time::Instant::now() < deadline {
+                while context.iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        settle();
+        assert_eq!(active.widget().width() - clip.width(), 32);
+        let layout = || {
+            active
+                .layout_shared_active(
+                    &terminal,
+                    window.width(),
+                    window.height(),
+                    super::BlockState::CollectingOutput,
+                    false,
+                )
+                .expect("mapped live card")
+        };
+        let grid = layout();
+        terminal.resize(grid.0, grid.1).unwrap();
+        settle();
+        assert_eq!(active.live_scrollbar.opacity(), 0.0);
+        assert!(!active.live_scrollbar.can_target());
+        let geometry = || {
+            (
+                window.width(),
+                active.widget().width(),
+                clip.width(),
+                active
+                    .live_scrollbar
+                    .measure(gtk4::Orientation::Horizontal, -1),
+                active.vte_overlay.width_request(),
+                terminal.cell_metrics(),
+            )
+        };
+        let before = geometry();
+
+        let prompt = "remote prompt> ";
+        let final_columns = usize::from(grid.0) - prompt.len();
+        let output = format!(
+            "{}{prompt}{}",
+            "past output\r\n".repeat(120),
+            ".".repeat(final_columns),
+        );
+        terminal.output().apply(output.as_bytes());
+        settle();
+        assert_eq!(
+            layout(),
+            grid,
+            "layout changed from {before:?} to {:?}",
+            geometry(),
+        );
+        settle();
+        assert_eq!(pty.test_slave_winsize(), grid);
+        assert_eq!(active.live_scrollbar.opacity(), 1.0);
+        assert!(active.live_scrollbar.can_target());
+        let bar = active.live_scrollbar.compute_bounds(&clip).unwrap();
+        let surface = active.resize_surface.compute_bounds(&clip).unwrap();
+        let bounds = terminal.widget.compute_bounds(&clip).unwrap();
+        assert!(surface.x() + surface.width() <= bar.x());
+        assert!(bounds.x() + bounds.width() <= bar.x());
+        let viewport = terminal
+            .screen()
+            .ancestor(gtk4::ScrolledWindow::static_type())
+            .and_downcast::<gtk4::ScrolledWindow>()
+            .expect("shared terminal viewport");
+        let horizontal = viewport.hadjustment();
+        assert!(
+            horizontal.upper() <= horizontal.page_size(),
+            "the last input column must fit without horizontal scrolling: {} > {}",
+            horizontal.upper(),
+            horizontal.page_size(),
+        );
+
+        terminal.update_theme(&config, 1.45);
+        let grid = layout();
+        terminal.resize(grid.0, grid.1).unwrap();
+        let output = format!(
+            "\x1b[2J\x1b[H{}\x1b[7mstatus at the bottom\x1b[0m",
+            "\x1b[1m作业进度 🧑‍💻\x1b[0m | update\r\n".repeat(usize::from(grid.1 - 1)),
+        );
+        terminal.output().apply(output.as_bytes());
+        settle();
+        assert_eq!(layout(), grid);
+        settle();
+
+        let screen = terminal.screen();
+        let last = screen
+            .buffer()
+            .iter_at_line(i32::from(grid.1 - 1))
+            .expect("the bottom status line was rendered");
+        let (y, height) = screen.line_yrange(&last);
+        let (_, bottom) =
+            screen.buffer_to_window_coords(gtk4::TextWindowType::Widget, 0, y + height);
+        let bottom = screen
+            .compute_point(&clip, &gtk4::graphene::Point::new(0.0, bottom as f32))
+            .unwrap();
+        assert!(
+            bottom.y() <= clip.height() as f32,
+            "the final status row ends at {}, beyond the {}px clip",
+            bottom.y(),
+            clip.height(),
+        );
+        window.close();
     }
 
     #[test]

@@ -17257,30 +17257,46 @@ impl TermView {
             let layout = layout_active_surface.clone();
             let scroll = block_scroll.downgrade();
             let debouncer = scroll_debouncer.clone();
+            let queued = Rc::new(Cell::new(false));
+            let request_layout = Rc::new(move || {
+                if !queued.replace(true) {
+                    let (queued, layout, scroll, debouncer) = (
+                        queued.clone(),
+                        layout.clone(),
+                        scroll.clone(),
+                        debouncer.clone(),
+                    );
+                    glib::idle_add_local_once(move || {
+                        queued.set(false);
+                        layout();
+                        if let Some(scroll) = scroll.upgrade() {
+                            debouncer.pin_to_bottom_deferred(&scroll);
+                        }
+                    });
+                }
+            });
+            if !unified {
+                let request_layout = request_layout.clone();
+                let state = bstate.clone();
+                terminal.screen().buffer().connect_changed(move |_| {
+                    if matches!(
+                        state.get(),
+                        BlockState::CollectingOutput | BlockState::PostCommand
+                    ) {
+                        // Output arrives before GTK publishes its new rows.
+                        request_layout();
+                    }
+                });
+            }
             let generation = contents_generation.clone();
             let leave_pending = active.borrow().alt_leave_pending();
             let title_callbacks = title_callbacks.clone();
             let bell_callbacks = bell_callbacks.clone();
-            let queued = Rc::new(Cell::new(false));
             terminal.on_event(move |event| match event {
                 jterm_gtk_view::PaneEvent::Output => {
                     generation.set(generation.get().wrapping_add(1));
                     leave_pending.set(false);
-                    if !queued.replace(true) {
-                        let (queued, layout, scroll, debouncer) = (
-                            queued.clone(),
-                            layout.clone(),
-                            scroll.clone(),
-                            debouncer.clone(),
-                        );
-                        glib::idle_add_local_once(move || {
-                            queued.set(false);
-                            layout();
-                            if let Some(scroll) = scroll.upgrade() {
-                                debouncer.pin_to_bottom_deferred(&scroll);
-                            }
-                        });
-                    }
+                    request_layout();
                 }
                 jterm_gtk_view::PaneEvent::TitleChanged(title) => {
                     let title = jterm_core::review_input::safe_inline_display(&title, 512);

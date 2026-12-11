@@ -71,7 +71,7 @@ impl InspectorChrome {
             return;
         };
         let (navigation_width, inspector_width) = self.sizing.preferences();
-        let can_dock_navigation = token::Layout::for_size_with_sidebars(
+        let can_dock_navigation = super::sidebar_resize::layout(
             width as f32,
             height as f32 + token::TITLEBAR_HEIGHT,
             navigation_width as f32,
@@ -86,7 +86,7 @@ impl InspectorChrome {
             && self.navigation_requested.get()
             && width > token::RAIL_WIDTH as i32 + 80
             && height >= 120;
-        let layout = token::Layout::for_size_with_sidebars(
+        let layout = super::sidebar_resize::layout(
             width as f32,
             height as f32 + token::TITLEBAR_HEIGHT,
             if ui.config.borrow().sidebar_visible {
@@ -388,7 +388,7 @@ pub(crate) fn toggle_navigation_drawer_if_compact(
         return false;
     };
     let navigation_width = controller.sizing.preferences().0;
-    if token::Layout::for_size_with_sidebars(
+    if super::sidebar_resize::layout(
         frame.width() as f32,
         frame.height() as f32 + token::TITLEBAR_HEIGHT,
         navigation_width as f32,
@@ -2979,7 +2979,7 @@ pub(crate) fn install(
             return;
         };
         let (navigation_width, inspector_width) = chrome_for_resize.sizing.preferences();
-        let layout = token::Layout::for_size_with_sidebars(width as f32, height as f32 + token::TITLEBAR_HEIGHT,
+        let layout = super::sidebar_resize::layout(width as f32, height as f32 + token::TITLEBAR_HEIGHT,
             if ui.config.borrow().sidebar_visible { navigation_width as f32 } else { 0.0 },
             if chrome_for_resize.requested.get() == Some(false) { 0.0 } else { inspector_width as f32 });
         path_for_resize.set_visible(layout.inspector.is_some());

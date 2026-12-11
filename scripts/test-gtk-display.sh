@@ -146,6 +146,7 @@ tests=(
     block_view::incremental_find_tests::block_large_replay_preserves_narrowed_native_cursor
     block_view::incremental_find_tests::chat_large_replay_preserves_narrowed_native_cursor
     block_view::blocks::tests::live_clip_reserves_css_insets_without_an_extra_grid_row
+    block_view::blocks::tests::shared_live_scrollbar_stays_clear_of_terminal_grid
     block_view::paste_feedback::tests::notice_preserves_focus
     block_view::input_feedback::tests::rejected_input_notice_is_bounded_and_recovers_exact_draft
     block_view::tests::truncated_clipboard_feedback_tracks_actual_delivery
