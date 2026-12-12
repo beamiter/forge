@@ -10,7 +10,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const CORE: &str = "1d427dad76d4d0bb4255cee8b87820c707b288ec";
+const CORE: &str = "9da5aa3d6d798f659c4a6797178dab0ec9ae616c";
 const INPUT_BYTES: usize = 65536;
 const TASK_LIMIT: usize = 16;
 const TOTAL_SECONDS: u64 = 180;
@@ -620,6 +620,7 @@ mod tests {
             current: Some(current),
             validation: Some(evidence),
             validation_current: true,
+            can_review_repair: false,
             validation_status: "Not trusted as status".into(),
             validation_output: String::new(),
             validation_output_truncated: false,

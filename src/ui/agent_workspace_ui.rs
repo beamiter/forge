@@ -292,6 +292,7 @@ impl UiState {
                 .unwrap_or_else(|_| "default".into())
         );
         let mut owned = std::collections::HashSet::new();
+        let mut task_usage = std::collections::HashMap::new();
         let mut attention_rows = Vec::new();
         for task in domain.task_manager.tasks() {
             let Some(metadata) = domain
@@ -306,15 +307,14 @@ impl UiState {
                 continue;
             };
             owned.insert(metadata.clone());
-            self.workspace_navigation.set_task_usage(
-                metadata.clone(),
-                domain
-                    .agent_runtime
-                    .shared_snapshot(task.id)
-                    .as_deref()
-                    .and_then(|snapshot| snapshot.usage.as_ref())
-                    .map(|usage| usage.summary()),
-            );
+            if let Some(usage) = domain
+                .agent_runtime
+                .shared_snapshot(task.id)
+                .as_deref()
+                .and_then(|snapshot| snapshot.usage.as_ref())
+            {
+                task_usage.insert(metadata.clone(), usage.summary());
+            }
             let shared = self.session_sidebar.shared_row(&metadata);
             let activity = jterm_core::agent_task::DashboardActivity {
                 has_agent_terminal: domain.agent_runtime.hosted_terminal(task.id).is_some(),
@@ -386,6 +386,7 @@ impl UiState {
                 source: Some(projection),
             });
         }
+        self.workspace_navigation.set_task_usage(task_usage);
         rows.extend(self.session_sidebar.external_tasks(&owned));
         self.session_sidebar.set_projects(
             rows.iter()

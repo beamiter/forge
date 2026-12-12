@@ -81,6 +81,8 @@ mod kitty_graphics;
 mod native_transcript_scroll;
 mod onboarding;
 mod paste_feedback;
+#[cfg(forge_shared_terminal)]
+mod paste_order;
 mod prepared_search;
 mod resize_presentation;
 use resize_presentation::InlineResize;
@@ -6504,6 +6506,8 @@ impl PromptResizeReanchor {
 
 pub struct TermView {
     menu_keybindings: shortcut_hints::MenuKeybindings,
+    #[cfg(forge_shared_terminal)]
+    paste_order: paste_order::PasteOrder,
     root: gtk4::Box,
     /// Status strip above the block list, shown only while this pane's tab
     /// is split.
@@ -6719,6 +6723,8 @@ pub struct TermView {
 
 impl Drop for TermView {
     fn drop(&mut self) {
+        #[cfg(forge_shared_terminal)]
+        self.paste_order.cancel();
         if self.persist_history_on_drop.get() {
             self.finish_in_flight_terminal_read_before_close();
         }
@@ -16165,6 +16171,11 @@ impl TermView {
             .then(|| shared_active::SharedActiveTerminal::new(config, pty.clone(), mode))
             .transpose()
             .map_err(io::Error::other)?;
+        #[cfg(forge_shared_terminal)]
+        let paste_order = shared_active
+            .as_ref()
+            .map(|terminal| terminal.paste_order())
+            .unwrap_or_default();
         #[cfg(all(forge_shared_terminal, target_os = "linux", not(test)))]
         if shared_active.is_none() {
             return Err(io::Error::other(
@@ -18262,7 +18273,11 @@ impl TermView {
             let human_input_for_stop = human_input_callbacks.clone();
             let root_for_stop = root.downgrade();
             let focus = live_focus.downgrade();
+            #[cfg(forge_shared_terminal)]
+            let paste_order = paste_order.clone();
             sticky_stop_btn.connect_clicked(move |_| {
+                #[cfg(forge_shared_terminal)]
+                paste_order.cancel();
                 // Resume a parked feed first so the ^C echo and the command's
                 // shutdown output are visible immediately.
                 hold_for_stop.flush_now();
@@ -18593,7 +18608,14 @@ impl TermView {
                             .map(|foreground| (prompt_generation.get(), foreground))
                     }
                 };
+                #[cfg(forge_shared_terminal)]
+                let paste_order = paste_order.clone();
                 chat::bind_control(&button, origin, move |target| {
+                    #[cfg(forge_shared_terminal)]
+                    if paste_order.pending() {
+                        notify("Wait for the paste to finish before sending.");
+                        return;
+                    }
                     if ime_gate::blocked() {
                         notify(ime_gate::notice());
                         return;
@@ -18636,6 +18658,8 @@ impl TermView {
                 let root = root.downgrade();
                 let focus = live_focus.downgrade();
                 let feedback = input_feedback.clone();
+                #[cfg(forge_shared_terminal)]
+                let paste_order = paste_order.clone();
                 chat.bind_stop(&button, move |target| {
                     let is_current = || {
                         current.stop_target_is_current(target)
@@ -18645,6 +18669,8 @@ impl TermView {
                                 == jterm_core::chat_mode::ChatSurface::Running
                     };
                     let admitted = if is_current() {
+                        #[cfg(forge_shared_terminal)]
+                        paste_order.cancel();
                         hold.flush_now();
                         // Identity and real foreground are checked again
                         // inside the writer gate at the one-byte syscall.
@@ -18683,6 +18709,8 @@ impl TermView {
             let human_input_for_root_key = human_input_callbacks.clone();
             let hold_for_root_key = selection_feed_hold.clone();
             let root_for_root_key = root.downgrade();
+            #[cfg(forge_shared_terminal)]
+            let paste_order = paste_order.clone();
             let root_key = gtk4::EventControllerKey::new();
             root_key.set_propagation_phase(gtk4::PropagationPhase::Capture);
             root_key.connect_key_pressed(move |_controller, keyval, _keycode, modifiers| {
@@ -18691,11 +18719,28 @@ impl TermView {
                     .and_then(|root| root.root())
                     .and_then(|window| window.focus())
                     .is_some_and(|focused| focus_takes_text_input(&focused));
-                if !running_root_control_applies(bstate_for_root_key.get(), focus_takes_text) {
+                let control = running_root_control_bytes(keyval, modifiers);
+                let fallback =
+                    running_root_control_applies(bstate_for_root_key.get(), focus_takes_text);
+                // Interrupt and EOF must retire the delayed paste before any
+                // fallback write or native Kitty encoding can reach the PTY.
+                #[cfg(forge_shared_terminal)]
+                if control.is_some()
+                    && !focus_takes_text
+                    && (fallback
+                        || !modifiers.intersects(
+                            gtk4::gdk::ModifierType::SHIFT_MASK
+                                | gtk4::gdk::ModifierType::META_MASK
+                                | gtk4::gdk::ModifierType::SUPER_MASK,
+                        ))
+                {
+                    paste_order.cancel();
+                }
+                if !fallback {
                     return glib::Propagation::Proceed;
                 }
 
-                if let Some(bytes) = running_root_control_bytes(keyval, modifiers) {
+                if let Some(bytes) = control {
                     // These bypass VTE, so the kitty encoding is applied here:
                     // a client that pushed the disambiguate flag expects
                     // `CSI 99 ; 5 u` for Ctrl+C, not the raw 0x03 byte.
@@ -19225,6 +19270,8 @@ impl TermView {
         let term_view = TermView {
             ordered_reader,
             input_feedback,
+            #[cfg(forge_shared_terminal)]
+            paste_order,
             root,
             pane_header,
             block_scroll,
@@ -19866,6 +19913,10 @@ impl TermView {
     /// Send key bytes into the PTY (user input).
     #[must_use = "terminal input may be rejected by bounded nonblocking backpressure"]
     pub fn write_input(&self, data: &[u8]) -> Result<(), crate::pty::PtyWriteError> {
+        #[cfg(forge_shared_terminal)]
+        if matches!(data, [3] | [4]) {
+            self.paste_order.cancel();
+        }
         // Input while the feed is parked for a selection reads as a hang;
         // resume before the echo of these bytes would be parked too.
         self.selection_feed_hold.flush_now();
@@ -20513,6 +20564,8 @@ impl TermView {
 
     /// Kill the child process.
     pub fn kill(&self) {
+        #[cfg(forge_shared_terminal)]
+        self.paste_order.cancel();
         self.finish_in_flight_terminal_read_before_close();
         if let Some(reader) = &self.ordered_reader {
             reader.cancel();

@@ -1,7 +1,7 @@
 {
   "bundle": "withdrawal-resume-v1",
   "files_sha256": {
-    "src/eva_task_attention.rs": "5f9f1b6c4d45de7c630cc91f22cc83b59a7c569f504f0b5acebf3917ca278bbb",
+    "src/eva_task_attention.rs": "b55e19840e9a358601131c5913d9e5f17475e107da4ce18d6a31825772e5bc01",
     "src/gtk_clock_fixture.rs": "3e1c4827a77cac5d79ebe2d40c5dc9ecbfdf5a88c72c0d3b43785cb32858126d",
     "src/gtk_close.rs": "4bbee5053b58a0b93a784a24f48c5b8a74a4f0db2fb83e617353d8a0cb417cd8",
     "src/gtk_latency_trace.rs": "86df94b78f5930bae3a42587522d57112d64cda166a0b5d04c6560bafcefdfd0",
@@ -65,7 +65,7 @@
     "revision": "dd9e2a7759b2a706985ea56eca549e20eea4297a"
   },
   "public_companion_base": "240fe5ac33f34d86906e40ad5baa64fc2a9d90d9",
-  "public_core_base": "1d427dad76d4d0bb4255cee8b87820c707b288ec",
+  "public_core_base": "9da5aa3d6d798f659c4a6797178dab0ec9ae616c",
   "retained_report_procedure_source": {
     "repository": "https://github.com/beamiter/jcompanion.git",
     "revision": "215245e8d9e3326cd6728cf4df60715a5859dc98"

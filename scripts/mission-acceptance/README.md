@@ -10,7 +10,7 @@ the native evidence. The manual job requires explicit frozen invocation data.
 On an ordinary GitHub-hosted Ubuntu 24.04 runner, use only these public repositories:
 `beamiter/jterm_core`, `beamiter/anvil`, `beamiter/forge`, `beamiter/ember`,
 `beamiter/frost`. The harness pins published core
-`1d427dad76d4d0bb4255cee8b87820c707b288ec` and carries its own Cargo.lock.
+`9da5aa3d6d798f659c4a6797178dab0ec9ae616c` and carries its own Cargo.lock.
 
 The job reads the exact frozen five master refs and each predeclared exact-head
 master workflow before checkout. The base contract requires 20 workflows, including core Security. All gates require push runs except three fixed paths-filtered workflows:
@@ -137,4 +137,4 @@ native review navigation and the final complete delivery remain separate work.
 
 ## Current shared core revision
 
-The compiled harness and collector now require core `1d427dad76d4d0bb4255cee8b87820c707b288ec`. The old, unfrozen `frozen-candidates.json` example is historical and is not an accepted current source set. Prepare a new complete five-repository candidate set and validate its exact digest before any acceptance run. This dependency update does not establish native acceptance or rewrite historical evidence.
+The compiled harness and collector now require core `9da5aa3d6d798f659c4a6797178dab0ec9ae616c`. The old, unfrozen `frozen-candidates.json` example is historical and is not an accepted current source set. Prepare a new complete five-repository candidate set and validate its exact digest before any acceptance run. This dependency update does not establish native acceptance or rewrite historical evidence.

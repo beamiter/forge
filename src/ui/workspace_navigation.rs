@@ -149,15 +149,21 @@ fn mission_query_uses_plain_text(query: &jterm_core::agent_workspace::WorkspaceQ
 }
 
 impl Row {
-    fn identity(&self) -> RowIdentity {
+    fn borrowed_identity(&self) -> BorrowedIdentity<'_> {
         self.source
             .as_ref()
             .map(|row| &row.id)
             .or_else(|| self.shared_id())
-            .map_or_else(
-                || RowIdentity::Local(self.action.clone()),
-                |id| RowIdentity::Shared(id.clone()),
+            .map_or(
+                BorrowedIdentity::Local(&self.action),
+                BorrowedIdentity::Shared,
             )
+    }
+    fn identity(&self) -> RowIdentity {
+        match self.borrowed_identity() {
+            BorrowedIdentity::Local(action) => RowIdentity::Local(action.clone()),
+            BorrowedIdentity::Shared(id) => RowIdentity::Shared(id.clone()),
+        }
     }
     fn matches_query(&self, query: &jterm_core::agent_workspace::WorkspaceQuery) -> bool {
         if query.is_empty() {
@@ -230,6 +236,12 @@ impl Row {
         row.pinned = self.pinned;
         row
     }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+enum BorrowedIdentity<'a> {
+    Shared(&'a jterm_core::agent_workspace::ConversationId),
+    Local(&'a Action),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -589,9 +601,9 @@ impl Navigation {
         rows.retain(|row| row.shared_id().is_none_or(|id| !retired.contains(id)));
         drop(retired);
         self.context.poll();
-        let mut catalog = self
+        let catalog = self
             .review
-            .sync(rows.iter().filter_map(|row| row.source.clone()).collect());
+            .sync(rows.iter().filter_map(|row| row.source.as_ref()));
         self.missions.poll();
         self.search
             .set_query(&filter.history_query(), None, filter.archive != 0);
@@ -605,62 +617,8 @@ impl Navigation {
             return;
         }
         let retired = self.retired_cli.borrow();
-        catalog.retain(|row| !retired.contains(&row.id));
+        merge_catalog(&mut rows, &catalog, &retired);
         drop(retired);
-        let catalog_by_id: HashMap<_, _> = catalog.iter().map(|row| (&row.id, row)).collect();
-        for row in &mut rows {
-            if let Some(source) = row
-                .shared_id()
-                .and_then(|id| catalog_by_id.get(id))
-                .copied()
-            {
-                let presentation = source.presentation();
-                row.title.clone_from(&source.title);
-                row.detail = format!("{} · {}", source.provider, presentation.status_label);
-                row.pinned = source.pinned;
-                row.archived = source.archived;
-                row.busy |= source.runtime.is_live();
-                row.attention |= presentation.attention.is_some();
-                row.source = Some(source.clone());
-                row.updated = row.updated.max(source.updated_at_ms);
-            }
-            if row.archived {
-                row.attention = false;
-            }
-        }
-        let known: std::collections::HashSet<_> = rows
-            .iter()
-            .filter_map(|row| row.shared_id().cloned())
-            .collect();
-        for source in catalog.into_iter().filter(|row| !known.contains(&row.id)) {
-            let presentation = source.presentation();
-            let action = match source.kind {
-                jterm_core::agent_workspace::ConversationKind::Api => {
-                    Action::SharedApi(source.id.clone())
-                }
-                jterm_core::agent_workspace::ConversationKind::Cli => {
-                    Action::Cli(source.id.clone())
-                }
-                jterm_core::agent_workspace::ConversationKind::Task => {
-                    Action::ExternalTask(source.id.clone())
-                }
-            };
-            rows.push(Row {
-                action,
-                title: source.title.clone(),
-                detail: format!("{} · {}", source.provider, presentation.status_label),
-                searchable: source.preview.clone(),
-                active: false,
-                busy: source.runtime.is_live(),
-                attention: presentation.attention.is_some(),
-                archived: source.archived,
-                pinned: source.pinned,
-                project: source.cwd.clone(),
-                provider: source.provider.clone(),
-                updated: source.updated_at_ms,
-                source: Some(source),
-            });
-        }
         rows.extend(self.missions.rows(filter.project.as_deref()));
         let filter_changed = self.last_filter.borrow().as_ref() != Some(filter);
         if filter_changed {
@@ -684,7 +642,6 @@ impl Navigation {
         sort_workspace_rows(&mut visible);
         let total = visible.len();
         let all_attention = visible.iter().filter(|row| row.attention).count();
-        let old_order: Vec<RowIdentity> = self.rows.borrow().iter().map(Row::identity).collect();
         let menu_open = self.widgets.borrow().iter().any(RowWidgets::menu_is_open);
         let force = self.force_reorder.replace(false);
         let freeze = !filter_changed
@@ -692,7 +649,7 @@ impl Navigation {
             && (self.interaction.borrow().freezes_order()
                 || menu_open
                 || self.scroll.vadjustment().value() > 1.0);
-        let order_changed = stable_reading_order(&mut visible, &old_order, freeze);
+        let order_changed = stable_reading_order(&mut visible, &self.rows.borrow(), freeze);
         self.reorder.set_visible(order_changed);
         if self.all_rows.borrow().as_slice() != visible.as_slice() {
             self.all_rows.borrow_mut().clone_from(&visible);
@@ -734,11 +691,12 @@ impl Navigation {
             .iter()
             .map(|row| (&row.action, row.pinned))
             .ne(visible.iter().map(|row| (&row.action, row.pinned)));
-        let same_order = old_order.len() == visible.len()
-            && old_order
-                .iter()
-                .zip(&visible)
-                .all(|(previous, row)| *previous == row.identity());
+        let same_order = self
+            .rows
+            .borrow()
+            .iter()
+            .map(Row::borrowed_identity)
+            .eq(visible.iter().map(Row::borrowed_identity));
         if same_order && self.requested_selection.borrow().is_none() {
             // The native rows and selection already match this order. Update
             // changed content without looking up or reselecting each row.
@@ -838,10 +796,9 @@ impl Navigation {
 
     pub fn set_task_usage(
         &self,
-        id: jterm_core::agent_workspace::ConversationId,
-        usage: Option<String>,
+        usage: HashMap<jterm_core::agent_workspace::ConversationId, String>,
     ) {
-        self.review.set_usage(id, usage);
+        self.review.set_usage(usage);
     }
 
     pub fn lookup(
@@ -1050,22 +1007,99 @@ fn sort_workspace_rows(rows: &mut [Row]) {
     }
 }
 
+/// Combined catalogs contain one row per identity. Multiple local actions
+/// may share that identity, so mark matches without consuming the lookup.
+fn merge_catalog(
+    rows: &mut Vec<Row>,
+    catalog: &[jterm_core::agent_workspace::WorkspaceRow],
+    retired: &std::collections::HashSet<jterm_core::agent_workspace::ConversationId>,
+) {
+    let mut matched = vec![false; catalog.len()];
+    let mut by_id = HashMap::with_capacity(catalog.len());
+    for (index, source) in catalog.iter().enumerate() {
+        if retired.contains(&source.id) {
+            matched[index] = true;
+        } else {
+            by_id.insert(&source.id, index);
+        }
+    }
+    for row in rows.iter_mut() {
+        if let Some(&index) = row.shared_id().and_then(|id| by_id.get(id)) {
+            matched[index] = true;
+            let source = &catalog[index];
+            let presentation = source.presentation();
+            row.title.clone_from(&source.title);
+            row.detail = format!("{} · {}", source.provider, presentation.status_label);
+            row.pinned = source.pinned;
+            row.archived = source.archived;
+            row.busy |= source.runtime.is_live();
+            row.attention |= presentation.attention.is_some();
+            if row.source.as_ref() != Some(source) {
+                row.source = Some(source.clone());
+            }
+            row.updated = row.updated.max(source.updated_at_ms);
+        }
+        if row.archived {
+            row.attention = false;
+        }
+    }
+    for (source, matched) in catalog.iter().zip(matched) {
+        if matched {
+            continue;
+        }
+        let presentation = source.presentation();
+        let action = match source.kind {
+            jterm_core::agent_workspace::ConversationKind::Api => {
+                Action::SharedApi(source.id.clone())
+            }
+            jterm_core::agent_workspace::ConversationKind::Cli => Action::Cli(source.id.clone()),
+            jterm_core::agent_workspace::ConversationKind::Task => {
+                Action::ExternalTask(source.id.clone())
+            }
+        };
+        rows.push(Row {
+            action,
+            title: source.title.clone(),
+            detail: format!("{} · {}", source.provider, presentation.status_label),
+            searchable: source.preview.clone(),
+            active: false,
+            busy: source.runtime.is_live(),
+            attention: presentation.attention.is_some(),
+            archived: source.archived,
+            pinned: source.pinned,
+            project: source.cwd.clone(),
+            provider: source.provider.clone(),
+            updated: source.updated_at_ms,
+            source: Some(source.clone()),
+        });
+    }
+}
+
 /// Preserve existing identities while the user is reading or interacting.
 /// Newly discovered rows remain reachable, after the retained rows, until an
 /// explicit refresh or an idle-at-top update applies the chronological order.
-fn stable_reading_order(rows: &mut [Row], previous: &[RowIdentity], freeze: bool) -> bool {
-    if !freeze {
+fn stable_reading_order(rows: &mut [Row], previous: &[Row], freeze: bool) -> bool {
+    if !freeze || previous.is_empty() || rows.len() < 2 {
         return false;
     }
-    let sorted: Vec<_> = rows.iter().map(Row::identity).collect();
+    // Borrow source identities for this pass only. Most refreshes keep the
+    // displayed prefix intact, and new identities share the final rank so
+    // their chronological order is preserved by the stable sort.
     let rank: HashMap<_, _> = previous
         .iter()
-        .cloned()
         .enumerate()
-        .map(|(i, key)| (key, i))
+        .map(|(i, row)| (row.borrowed_identity(), i))
         .collect();
-    rows.sort_by_key(|row| rank.get(&row.identity()).copied().unwrap_or(usize::MAX));
-    sorted.into_iter().ne(rows.iter().map(Row::identity))
+    let priority = |row: &Row| {
+        rank.get(&row.borrowed_identity())
+            .copied()
+            .unwrap_or(usize::MAX)
+    };
+    if rows.is_sorted_by_key(priority) {
+        return false;
+    }
+    rows.sort_by_cached_key(priority);
+    true
 }
 
 impl RowWidgets {
@@ -1587,6 +1621,84 @@ mod tests {
     }
 
     #[test]
+    fn catalog_merge_keeps_duplicate_local_actions_and_appends_unseen_sources_in_order() {
+        use jterm_core::agent_workspace::ConversationId;
+        let mut first = row();
+        first.action = Action::Cli(ConversationId("same".into()));
+        let mut second = first.clone();
+        second.active = true;
+        let mut shared = first.search_row();
+        shared.title = "Updated".into();
+        shared.archived = true;
+        let mut catalog = Vec::new();
+        for name in ["remote-a", "removed", "same", "remote-b"] {
+            let mut item = shared.clone();
+            item.id = ConversationId(name.into());
+            catalog.push(item);
+        }
+        let mut local = vec![first, row(), second];
+        merge_catalog(
+            &mut local,
+            &catalog,
+            &std::collections::HashSet::from([catalog[1].id.clone()]),
+        );
+        assert_eq!(local.len(), 5);
+        assert_eq!(local[1], row());
+        assert!(!local[0].active && local[2].active);
+        for index in [0, 2] {
+            assert_eq!(local[index].source.as_ref(), Some(&shared));
+            assert_eq!(local[index].title, "Updated");
+            assert!(local[index].archived && !local[index].attention);
+        }
+        assert_eq!(local[3].source.as_ref(), Some(&catalog[0]));
+        assert_eq!(local[4].source.as_ref(), Some(&catalog[3]));
+    }
+
+    #[test]
+    fn frozen_workspace_order_matches_owned_identities_across_sources_and_pages() {
+        use jterm_core::agent_workspace::ConversationId;
+        let rows: Vec<_> = (0..512)
+            .map(|index| {
+                let mut item = row();
+                item.action = Action::Api(index);
+                if index % 3 != 0 {
+                    item.action = Action::Cli(ConversationId(format!("home/{index}/session")));
+                    if index % 3 == 2 {
+                        item.source = Some(item.search_row());
+                        item.action = Action::Api(index);
+                    }
+                }
+                item
+            })
+            .collect();
+        let previous = &rows[..120];
+        let mut updated: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(index, _)| index % 7 != 0)
+            .map(|(_, item)| item.clone())
+            .collect();
+        // Keep a source identity even when a local action changes.
+        for item in &mut updated {
+            if item.source.is_some() {
+                item.action = Action::Api(999);
+            }
+        }
+        let rank: HashMap<_, _> = previous
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.identity(), index))
+            .collect();
+        let mut expected = updated.clone();
+        expected.sort_by_key(|item| rank.get(&item.identity()).copied().unwrap_or(usize::MAX));
+        assert!(stable_reading_order(&mut updated, previous, true));
+        assert_eq!(updated, expected);
+        assert!(!stable_reading_order(&mut updated, previous, true));
+        assert_eq!(updated, expected);
+    }
+
+    #[test]
     fn updates_keep_reading_order_until_explicit_reorder() {
         let rows: Vec<_> = (0..4)
             .map(|index| {
@@ -1606,7 +1718,7 @@ mod tests {
         let mut new = row();
         new.action = Action::Api(9);
         updated.insert(0, new.clone());
-        assert!(stable_reading_order(&mut updated, &previous, true));
+        assert!(stable_reading_order(&mut updated, &rows, true));
         assert_eq!(
             updated.iter().map(Row::identity).collect::<Vec<_>>(),
             previous

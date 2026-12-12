@@ -1,5 +1,6 @@
 use super::{
-    developer_block, DynamicColors, LiveCommitSink, OwnedPty, SelectionFeedHold, SubmissionSurface,
+    developer_block, paste_feedback, paste_order::PasteOrder, DynamicColors, LiveCommitSink,
+    OwnedPty, SelectionFeedHold, SubmissionSurface,
 };
 use crate::{
     config::{Config, TerminalMode},
@@ -55,6 +56,7 @@ impl ActiveTerminalOutput {
     }
 
     pub(super) fn finish(&self, status: PtyExit) {
+        self.runtime.handle().pty().order.cancel();
         self.runtime.finish(status);
     }
 
@@ -77,11 +79,37 @@ pub(super) struct Transport {
     pty: Rc<OwnedPty>,
     input: Rc<OnceCell<InputBinding>>,
     resize_error: Rc<Cell<Option<io::ErrorKind>>>,
+    order: PasteOrder,
+    admitting_paste: Cell<bool>,
 }
 
 struct InputBinding {
     sink: LiveCommitSink,
     hold: Rc<SelectionFeedHold>,
+}
+
+impl InputBinding {
+    fn write(&self, bytes: &[u8]) -> bool {
+        self.sink.write_typed(bytes, self.sink.bstate.get())
+    }
+}
+
+// Keep the embedded pane's input limit and control-character checks even on
+// discarded lines. Only a bracketed paste may insert more than one line.
+fn clipboard_bytes<P: Pty>(
+    output: &TerminalOutput<P>,
+    text: &str,
+) -> Result<(Vec<u8>, bool), String> {
+    output.handle().inspect(|terminal| {
+        let mut bytes = terminal.encode_paste(text)?;
+        if !terminal.bracketed_paste_active() {
+            if let Some(end) = bytes.iter().position(|byte| *byte == b'\r') {
+                bytes.truncate(end);
+                return Ok((bytes, true));
+            }
+        }
+        Ok((bytes, false))
+    })
 }
 
 impl Pty for Transport {
@@ -90,21 +118,37 @@ impl Pty for Transport {
     }
 
     fn before_input(&self) {
+        // The clipboard callback flushed before encoding its payload.
+        if self.admitting_paste.get() {
+            return;
+        }
         if let Some(input) = self.input.get() {
             input.hold.flush_now();
         }
     }
 
     fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        let input = &self
-            .input
-            .get()
-            .ok_or("terminal input is not connected")?
-            .sink;
-        if super::classify_terminal_report(bytes, false).is_some() {
-            return self.write_reply(bytes);
+        let input = self.input.get().ok_or("terminal input is not connected")?;
+        // The current paste owns the head of the queue. Consume its permit
+        // before any observer can synchronously submit more input.
+        if !self.admitting_paste.take() {
+            if super::classify_terminal_report(bytes, false).is_some() {
+                return self.write_reply(bytes);
+            }
+            if matches!(bytes, [3] | [4]) {
+                self.order.cancel();
+            }
+            let origin = Rc::downgrade(&self.input);
+            return self.order.write_key(bytes, move |bytes, _| {
+                let binding = origin.upgrade().ok_or("terminal input is closed")?;
+                let input = binding.get().ok_or("terminal input is not connected")?;
+                input
+                    .write(bytes)
+                    .then_some(())
+                    .ok_or_else(|| "PTY input was rejected".into())
+            });
         }
-        if input.write_typed(bytes, input.bstate.get()) {
+        if input.write(bytes) {
             Ok(())
         } else {
             Err("PTY input was rejected".into())
@@ -140,6 +184,7 @@ impl Pty for Transport {
     }
 
     fn stop(&self) {
+        self.order.cancel();
         self.pty.kill();
     }
 
@@ -167,6 +212,8 @@ impl SharedActiveTerminal {
                 pty,
                 input: input.clone(),
                 resize_error: resize_error.clone(),
+                order: PasteOrder::default(),
+                admitting_paste: Cell::new(false),
             },
             cols,
             rows,
@@ -180,6 +227,7 @@ impl SharedActiveTerminal {
             |message, _| message.to_owned(),
             links,
         )?;
+        runtime.handle().pty().order.watch(&terminal);
         terminal
             .pane()
             .set_history_row_limit(config.terminal_scrollback_lines as usize);
@@ -303,8 +351,61 @@ impl SharedActiveTerminal {
         &self.terminal
     }
 
-    pub(super) fn paste(&self) {
-        self.terminal.pane().paste();
+    pub(super) fn paste_order(&self) -> PasteOrder {
+        self.output.runtime.handle().pty().order.clone()
+    }
+
+    pub(super) fn paste(self: &Rc<Self>) {
+        let pane = self.terminal.pane();
+        if !pane.view_is_attached() || !self.screen().has_focus() {
+            return;
+        }
+        let Some(transport) = pane.pty() else {
+            return;
+        };
+        let owner = Rc::downgrade(self);
+        let notify = paste_feedback::notifier(self.screen());
+        transport
+            .order
+            .read(self.screen(), notify.clone(), move |result| {
+                let Some(owner) = owner.upgrade() else {
+                    return false;
+                };
+                let Some(text) = paste_feedback::read_text(result, &*notify) else {
+                    return false;
+                };
+                match owner.deliver_paste(text.as_str(), &*notify) {
+                    Ok(accepted) => accepted,
+                    Err(error) => {
+                        log::warn!("Terminal paste rejected: {error}");
+                        notify("Paste rejected. Pending input was cancelled.");
+                        false
+                    }
+                }
+            });
+    }
+
+    fn deliver_paste(&self, text: &str, notify: &dyn Fn(&str)) -> Result<bool, String> {
+        let pane = self.terminal.pane();
+        let transport = pane.pty().ok_or("terminal input is not connected")?;
+        transport.before_input();
+        if !pane.view_is_attached() || !self.screen().is_mapped() || !self.screen().has_focus() {
+            return Ok(false);
+        }
+        let (bytes, truncated) = clipboard_bytes(&self.output.runtime, text)?;
+        if bytes.is_empty() {
+            paste_feedback::report(notify, truncated, false);
+            return Ok(false);
+        }
+        // Keep the pane's closed-view checks and accepted-input accounting.
+        // An early rejection may return without ever invoking Transport::write.
+        transport.admitting_paste.set(true);
+        let result = pane.write_input(bytes);
+        transport.admitting_paste.set(false);
+        result?;
+        paste_feedback::report(notify, truncated, true);
+        // Never allow queued Enter to execute only the retained first line.
+        Ok(!truncated)
     }
 
     pub(super) fn on_directory_uri(&self, report: impl Fn(&str) + 'static) {
@@ -486,5 +587,42 @@ impl SubmissionSurface for SharedActiveTerminal {
     fn suffix_is_empty(&self, _suggestion_rgb: [u8; 3]) -> Option<bool> {
         self.terminal
             .inspect(|terminal| terminal.primary_suffix_is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordered_clipboard_uses_live_framing_and_validates_discarded_lines() {
+        let output = TerminalOutput::new(
+            OwnedPty::for_tests(crate::pty::PtyForeground::Shell).unwrap(),
+            80,
+            24,
+            TerminalProfile::Embedded,
+            |_, _| false,
+        )
+        .unwrap();
+        let text = "中文\r\nnext";
+        assert_eq!(
+            clipboard_bytes(&output, text).unwrap(),
+            ("中文".as_bytes().to_vec(), true)
+        );
+        assert_eq!(clipboard_bytes(&output, "\nnext").unwrap(), (vec![], true));
+        assert_eq!(clipboard_bytes(&output, "z").unwrap(), (vec![b'z'], false));
+        assert!(clipboard_bytes(&output, "first\n\x1b[201~").is_err());
+        output.apply(b"\x1b[?2004h").unwrap();
+        assert_eq!(
+            clipboard_bytes(&output, text).unwrap(),
+            ("\x1b[200~中文\rnext\x1b[201~".as_bytes().to_vec(), false)
+        );
+        assert!(clipboard_bytes(&output, "first\n\x1b[201~").is_err());
+        assert!(clipboard_bytes(&output, &"x".repeat(4096)).is_err());
+        output.apply(b"\x1b[?2004l").unwrap();
+        assert_eq!(
+            clipboard_bytes(&output, text).unwrap(),
+            ("中文".as_bytes().to_vec(), true)
+        );
     }
 }
