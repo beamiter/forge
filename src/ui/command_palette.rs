@@ -370,6 +370,18 @@ fn render_rows(list: &ListBox, entries: &[Entry]) {
     }
 }
 
+enum PaletteRefresh {
+    Query,
+    Sources,
+}
+
+/// A background load can reorder rows. Match the action, original command or
+/// workflow path, since labels may be clipped or shared by multiple entries.
+fn refreshed_selection(previous: &[Entry], selected: usize, next: &[Entry]) -> Option<usize> {
+    let selected = &previous.get(selected)?.accept;
+    next.iter().position(|entry| entry.accept == *selected)
+}
+
 fn palette_navigation_hint(accept: Option<&Accept>) -> &'static str {
     match accept {
         Some(Accept::Action(_)) => "↑↓ Navigate  ·  ↵ Select  ·  Esc Close",
@@ -1073,31 +1085,44 @@ impl UiState {
         toolbar.set_content(Some(&body));
         dialog.set_child(Some(&toolbar));
 
-        let rendered_query = Rc::new(RefCell::new(String::new()));
-        let refresh_query = {
+        let refresh = {
             let ui = self.clone();
             let list = list.downgrade();
             let entries = entries.clone();
             let snapshot = snapshot.clone();
-            let rendered_query = rendered_query.clone();
-            let sync_palette_chrome = sync_palette_chrome.clone();
-            Rc::new(move |query: &str| {
-                if *rendered_query.borrow() == query {
+            let rendered_query = RefCell::new(String::new());
+            Rc::new(move |query: &str, reason: PaletteRefresh| {
+                // A delayed SearchEntry signal must not reset the selection
+                // after keyboard navigation or an asynchronous source refresh.
+                if matches!(reason, PaletteRefresh::Query) && *rendered_query.borrow() == query {
                     return;
                 }
                 let Some(list) = list.upgrade() else {
                     return;
                 };
+                let selected = match reason {
+                    PaletteRefresh::Query => None,
+                    PaletteRefresh::Sources => list.selected_row().map(|row| row.index() as usize),
+                };
                 let next = ui.gather_palette_entries(query, initial_mode, &snapshot.borrow());
+                let selected =
+                    selected.and_then(|index| refreshed_selection(&entries.borrow(), index, &next));
                 entries.replace(next);
                 let entries = entries.borrow();
                 render_rows(&list, &entries);
                 sync_palette_chrome(&entries);
+                if let Some(row) = selected.and_then(|index| list.row_at_index(index as i32)) {
+                    list.select_row(Some(&row));
+                }
                 if let Some(row) = list.selected_row() {
                     reveal_dialog_selection(&list, &row);
                 }
                 *rendered_query.borrow_mut() = query.to_string();
             })
+        };
+        let refresh_query = {
+            let refresh = refresh.clone();
+            Rc::new(move |query: &str| refresh(query, PaletteRefresh::Query))
         };
         {
             let refresh_query = refresh_query.clone();
@@ -1184,38 +1209,12 @@ impl UiState {
         dialog.add_controller(keys);
 
         let refresh_rows = {
-            let ui = self.clone();
-            let snapshot = snapshot.clone();
-            let entries = entries.clone();
-            let list = list.downgrade();
             let filter = filter.downgrade();
-            let sync_palette_chrome = sync_palette_chrome.clone();
-            Rc::new(move || {
-                let (Some(list), Some(filter)) = (list.upgrade(), filter.upgrade()) else {
-                    return;
-                };
-                let selected = list.selected_row().and_then(|row| {
-                    entries
-                        .borrow()
-                        .get(row.index() as usize)
-                        .map(|entry| entry.accept.clone())
-                });
-                let query = filter.text();
-                let next = ui.gather_palette_entries(&query, initial_mode, &snapshot.borrow());
-                let selected = selected
-                    .and_then(|accept| next.iter().position(|entry| entry.accept == accept));
-                entries.replace(next);
-                let entries = entries.borrow();
-                render_rows(&list, &entries);
-                sync_palette_chrome(&entries);
-                if let Some(row) = selected.and_then(|index| list.row_at_index(index as i32)) {
-                    list.select_row(Some(&row));
+            move || {
+                if let Some(filter) = filter.upgrade() {
+                    refresh(&filter.text(), PaletteRefresh::Sources);
                 }
-                if let Some(row) = list.selected_row() {
-                    reveal_dialog_selection(&list, &row);
-                }
-                *rendered_query.borrow_mut() = query.to_string();
-            })
+            }
         };
         {
             let snapshot = snapshot.clone();
@@ -1464,6 +1463,32 @@ mod tests {
             .find("reveal_dialog_selection(&list, &row)")
             .unwrap();
         assert!(refresh < selection && selection < reveal);
+    }
+
+    #[test]
+    fn background_refresh_tracks_full_commands_and_workflow_paths_across_reordering() {
+        use crate::palette::{Accept, Entry};
+
+        let row = |accept| Entry {
+            label: "same preview".into(),
+            sublabel: None,
+            right: None,
+            score: 0,
+            tier: 0,
+            accept,
+        };
+        let before = [
+            row(Accept::PrepareWorkflow("/a/deploy.toml".into())),
+            row(Accept::PrepareWorkflow("/b/deploy.toml".into())),
+            row(Accept::TypeCommand("echo one".into())),
+            row(Accept::TypeCommand("echo two".into())),
+        ];
+        let after = [before[3].clone(), before[1].clone(), before[0].clone()];
+        assert_eq!(super::refreshed_selection(&before, 0, &after), Some(2));
+        assert_eq!(super::refreshed_selection(&before, 3, &after), Some(0));
+        assert_eq!(super::refreshed_selection(&before, 2, &after), None);
+        assert_eq!(super::refreshed_selection(&before, 1, &[]), None);
+        assert_eq!(super::refreshed_selection(&before, 4, &after), None);
     }
 
     #[test]

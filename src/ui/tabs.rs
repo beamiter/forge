@@ -461,7 +461,7 @@ impl UiState {
         let zoom = self.zoom_state.borrow();
         let swap = zoom.as_ref().map(|state| &state.swap);
         #[cfg(forge_shared_terminal)]
-        if !swap.is_some_and(|swap| &swap.zoomed_page == widget) {
+        if swap.is_none_or(|swap| &swap.zoomed_page != widget) {
             if let Some(session) = super::shared_terminal::SharedTerminal::from_page(widget) {
                 return session.close_blocker().into_iter().collect();
             }

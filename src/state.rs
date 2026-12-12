@@ -1887,7 +1887,7 @@ pub(crate) fn withdrawal_work_probe(
     let mut probes = Vec::new();
     for page in (0..notebook.n_pages()).filter_map(|index| notebook.nth_page(Some(index))) {
         #[cfg(forge_shared_terminal)]
-        if !zoom.is_some_and(|swap| swap.zoomed_page == page) {
+        if zoom.is_none_or(|swap| swap.zoomed_page != page) {
             if let Some(session) = crate::ui::shared_terminal::SharedTerminal::from_page(&page) {
                 probes.push(session.withdrawal_work_probe());
                 continue;

@@ -461,7 +461,6 @@ pub(crate) struct UiState {
     pub(crate) command_palette_dialog: Rc<RefCell<Option<adw::Dialog>>>,
     pub(crate) remote_picker_dialog: Rc<RefCell<Option<adw::Dialog>>>,
     pub(crate) remote_desktop_window: Rc<gtk4::glib::WeakRef<gtk4::Window>>,
-    pub(crate) history_palette_dialog: Rc<RefCell<Option<adw::Dialog>>>,
     pub(crate) cross_block_search_dialog: Rc<RefCell<Option<adw::Dialog>>>,
     /// Window/dialog-shared physical-key latch for the configurable picker
     /// toggle. It deliberately survives dialog close until key release so a
@@ -472,7 +471,6 @@ pub(crate) struct UiState {
     pub(crate) cross_block_search_memory: Rc<RefCell<dialogs::CrossBlockSearchMemory>>,
     pub(crate) workflow_library:
         jterm_core::workflows::BackgroundRefresh<Vec<crate::workflows::Workflow>>,
-    pub(crate) workflows_palette_dialog: Rc<RefCell<Option<adw::Dialog>>>,
     pub(crate) settings_dialog: Rc<RefCell<Option<adw::PreferencesDialog>>>,
     pub(crate) organism_settings_controls:
         Rc<RefCell<Option<Rc<dialogs::OrganismSettingsControls>>>>,

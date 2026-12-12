@@ -14,6 +14,12 @@ use super::*;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 const SEARCH_QUERY_BYTE_LIMIT: usize = 8 * 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchDirection {
+    Next,
+    Previous,
+}
+
 #[cfg(all(forge_shared_terminal, target_os = "linux"))]
 type SharedFind = jterm_gtk_view::TerminalFind<crate::pty::OwnedPty>;
 
@@ -643,76 +649,49 @@ impl UiState {
     }
 
     pub(crate) fn search_next(&self) {
-        if !self.search_bar.is_search_mode() {
-            return;
-        }
-        if self.search_debounce_source.borrow().is_some() || !self.search_owner_is_current() {
-            self.search_apply();
-            return;
-        }
-        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-        if let Some(pane) = self.shared_search_target() {
-            if let Some(find) = pane.find_controller() {
-                find.next();
-            }
-            return;
-        }
-        if let Some(term_view) = self.search_view() {
-            match term_view.find_next() {
-                FindNavigationResult::Progress(progress) => {
-                    self.search_status.set_text(&progress_status_text(progress));
-                    #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
-                    return;
-                }
-                FindNavigationResult::Invalidated => {
-                    // The card set moved under the search: a pane resize, an
-                    // Expand, a filter, or a block that was removed. Rebuild
-                    // the pass from the query the entry still holds instead of
-                    // reporting "No matches" for text that is still on screen.
-                    self.search_apply();
-                    #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
-                    return;
-                }
-                FindNavigationResult::Inactive => {}
-            }
-        }
-        // Without an installed native query, false means no search ran. Keep
-        // the empty-query, validation-error or scan-limit feedback intact.
-        #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
-        if let Some(term) = self
-            .native_search_target()
-            .filter(|term| term.search_get_regex().is_some())
-        {
-            self.search_status
-                .set_text(terminal_status_text(term.search_find_next()));
-        }
+        self.navigate_search(SearchDirection::Next);
     }
 
     pub(crate) fn search_prev(&self) {
+        self.navigate_search(SearchDirection::Previous);
+    }
+
+    fn navigate_search(&self, direction: SearchDirection) {
         if !self.search_bar.is_search_mode() {
             return;
         }
         if self.search_debounce_source.borrow().is_some() || !self.search_owner_is_current() {
-            // Applying the query selects its first match. A Previous action
-            // must still step backward from there, even before debounce fires.
+            // Applying the query already selects its first match. Only a
+            // Previous action still needs to step backward from there.
             self.search_apply();
+            if direction == SearchDirection::Next {
+                return;
+            }
         }
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
         if let Some(pane) = self.shared_search_target() {
             if let Some(find) = pane.find_controller() {
-                find.previous();
+                match direction {
+                    SearchDirection::Next => find.next(),
+                    SearchDirection::Previous => find.previous(),
+                }
             }
             return;
         }
         if let Some(term_view) = self.search_view() {
-            match term_view.find_prev() {
+            let navigation = match direction {
+                SearchDirection::Next => term_view.find_next(),
+                SearchDirection::Previous => term_view.find_prev(),
+            };
+            match navigation {
                 FindNavigationResult::Progress(progress) => {
                     self.search_status.set_text(&progress_status_text(progress));
                     #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
                     return;
                 }
                 FindNavigationResult::Invalidated => {
-                    // See `search_next`: rebuild rather than claim no matches.
+                    // A resize, filter or removal invalidated the pass. Rebuild
+                    // from the entry instead of reporting a false "No matches".
                     self.search_apply();
                     #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
                     return;
@@ -720,15 +699,17 @@ impl UiState {
                 FindNavigationResult::Inactive => {}
             }
         }
-        // Without an installed native query, false means no search ran. Keep
-        // the empty-query, validation-error or scan-limit feedback intact.
+        // Without an installed native query, keep validation or scan-limit feedback.
         #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
         if let Some(term) = self
             .native_search_target()
             .filter(|term| term.search_get_regex().is_some())
         {
-            self.search_status
-                .set_text(terminal_status_text(term.search_find_previous()));
+            let matched = match direction {
+                SearchDirection::Next => term.search_find_next(),
+                SearchDirection::Previous => term.search_find_previous(),
+            };
+            self.search_status.set_text(terminal_status_text(matched));
         }
     }
 }

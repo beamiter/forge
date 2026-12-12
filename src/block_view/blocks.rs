@@ -6240,30 +6240,6 @@ pub(crate) enum BlockState {
     RawFallback,
 }
 
-/// Replace the current shell edit buffer with a recalled command, optionally
-/// submitting it. Returns whether the command had to be cut to its first line.
-///
-/// The encoding is [`build_command_recall`]'s, so this path cannot disagree with
-/// the block-recall and clipboard paths about when to frame — and it writes the
-/// whole payload in **one** call. Emitting the frame as three separate writes
-/// (as this did) meant the body reached the PTY boundary with a frame already
-/// open, which is exactly the window an embedded `ESC[201~` needs.
-pub(crate) fn write_recalled_command(
-    pty: &crate::pty::OwnedPty,
-    cmd: &str,
-    bracketed_paste: bool,
-) -> Result<bool, crate::pty::PtyWriteError> {
-    let paste = build_command_recall(cmd, bracketed_paste);
-    if paste.is_empty() {
-        return Ok(false);
-    }
-    let truncated = paste.risk.truncated_to_first_line;
-    // This API is insertion-only. Historical execution must use the live
-    // record/provenance gate and verified-submission boundary in the owner.
-    pty.write_bytes(&paste.bytes)?;
-    Ok(truncated)
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(forge_shared_terminal)]

@@ -80,8 +80,6 @@ mod kitty_graphics;
 #[cfg(any(test, forge_legacy_renderer))]
 mod native_transcript_scroll;
 mod onboarding;
-#[allow(dead_code)]
-mod palette;
 mod paste_feedback;
 mod prepared_search;
 mod resize_presentation;
@@ -121,8 +119,6 @@ pub(crate) use find::*;
 pub(crate) use history::archive as history_archive;
 pub(crate) use history::BLOCK_HISTORY_PERSIST_OPERATION;
 use onboarding::BlockOnboarding;
-#[allow(unused_imports)]
-pub(crate) use palette::*;
 pub(crate) use scroll::*;
 pub(crate) use selection_hold::*;
 

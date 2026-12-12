@@ -6,6 +6,7 @@
 compile_error!("Forge's shared GTK terminal requires the Linux PTY runtime");
 
 mod agent_cli;
+mod child_pipe;
 mod composer_geometry;
 #[cfg(test)]
 mod delimited_reference;

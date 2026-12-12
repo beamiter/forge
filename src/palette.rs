@@ -519,6 +519,68 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    fn history_rows(command: &str) -> Vec<Entry> {
+        gather(
+            &Query::parse("@", PaletteMode::All),
+            &KeybindingMap::from_defaults(),
+            &[HistoryEntry {
+                command: command.into(),
+                cwd: None,
+                exit_code: None,
+            }],
+            &[],
+            10,
+        )
+    }
+
+    #[test]
+    fn history_palette_excludes_multiline_commands_from_recall() {
+        assert!(history_rows("printf one\nprintf two").is_empty());
+    }
+
+    #[test]
+    fn history_palette_clips_only_the_label_at_a_character_boundary() {
+        let label = "界".repeat(512);
+        let command = format!("{label}🙂");
+        let entries = history_rows(&command);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].label, format!("{label}…"));
+        assert_eq!(entries[0].accept, Accept::TypeCommand(command));
+    }
+
+    #[test]
+    fn workflow_palette_filters_the_full_library_before_limiting_rows() {
+        let workflows: Vec<_> = (0..120)
+            .map(|id| Workflow {
+                name: format!("workflow-{id}"),
+                description: String::new(),
+                command: if id == 119 { "lsof" } else { "echo" }.into(),
+                tags: vec![],
+                shell: None,
+                args: vec![],
+                source_path: Some(format!("/w/{id}.toml").into()),
+            })
+            .collect();
+        let bindings = KeybindingMap::from_defaults();
+        let rows = |query| {
+            gather(
+                &Query::parse(query, PaletteMode::Workflows),
+                &bindings,
+                &[],
+                &workflows,
+                100,
+            )
+        };
+        assert_eq!(rows("").len(), 100);
+        let filtered = rows("lsof");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(
+            filtered[0].accept,
+            Accept::PrepareWorkflow("/w/119.toml".into())
+        );
+        assert!(rows("missing").is_empty());
+    }
+
     #[test]
     fn history_search_reaches_past_clipped_labels_without_changing_inserted_text() {
         for prefix in ["x".repeat(8192), "界".repeat(4096), "x".repeat(40_000)] {
