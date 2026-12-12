@@ -1,6 +1,10 @@
 # forge
 
-新版 Shared Eva 默认启用，由 JWM 随图形会话启动共享协调器。四端只连接同一协调器；设置 `eva_companion_enabled = false` 并重启窗口可关闭。旧本地 Organism 仅在显式关闭 Shared Eva 后使用。
+新版 Shared Eva 默认启用，由 JWM 随图形会话启动共享协调器。Anvil、Forge、Ember、Frost 和已启用共享模式的 Aether 连接同一协调器。设置 `eva_companion_enabled = false` 并重启窗口可关闭。旧本地 Organism 仅在显式关闭 Shared Eva 后使用。
+
+常驻角色可在 40×22 和 16×6 两种尺寸间切换，缩放时保留当前动作。连接支持任务状态标记的协调器后，Eva 会用 `RUN`、`REVIEW?`、`FAIL`、`OK` 区分当前任务的运行、待审阅、失败和短暂成功反馈。运行中的点不代表完成进度。旧版协调器仍可显示普通姿势。任务结果出现时，Eva 会尽量保持原来的位置和尺寸。遇到输入区或其他控件时，优先让出空间。
+
+在 Eva 工作卡选择表情即可播放一次全屏 ASCII 动画。试试 **Firefly chase**（追萤火虫）、**Send love**（送爱心）、**Star shower**（星雨）或 **Peekaboo**（躲猫猫）。按 **Esc** 可提前返回。舞台会随窗口大小切换布局。播放中开启减少动态效果会停在当前姿势，到时自动退出。表演使用当前皮肤，不会发送对话或运行命令。
 
 在 Eva 工作卡的记忆管理区为当前终端明确指定项目后，打开 **Project plans** 可编写、审阅和退役依赖计划。就绪节点可绑定当前 Eva 建议，收到绑定回执后通过 **Approve task for this node** 取得任务草稿。保存和启动仍由任务编排器及队列控制。
 
