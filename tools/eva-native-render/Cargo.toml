@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 [dependencies]
-eva-character-atlas = { git = "https://github.com/beamiter/jcompanion.git", rev = "9aa569540091524d637a7115b64c587b9177a55b" }
+eva-character-atlas = { git = "https://github.com/beamiter/jcompanion.git", rev = "240fe5ac33f34d86906e40ad5baa64fc2a9d90d9" }
 serde_json = "1"
-companion-protocol = { git = "https://github.com/beamiter/jcompanion.git", rev = "9aa569540091524d637a7115b64c587b9177a55b" }
+
+[dev-dependencies]
+companion-protocol = { path = "../../vendor/companion-protocol" }

@@ -789,6 +789,7 @@ jobs:
         run: |
           cargo test --tests --features shared-terminal --locked --no-fail-fast
           python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked --no-fail-fast
+          cargo test --manifest-path tools/eva-native-render/Cargo.toml --locked --all-targets
 
   ascii-organism:
     name: ASCII organism prototype
