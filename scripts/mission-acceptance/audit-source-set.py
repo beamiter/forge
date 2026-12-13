@@ -4,12 +4,17 @@ import datetime
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
 NAMES = ('jterm_core', 'anvil', 'forge', 'ember', 'frost')
 DEPENDENCY_KINDS = ('dependencies', 'dev-dependencies', 'build-dependencies')
 CORE_URLS = ('https://github.com/beamiter/jterm_core', 'https://github.com/beamiter/jterm_core.git')
+CORE_PACKAGES = {
+    'jterm_core', 'jterm_engine', 'jterm_gtk_view', 'jterm_pcre_subject',
+    'jterm_protocol', 'jterm_remote_client', 'jterm_runtime', 'organism_contracts',
+}
 
 def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
@@ -20,7 +25,7 @@ def digest(path):
 def reject_overrides(data, name):
     for source in data.get('patch', {}).values():
         for alias, dependency in source.items():
-            if alias == 'jterm_core' or (isinstance(dependency, dict) and dependency.get('package') == 'jterm_core'):
+            if alias in CORE_PACKAGES or (isinstance(dependency, dict) and dependency.get('package') in CORE_PACKAGES):
                 raise ValueError(f'{name}: core patch')
     if data.get('replace') or data.get('paths'):
         raise ValueError(f'{name}: replace or paths override')
@@ -60,22 +65,50 @@ def dependency_tables(document, location='root'):
 
 def manifest_pins(manifest, core, require_core=True):
     pins = []
+    # The core checkout itself references its bundled crates by relative path.
+    tracked = CORE_PACKAGES if require_core else {'jterm_core'}
     for location, table in dependency_tables(manifest):
         for alias, dependency in table.items():
             package = dependency.get('package') if isinstance(dependency, dict) else None
             source = dependency.get('git') if isinstance(dependency, dict) else None
-            if alias != 'jterm_core' and package != 'jterm_core' and source not in CORE_URLS:
+            if alias not in tracked and package not in tracked and source not in CORE_URLS:
                 continue
-            if alias != 'jterm_core' or package not in (None, 'jterm_core'):
+            if alias not in CORE_PACKAGES or package not in (None, alias):
                 raise ValueError(f'{location}.{alias}: core aliases are not allowed')
             if not isinstance(dependency, dict) or dependency.get('git') != CORE_URLS[1]:
                 raise ValueError(f'{location}.{alias}: explicit canonical core Git source required')
             if dependency.get('rev') != core or any(key in dependency for key in ('path', 'workspace', 'branch', 'tag')):
                 raise ValueError(f'{location}.{alias}: core source pin mismatch or inheritance/override')
-            pins.append({'section':location, 'revision':dependency['rev']})
-    if require_core and not any(pin['section'] == 'root.dependencies' for pin in pins):
+            pins.append({'section': location, 'package': alias, 'revision': dependency['rev']})
+    if require_core and not any(pin['section'] == 'root.dependencies' and pin['package'] == 'jterm_core' for pin in pins):
         raise ValueError('No explicit production root core dependency')
     return pins
+
+def check_locked_pins(lock, pins, core):
+    source = f'git+{CORE_URLS[1]}?rev={core}#{core}'
+    seen = set()
+    for package in lock['package']:
+        name = package['name']
+        if name not in CORE_PACKAGES:
+            continue
+        if name in seen or package.get('source') != source:
+            raise ValueError(f'Unexpected or duplicate locked source for {name}')
+        seen.add(name)
+    if not {pin['package'] for pin in pins} <= seen:
+        raise ValueError('Missing locked core dependency')
+
+def check_bundle_pin(name, receipt, core):
+    # Split host receipts retain the original adapter export separately from
+    # the revision used to build the frontend. Process receipts use public_core_base.
+    revision = receipt.get('public_core_base')
+    if name == 'host-adapter-bundle' and ('frontend_core_revision' in receipt or 'adapter_source_core_base' in receipt):
+        for field in ('public_core_base', 'adapter_source_core_base'):
+            value = receipt.get(field)
+            if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{40}', value):
+                raise ValueError(f'Invalid {name} {field}')
+        revision = receipt.get('frontend_core_revision')
+    if revision != core:
+        raise ValueError(f'Stale {name} core receipt')
 
 def inspect(repository, core):
     path = Path(repository['path'])
@@ -97,18 +130,13 @@ def inspect(repository, core):
     pins = manifest_pins(manifest, core, require_core=repository['name'] != 'jterm_core')
     if repository['name'] != 'jterm_core':
         lock = tomllib.loads((path / 'Cargo.lock').read_text())
-        cores = [p for p in lock['package'] if p['name'] == 'jterm_core']
-        if len(cores) != 1:
-            raise ValueError('Source contract mismatch')
-        if cores[0].get('source') != f'git+https://github.com/beamiter/jterm_core.git?rev={core}#{core}':
-            raise ValueError('Source contract mismatch')
+        check_locked_pins(lock, pins, core)
     receipts = []
     for name in ('host-adapter-bundle', 'process-adapter-bundle'):
         receipt_path = path / f'vendor/{name}.json'
         if receipt_path.is_file():
             receipt = json.loads(receipt_path.read_text())
-            if receipt.get('public_core_base') != core:
-                raise ValueError(f'Stale {name} core receipt')
+            check_bundle_pin(name, receipt, core)
             for relative, expected in receipt['files_sha256'].items():
                 if digest(checked_bundle_path(path, relative)) != expected:
                     raise ValueError(f'Changed bundle file {relative}')

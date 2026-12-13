@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -28,6 +29,49 @@ class DependencyMutations(unittest.TestCase):
     def test_explicit_matching_root_dependencies_are_valid(self):
         manifest=self.manifest();manifest["dev-dependencies"]={"jterm_core":self.dependency()}
         self.assertEqual(len(auditor.manifest_pins(manifest,collector.CORE)),2)
+    def test_forge_manifest_and_lock_pin_each_core_crate(self):
+        root = HERE.parents[1]
+        pins = auditor.manifest_pins(tomllib.loads((root / "Cargo.toml").read_text()), collector.CORE)
+        self.assertIn("jterm_engine", {pin["package"] for pin in pins})
+        auditor.check_locked_pins(tomllib.loads((root / "Cargo.lock").read_text()), pins, collector.CORE)
+    def test_sibling_cannot_replace_or_rename_the_required_core(self):
+        self.rejected({"dependencies": {"jterm_engine": self.dependency()}})
+        for name, dependency in (
+            ("jterm_engine", {**self.dependency(), "package": "jterm_core"}),
+            ("hidden_engine", {**self.dependency(), "package": "jterm_engine"}),
+            ("jterm_runtime", {**self.dependency(), "rev": "0" * 40}),
+            ("jterm_protocol", {"path": "../core"}),
+            ("jterm_gtk_view", {"workspace": True}),
+        ):
+            with self.subTest(name=name):
+                manifest = self.manifest()
+                manifest["target"] = {"cfg(unix)": {"dependencies": {name: dependency}}}
+                self.rejected(manifest)
+    def test_sibling_lock_must_be_present_unique_and_at_the_same_commit(self):
+        manifest = self.manifest()
+        manifest["dependencies"]["jterm_engine"] = self.dependency()
+        pins = auditor.manifest_pins(manifest, collector.CORE)
+        source = f"git+{self.dependency()['git']}?rev={collector.CORE}#{collector.CORE}"
+        core = {"name": "jterm_core", "source": source}
+        engine = {"name": "jterm_engine", "source": source}
+        for entries in ([core], [engine], [core, engine, engine],
+                        [core, {"name": "jterm_engine"}],
+                        [core, {**engine, "source": source.replace(collector.CORE, "0" * 40)}]):
+            with self.assertRaises(ValueError):
+                auditor.check_locked_pins({"package": entries}, pins, collector.CORE)
+    def test_split_host_receipt_keeps_historical_bases_and_checks_frontend_revision(self):
+        host = "host-adapter-bundle"
+        receipt = {"public_core_base": "1" * 40, "adapter_source_core_base": "2" * 40,
+                   "frontend_core_revision": collector.CORE}
+        auditor.check_bundle_pin(host, receipt, collector.CORE)
+        auditor.check_bundle_pin(host, {"public_core_base": collector.CORE}, collector.CORE)
+        for change in ({"frontend_core_revision": "3" * 40, "public_core_base": collector.CORE},
+                       {"frontend_core_revision": None}, {"adapter_source_core_base": "short"},
+                       {"public_core_base": None}):
+            with self.assertRaises(ValueError):
+                auditor.check_bundle_pin(host, {**receipt, **change}, collector.CORE)
+        with self.assertRaises(ValueError):
+            auditor.check_bundle_pin("process-adapter-bundle", receipt, collector.CORE)
     def test_workspace_or_test_only_pin_cannot_replace_production_dependency(self):
         for manifest in ({"workspace":{"dependencies":{"jterm_core":self.dependency()}}},{"dev-dependencies":{"jterm_core":self.dependency()}},{"target":{"cfg(unix)":{"dependencies":{"jterm_core":self.dependency()}}}}):
             self.rejected(manifest)
@@ -214,7 +258,6 @@ class Contract(unittest.TestCase):
         for forbidden in ("pull_request_target:","push:","secrets.","continue-on-error:","contents: write","id-token: write","sudo "):
             self.assertNotIn(forbidden,workflow)
     def test_all_rust_commands_explicitly_select_the_recorded_toolchain(self):
-        import tomllib
         toolchain="1.89.0"
         manifest=tomllib.loads((HERE/"harness/Cargo.toml").read_text())
         minimum=tuple(map(int,manifest["package"]["rust-version"].split('.')))
@@ -284,7 +327,6 @@ class CoreSecurityGateTests(unittest.TestCase):
 
 class RecoveredIntegrationContract(unittest.TestCase):
     def test_all_compiled_core_sources_and_lock_agree(self):
-        import tomllib
         manifest=tomllib.loads((HERE/"harness/Cargo.toml").read_text())
         self.assertEqual(manifest["dependencies"]["jterm_core"]["rev"],collector.CORE)
         lock=tomllib.loads((HERE/"harness/Cargo.lock").read_text())

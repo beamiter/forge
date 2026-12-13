@@ -67,7 +67,10 @@ can be `Completed`. A successful job produces `host_contract: passed` and
 - Source audit checks each checkout's root Cargo.toml, recursively traversing its
   ordinary/dev/build, target-specific and workspace dependency tables. It rejects
   core aliases, inheritance and differing pins, and requires the canonical exact
-  production root dependency. It does not claim to scan arbitrary workspace-member
+  production root dependency. The engine, protocol, runtime and GTK crates have
+  their own package names and must resolve to the same Git commit as `jterm_core`.
+  Split host receipts record that commit in `frontend_core_revision` and retain
+  the historical adapter origins. The audit does not scan arbitrary workspace-member
   manifests. It also rejects core patches, path/replace/source overrides,
   duplicate/unqualified core lock sources, config symlinks and changed adapter
   checksums. Bundle paths cannot escape the repository. Python guards remain

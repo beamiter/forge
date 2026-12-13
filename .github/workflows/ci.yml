@@ -191,6 +191,8 @@ jobs:
         run: |
           set -Eeuo pipefail
           command -v convert tesseract
+          python3 -B scripts/mission-acceptance/test_contract.py
+          PYTHONOPTIMIZE=1 python3 -B scripts/mission-acceptance/test_contract.py
           python3 -B -m unittest discover -s scripts/mission-acceptance/native -p 'test_*.py'
           PYTHONOPTIMIZE=1 python3 -B -m unittest discover -s scripts/mission-acceptance/native -p 'test_*.py'
       - name: Verify real GTK text geometry without applications or providers
