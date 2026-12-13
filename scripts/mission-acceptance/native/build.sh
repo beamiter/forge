@@ -63,19 +63,19 @@ case "$command" in
     python3 "$here/provenance.py" metadata "$output/cargo-metadata.json" "$output/dependency-msrv.json" "$name"
     case "$name" in
       jterm_core)
-        cargo +1.86.0 build --release --locked --bin jterm-sessiond
+        cargo +1.89.0 build --release --locked --bin jterm-sessiond
         install -m 0755 "$CARGO_TARGET_DIR/release/jterm-sessiond" "$output/bin/jterm-sessiond"
         export CARGO_TARGET_DIR="$root/target-helper"
-        rustup run 1.86.0 rustfmt --version >> "$output/toolchain.txt"
-        rustup run 1.86.0 clippy-driver --version >> "$output/toolchain.txt"
-        cargo +1.86.0 fmt --manifest-path "$here/../harness/Cargo.toml" -- --check
-        cargo +1.86.0 clippy --locked --manifest-path "$here/../harness/Cargo.toml" \
+        rustup run 1.89.0 rustfmt --version >> "$output/toolchain.txt"
+        rustup run 1.89.0 clippy-driver --version >> "$output/toolchain.txt"
+        cargo +1.89.0 fmt --manifest-path "$here/../harness/Cargo.toml" -- --check
+        cargo +1.89.0 clippy --locked --manifest-path "$here/../harness/Cargo.toml" \
           --bin mission-native-state -- -D warnings
-        cargo +1.86.0 test --locked --manifest-path "$here/../harness/Cargo.toml" --bin mission-native-state
-        cargo +1.86.0 metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu \
+        cargo +1.89.0 test --locked --manifest-path "$here/../harness/Cargo.toml" --bin mission-native-state
+        cargo +1.89.0 metadata --locked --format-version 1 --filter-platform x86_64-unknown-linux-gnu \
           --manifest-path "$here/../harness/Cargo.toml" > "$output/helper-cargo-metadata.json"
         python3 "$here/provenance.py" metadata "$output/helper-cargo-metadata.json" "$output/helper-dependency-msrv.json" "$name" helper
-        cargo +1.86.0 build --release --locked --manifest-path "$here/../harness/Cargo.toml" --bin mission-native-state
+        cargo +1.89.0 build --release --locked --manifest-path "$here/../harness/Cargo.toml" --bin mission-native-state
         install -m 0755 "$CARGO_TARGET_DIR/release/mission-native-state" "$output/bin/mission-native-state"
         sha256sum "$here/../harness/Cargo.toml" "$here/../harness/Cargo.lock" > "$output/helper-source.sha256"
         ;;

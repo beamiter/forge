@@ -173,6 +173,52 @@ impl UiState {
         }
     }
 
+    pub(super) fn quick_select_owner(&self) -> Option<gtk4::Widget> {
+        if !self.terminal_workspace_visible() {
+            return None;
+        }
+        if let Some(leaf) = self.current_pane_leaf() {
+            return Some(leaf.root_widget());
+        }
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        if let Some(terminal) = self.current_standalone_shared_terminal() {
+            return Some(terminal.focus_widget());
+        }
+        None
+    }
+
+    pub(super) fn open_quick_select(&self, target: Option<gtk4::Widget>) {
+        let Some(owner) = target
+            .filter(|owner| owner.is_mapped() && self.quick_select_owner().as_ref() == Some(owner))
+        else {
+            self.toast_overlay.add_toast(adw::Toast::new(
+                "Open Quick Select in a visible terminal pane.",
+            ));
+            return;
+        };
+        let snapshot = match self.current_pane_leaf() {
+            Some(PaneLeaf::Block(view)) => Some(view.quick_select().into()),
+            #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+            Some(PaneLeaf::Shared(view)) => view
+                .terminal_pane()
+                .and_then(|pane| crate::quick_select_dialog::screen(pane)),
+            #[cfg(any(test, not(all(forge_shared_terminal, target_os = "linux"))))]
+            Some(PaneLeaf::Vte(_)) => None,
+            #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+            None => self
+                .current_standalone_shared_terminal()
+                .and_then(|view| view.quick_select()),
+            #[cfg(not(all(forge_shared_terminal, target_os = "linux")))]
+            None => None,
+        };
+        if let Some(snapshot) = snapshot {
+            crate::quick_select_dialog::present(&self.window, &owner, snapshot);
+        } else {
+            self.toast_overlay
+                .add_toast(adw::Toast::new("Quick Select needs an attached terminal."));
+        }
+    }
+
     pub(crate) fn execute_action(&self, action: Action) {
         if action == Action::ToggleSearch && !self.terminal_workspace_visible() {
             let Some(page) = self.notebook.current_page() else {
@@ -246,6 +292,7 @@ impl UiState {
                 log::info!("Close focused pane or tab");
                 self.close_focused_pane_or_tab();
             }
+            Action::QuickSelect => self.open_quick_select(self.quick_select_owner()),
             Action::Copy => {
                 log::debug!(">>> UI Action::Copy triggered");
                 if let Some(term_view) = self.current_term_view() {

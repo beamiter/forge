@@ -16,7 +16,7 @@ spec = importlib.util.spec_from_file_location('native_collector', HERE.parent / 
 collector = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(collector)
 APPS = ('anvil', 'forge', 'ember', 'frost')
-TOOLCHAINS = {'jterm_core': '1.86.0', **{app: '1.99.1' for app in APPS}}
+TOOLCHAINS = {'jterm_core': '1.89.0', **{app: '1.99.1' for app in APPS}}
 IDENTITY = ('GITHUB_REPOSITORY', 'GITHUB_SHA', 'GITHUB_REF', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')
 BINARIES = {name: (name,) for name in APPS}
 BINARIES['jterm_core'] = ('jterm-sessiond', 'mission-native-state')

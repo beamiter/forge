@@ -10,7 +10,7 @@ the native evidence. The manual job requires explicit frozen invocation data.
 On an ordinary GitHub-hosted Ubuntu 24.04 runner, use only these public repositories:
 `beamiter/jterm_core`, `beamiter/anvil`, `beamiter/forge`, `beamiter/ember`,
 `beamiter/frost`. The harness pins published core
-`9da5aa3d6d798f659c4a6797178dab0ec9ae616c` and carries its own Cargo.lock.
+`7012bef0a4ec66827f62b1167c6b5c3a9b8c0a60` and carries its own Cargo.lock.
 
 The job reads the exact frozen five master refs and each predeclared exact-head
 master workflow before checkout. The base contract requires 20 workflows, including core Security. All gates require push runs except three fixed paths-filtered workflows:
@@ -53,9 +53,9 @@ can be `Completed`. A successful job produces `host_contract: passed` and
 
 - Manual `workflow_dispatch` only. `contents: read`, no secrets, no permission
   expansion, no persistent credentials, no privileged container or system edits.
-- Pinned official checkout/artifact actions and Rust 1.86.0. The job explicitly
-  selects `+1.86.0` for rustc and every Cargo operation, also sets
-  `RUSTUP_TOOLCHAIN=1.86.0`, and asserts the recorded compiler/Cargo versions.
+- Pinned official checkout/artifact actions and Rust 1.89.0. The job explicitly
+  selects `+1.89.0` for rustc and every Cargo operation, also sets
+  `RUSTUP_TOOLCHAIN=1.89.0`, and asserts the recorded compiler/Cargo versions.
   A frontend's `rust-toolchain.toml` cannot silently select stable instead.
   The job never changes
   production Git trust, ownership, process leases, socket or test policies.
@@ -137,4 +137,4 @@ native review navigation and the final complete delivery remain separate work.
 
 ## Current shared core revision
 
-The compiled harness and collector now require core `9da5aa3d6d798f659c4a6797178dab0ec9ae616c`. The old, unfrozen `frozen-candidates.json` example is historical and is not an accepted current source set. Prepare a new complete five-repository candidate set and validate its exact digest before any acceptance run. This dependency update does not establish native acceptance or rewrite historical evidence.
+The compiled harness and collector now require core `7012bef0a4ec66827f62b1167c6b5c3a9b8c0a60`. The old, unfrozen `frozen-candidates.json` example is historical and is not an accepted current source set. Prepare a new complete five-repository candidate set and validate its exact digest before any acceptance run. This dependency update does not establish native acceptance or rewrite historical evidence.

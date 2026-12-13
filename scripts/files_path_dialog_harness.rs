@@ -261,7 +261,7 @@ fn current_open_uses_original_tree() {
             overlay: FsExecutionOverlay,
             root: "/alpha/project".into()
         }]
-    )
+    );
 }
 #[test]
 fn current_breadcrumb_uses_original_tree() {
@@ -269,7 +269,7 @@ fn current_breadcrumb_uses_original_tree() {
     ui.present_file_tree_path_dialog();
     click("/alpha");
     assert_eq!(ui.requests.borrow()[0].location, FsLocation::Remote(0));
-    assert_eq!(ui.requests.borrow()[0].root, PathBuf::from("/alpha"))
+    assert_eq!(ui.requests.borrow()[0].root, PathBuf::from("/alpha"));
 }
 #[test]
 fn stale_open_must_not_reinterpret_old_path_in_new_filesystem() {
@@ -354,7 +354,7 @@ fn current_typed_path_is_validated_and_navigates() {
     click("Open");
     assert!(dialog_closed());
     assert_eq!(ui.requests.borrow()[0].location, FsLocation::Remote(0));
-    assert_eq!(ui.requests.borrow()[0].root, PathBuf::from("/alpha/chosen"))
+    assert_eq!(ui.requests.borrow()[0].root, PathBuf::from("/alpha/chosen"));
 }
 #[test]
 fn invalid_typed_path_keeps_dialog_open_without_navigation() {

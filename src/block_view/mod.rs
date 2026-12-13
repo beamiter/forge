@@ -15993,6 +15993,56 @@ impl ClipboardPasteRequest {
 }
 
 impl TermView {
+    /// Freeze the live grid one complete logical line at a time, then
+    /// borrow recent plain output without mounting any virtualized cards.
+    pub(crate) fn quick_select(&self) -> crate::quick_select::QuickSelect {
+        let mut picker = crate::quick_select::QuickSelect::new();
+        #[cfg(forge_shared_terminal)]
+        if let Some(active) = self.active.borrow().shared_active() {
+            let include_history = active.scan_quick_select(&mut picker);
+            if !include_history {
+                return picker;
+            }
+        }
+        if !self.fullscreen.get() {
+            let records = self.render_backend.records();
+            if records.len() > 32 {
+                picker.mark_limited();
+            }
+            let cards = self.finished_blocks.borrow();
+            for (index, record) in records.iter().enumerate().rev().take(32) {
+                if cards
+                    .get(index)
+                    .is_some_and(|card| card.id == record.id() && card.is_collapsed())
+                {
+                    continue;
+                }
+                // Only retained display documents carry concealment ranges.
+                // A plain metadata snapshot (Unified) or a clipped display
+                // has no reliable reverse mapping to the rendered cells.
+                let BackendRecordRef::Block(block) = record else {
+                    continue;
+                };
+                let Some(document) = block
+                    .finished_document
+                    .as_deref()
+                    .filter(|_| !export::output_is_partial(record))
+                else {
+                    picker.mark_limited();
+                    continue;
+                };
+                let hidden = document
+                    .archive
+                    .spans
+                    .iter()
+                    .filter(|span| span.style.flags.concealed())
+                    .map(|span| span.bytes.clone());
+                picker.scan_archive(&document.archive.text, hidden);
+            }
+        }
+        picker
+    }
+
     /// Replace the runtime configuration shared by the reader/finalize
     /// callbacks. Existing widgets receive their visual updates through
     /// UiState; this updates behavioral options such as notifications,
@@ -17265,6 +17315,19 @@ impl TermView {
             let scroll = block_scroll.downgrade();
             let debouncer = scroll_debouncer.clone();
             let queued = Rc::new(Cell::new(false));
+            let last_extent = Rc::new(Cell::new(None));
+            let live_extent = {
+                let active = Rc::downgrade(&active);
+                let state = bstate.clone();
+                Rc::new(move || {
+                    if !block_mode {
+                        return None;
+                    }
+                    let active = active.upgrade()?;
+                    let height = active.try_borrow().ok()?.live_visible_height_px();
+                    Some((state.get(), height))
+                })
+            };
             let request_layout = Rc::new(move || {
                 if !queued.replace(true) {
                     let (queued, layout, scroll, debouncer) = (
@@ -17273,11 +17336,13 @@ impl TermView {
                         scroll.clone(),
                         debouncer.clone(),
                     );
+                    let last_extent = last_extent.clone();
+                    let live_extent = live_extent.clone();
                     glib::idle_add_local_once(move || {
                         queued.set(false);
                         layout();
                         if let Some(scroll) = scroll.upgrade() {
-                            debouncer.pin_to_bottom_deferred(&scroll);
+                            debouncer.follow_output(&scroll, &last_extent, live_extent());
                         }
                     });
                 }

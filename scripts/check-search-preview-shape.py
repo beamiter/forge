@@ -20,7 +20,10 @@ def function(source, signature):
 class PreviewWiring(unittest.TestCase):
     def test_button_is_connected_to_independent_dialog(self):
         main = (ROOT / "src/main.rs").read_text()
-        self.assertIn('search_box.append(&search_preview_btn);', main)
+        self.assertIn('search_actions.append(&search_preview_btn);', main)
+        self.assertRegex(main, r'search_layout\.insert\(\s*&gtk4::FlowBoxChild::builder\(\)\s*'
+                               r'\.focusable\(false\)\s*\.child\(&search_actions\)\s*\.build\(\),\s*-1,\s*\);')
+        self.assertIn('search_bar.set_child(Some(&search_layout));', main)
         self.assertRegex(main, r'search_preview_btn\.connect_clicked\(move \|_\| \{\s*ui_for_search_preview\.show_exact_search_preview\(\);\s*\}\);')
         self.assertIn("present_exact_preview(&self.window, owner, original.as_str())", (ROOT / "src/ui/search_preview.rs").read_text())
         self.assertIn("mod search_preview;", (ROOT / "src/ui/mod.rs").read_text())

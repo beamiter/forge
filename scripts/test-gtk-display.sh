@@ -347,10 +347,16 @@ for test_name in "${tests[@]}"; do
             ;;
     esac
     # A wedged fixture must fail explicitly and leave the remaining cases runnable.
+    screen=1280x800x24
+    # GTK clamps the initial 1356px window to its monitor. Leave room for
+    # CSD and both real divider drags before testing the narrow clamp.
+    if [[ "$test_name" == ui::sidebar_resize::tests::native_sidebar_drags_preserve_requests_and_input_focus ]]; then
+        screen=1600x900x24
+    fi
     if G_DEBUG="$fixture_g_debug" GTK_IM_MODULE="$fixture_im_module" GTK_A11Y="$a11y_backend" \
         timeout --signal=TERM --kill-after=10s 120s \
         dbus-run-session "${dbus_run_args[@]}" -- \
-        xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24 -nolisten tcp' \
+        xvfb-run --auto-servernum --server-args="-screen 0 $screen -nolisten tcp" \
         env "${card_backend[@]}" python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked "${test_name}" -- \
         --ignored --exact --nocapture; then
         passed_count=$((passed_count + 1))

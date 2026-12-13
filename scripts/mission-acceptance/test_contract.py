@@ -5,6 +5,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -213,15 +214,20 @@ class Contract(unittest.TestCase):
         for forbidden in ("pull_request_target:","push:","secrets.","continue-on-error:","contents: write","id-token: write","sudo "):
             self.assertNotIn(forbidden,workflow)
     def test_all_rust_commands_explicitly_select_the_recorded_toolchain(self):
+        import tomllib
+        toolchain="1.89.0"
+        manifest=tomllib.loads((HERE/"harness/Cargo.toml").read_text())
+        minimum=tuple(map(int,manifest["package"]["rust-version"].split('.')))
+        self.assertGreaterEqual(tuple(map(int,toolchain.split('.'))),minimum)
         workflow=(HERE.parents[1]/".github/workflows/five-repository-host.yml").read_text()
-        self.assertIn('RUSTUP_TOOLCHAIN: "1.86.0"',workflow)
+        self.assertIn(f'RUSTUP_TOOLCHAIN: "{toolchain}"',workflow)
         self.assertNotIn('rustup default',workflow)
-        self.assertNotRegex(workflow,r'(?m)^\s*(?:cargo|rustc)\s+(?!\+1\.86\.0)')
+        self.assertNotRegex(workflow,rf'(?m)^\s*(?:cargo|rustc)\s+(?!\+{re.escape(toolchain)}\s)')
         for operation in ('fmt','clippy','test','build'):
-            self.assertIn(f'cargo +1.86.0 {operation}',workflow)
-        self.assertIn('rustc +1.86.0 -vV',workflow)
-        self.assertIn('rustup run 1.86.0 rustfmt --version',workflow)
-        self.assertIn('rustup run 1.86.0 clippy-driver --version',workflow)
+            self.assertIn(f'cargo +{toolchain} {operation}',workflow)
+        self.assertIn(f'rustc +{toolchain} -vV',workflow)
+        self.assertIn(f'rustup run {toolchain} rustfmt --version',workflow)
+        self.assertIn(f'rustup run {toolchain} clippy-driver --version',workflow)
 
 
 class CoreSecurityGateTests(unittest.TestCase):
@@ -301,6 +307,7 @@ class RecoveredIntegrationContract(unittest.TestCase):
         self.assertEqual(validation["mission_revision"],0)
     def test_real_task_cards_are_not_run_and_disallow_substitutes(self):
         cards=json.loads((HERE/"acceptance-cards.json").read_text())
+        self.assertEqual(cards["compiled_core"],collector.CORE)
         self.assertEqual(cards["status"],"not_run")
         self.assertIs(cards["candidate_set_frozen"],False)
         self.assertEqual({c["id"] for c in cards["cards"]},{"T02","T09","T10"})

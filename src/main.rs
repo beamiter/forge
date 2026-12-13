@@ -2078,7 +2078,8 @@ pub fn run() -> glib::ExitCode {
                 if crate::eva_companion::owns_keyboard(ui_clone.window.upcast_ref()){return glib::Propagation::Proceed;}
             // Embedded Vim owns Quick Open before the shell's global
             // command-palette binding can consume this capture event.
-            if crate::vim9_ide::native_dialog_owns_keyboard(&ui_clone.window)
+            if crate::quick_select_dialog::owns_keyboard(&ui_clone.window)
+                    || crate::vim9_ide::native_dialog_owns_keyboard(&ui_clone.window)
                     || crate::vim9_ide::embedded_owns_quick_open_key(&ui_clone.window, keyval, state)
                     || crate::vim9_ide::embedded_owns_font_key(&ui_clone.window, keyval, state)
                 {

@@ -26,8 +26,17 @@ def main():
     checks = []
     scroll = section(source, "let top_tab_scroll = ScrolledWindow::new();", "// Build the global toolbar.")
     checks.append(("scroller", scroll.replace("set_visible(false)", "set_visible(true)")))
-    shape = section(tabs, "let strip_label = Label::new(Some(&label_text));", "// Keep an explicit handle to the title label.")
-    shape = shape.replace("*strip_btn_label.borrow_mut() = Some(strip_label.clone());", "").replace("if remote.is_some()", "if status")
+    # Both constructors now mask private titles. The geometry fixture passes
+    # the displayed label directly and uses status for both indicators.
+    moved_tabs, marker, fresh_tabs = tabs.partition("// Create tab strip toggle button")
+    assert marker
+    title = 'let strip_label = Label::new(Some(if private_title.get()'
+    shape = section(fresh_tabs, title, "// Keep an explicit handle to the title label.")
+    shape = shape.replace("*strip_btn_label.borrow_mut() = Some(strip_label.clone());", "")
+    shape = shape.replace("if remote.is_some()", "if status").replace("pin_icon.set_visible(pinned);", "pin_icon.set_visible(status);")
+    fresh_title = compact(title + ' { "Private" } else { &label_text }));')
+    assert fresh_title in compact(shape)
+    shape = compact(shape).replace(fresh_title, "let strip_label = Label::new(Some(&label_text));")
     checks.append(("new tab children", shape))
     handle = section(resize, "let handle = gtk4::Box::new(gtk4::Orientation::Vertical, 0);", "unsafe {\n            button.set_data::<gtk4::Box>(TAB_WIDTH_HANDLE_DATA")
     checks.append(("resize handle", handle.replace("content.append", "strip_box.append")))
@@ -37,7 +46,8 @@ def main():
         assert compact(fragment) in compact(fixture), f"Fixture drift: {name}"
     # Both moved and fresh tabs must retain identical layout-bearing title/status
     # properties and child order. The fixture combines visibility permutations.
-    moved = section(tabs, 'let strip_label = Label::new(Some(if private_title.get()', '// Header and strip rename remain in lockstep.')
+    moved = section(moved_tabs, title, '// Header and strip rename remain in lockstep.')
+    assert compact(title + ' { "Private" } else { &tab_name }));') in compact(moved)
     for line in [
         'strip_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);',
         'strip_label.set_hexpand(true);', 'strip_label.set_xalign(0.0);',

@@ -451,6 +451,7 @@ jsh_update_check = "daily"    # "startup" 每次启动联网；"daily" 复用缓
 | 下一个 / 上一个标签 | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | 标签 1–8 / 最后一个 | `Ctrl+1`…`Ctrl+8` / `Ctrl+9` |
 | 搜索 / 命令面板 | `Ctrl+Shift+F` / `Ctrl+Shift+P` |
+| 快速提取与复制（Quick Select） | `Ctrl+Shift+Space` |
 | 左右 / 上下分屏 | `Ctrl+Shift+E` / `Ctrl+Shift+D` |
 | 聚焦 / 调整 Pane | `Ctrl+Alt+方向键` / `Ctrl+Alt+Shift+方向键` |
 | 复制 / 粘贴 | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
@@ -487,6 +488,18 @@ Tasks 面板显示当前可见数与搜索匹配数，各状态按钮也显示�
 累计前台近期有人类输入的工作时间后，伴侣只在空闲安全时通过普通 toast 轻声提醒喝水、活动或远眺；
 **Later** 延后 20 分钟，**Take a break** 重置本次工作计时。后台窗格、输入中、运行命令、全屏程序或模态对话框期间不提醒。
 Static 模式只限制动画，仍支持用户明确开启的文字提醒。
+
+按 `Ctrl+Shift+Space` 或在命令面板选择 **Quick Select**，从当前窗格快速复制路径、
+链接、网络地址、哈希或 UUID。输入关键词或类型名（`path`、`url`、`address`、`hash`、`uuid`）
+进行筛选。用 ↑/↓ 或 Page Up/Down 移动，`Enter` 复制选中项，`Alt+1` 至 `Alt+9` 直接复制
+筛选后的前九项之一。`Ctrl+Enter` 复制全部匹配项，去重后每行一项。`Esc` 取消。
+筛选只在本机进行，输入 `?` 也不会请求 AI。复制不会打开链接、回填或执行命令。
+
+列表在打开时固定，重新打开可刷新。优先读取终端网格，还可包含最近 32 条已完成命令的
+输出。备用屏幕只读取自身网格。每次最多扫描 128 KiB，列出 128 个不同结果，
+跳过超过 2,048 字节的单项。出现 **Limited snapshot** 也可能是因为存在截断行或
+隐藏文字。链接按屏幕上的文字匹配，复制时不会用隐藏的 OSC 8 目标替换标签。
+可在 `config.toml` 的 `[keybindings]` 中更改 `quick_select`。
 
 命令面板中的应用动作及其当前绑定可在 `Ctrl+Shift+P` 中搜索；这些动作可在
 `[keybindings]` 中覆盖，设为 `false` 可解除绑定。Block 视图内的上下文键

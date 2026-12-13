@@ -1461,6 +1461,19 @@ mod tests {
         path
     }
 
+    // Keep positive controls valid under a group-writable process umask.
+    // Tests for invalid modes still set the exact permissions explicitly.
+    fn write_config_fixture(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .create(true)
+            .mode(0o600)
+            .open(path)?
+            .write_all(data.as_ref())
+    }
+
     fn default_config() -> Config {
         // No environment mutation is required because the path-specific test
         // helpers receive their target explicitly.
@@ -1534,9 +1547,9 @@ mod tests {
     fn revisions_detect_external_changes_without_exposing_contents() {
         let directory = temporary_directory("revision");
         let path = directory.join("config.toml");
-        fs::write(&path, "ai_model = 'secret-model-name'\n").unwrap();
+        write_config_fixture(&path, "ai_model = 'secret-model-name'\n").unwrap();
         let first = revision_at(&path).unwrap();
-        fs::write(&path, "ai_model = 'new-secret-model-name'\n").unwrap();
+        write_config_fixture(&path, "ai_model = 'new-secret-model-name'\n").unwrap();
         let second = revision_at(&path).unwrap();
         assert_ne!(first, second);
         assert!(!format!("{first:?}").contains("secret-model-name"));
@@ -1578,7 +1591,7 @@ mod tests {
                 .unwrap();
         verify_staged_revision(&directory_fd, &path, &expected, &staged).unwrap();
         assert!(directory.join(&staged).is_file());
-        fs::write(&path, b"opacity = 0.6\n").unwrap();
+        write_config_fixture(&path, b"opacity = 0.6\n").unwrap();
         let error = verify_staged_revision(&directory_fd, &path, &expected, &staged).unwrap_err();
         assert!(error.is_conflict());
         assert!(!directory.join(&staged).exists());
@@ -1590,9 +1603,9 @@ mod tests {
     fn stale_writer_is_rejected_without_touching_disk() {
         let directory = temporary_directory("conflict");
         let path = directory.join("config.toml");
-        fs::write(&path, "opacity = 0.5\n").unwrap();
+        write_config_fixture(&path, "opacity = 0.5\n").unwrap();
         let expected = revision_at(&path).unwrap();
-        fs::write(&path, "opacity = 0.6\n").unwrap();
+        write_config_fixture(&path, "opacity = 0.6\n").unwrap();
         let error = save_config_to_path(&path, &default_config(), Some(&expected)).unwrap_err();
         assert!(error.is_conflict());
         assert_eq!(fs::read_to_string(&path).unwrap(), "opacity = 0.6\n");
@@ -1604,7 +1617,7 @@ mod tests {
         let directory = temporary_directory("invalid");
         let path = directory.join("config.toml");
         let invalid = b"opacity = [ definitely not toml\n";
-        fs::write(&path, invalid).unwrap();
+        write_config_fixture(&path, invalid).unwrap();
         let expected = revision_at(&path).unwrap();
         let error = save_config_to_path(&path, &default_config(), Some(&expected)).unwrap_err();
         assert!(matches!(error, ConfigWriteError::InvalidConfig { .. }));
@@ -1618,7 +1631,7 @@ mod tests {
         let directory = temporary_directory("semantic-invalid");
         let path = directory.join("config.toml");
         let invalid = b"terminal_mode = 'not-a-mode'\n";
-        fs::write(&path, invalid).unwrap();
+        write_config_fixture(&path, invalid).unwrap();
         let expected = revision_at(&path).unwrap();
         let error = save_config_to_path(&path, &default_config(), Some(&expected)).unwrap_err();
         assert!(matches!(error, ConfigWriteError::InvalidConfig { .. }));
@@ -1680,14 +1693,15 @@ mod tests {
         let hard = directory.join("hard.toml");
         let fifo = directory.join("fifo.toml");
         let oversized = directory.join("oversized.toml");
-        fs::write(&target, b"opacity = 0.5\n").unwrap();
+        write_config_fixture(&target, b"opacity = 0.5\n").unwrap();
         symlink(&target, &symbolic).unwrap();
         fs::hard_link(&target, &hard).unwrap();
         let fifo_path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
         // SAFETY: fifo_path is a live NUL-terminated path and mkfifo retains
         // no pointer after returning.
         assert_eq!(unsafe { nix::libc::mkfifo(fifo_path.as_ptr(), 0o600) }, 0);
-        let file = fs::File::create(&oversized).unwrap();
+        write_config_fixture(&oversized, []).unwrap();
+        let file = fs::OpenOptions::new().write(true).open(&oversized).unwrap();
         file.set_len(MAX_CONFIG_BYTES + 1).unwrap();
 
         assert!(read_config_bytes(&symbolic).is_err());
@@ -2127,9 +2141,9 @@ mod tests {
     fn rolling_backups_restore_secondary_when_primary_is_invalid() {
         let directory = temporary_directory("restore");
         let path = directory.join("config.toml");
-        fs::write(&path, "not valid toml = [\n").unwrap();
-        fs::write(backup_path_for(&path), "also invalid = [\n").unwrap();
-        fs::write(secondary_backup_path_for(&path), "opacity = 0.7\n").unwrap();
+        write_config_fixture(&path, "not valid toml = [\n").unwrap();
+        write_config_fixture(backup_path_for(&path), "also invalid = [\n").unwrap();
+        write_config_fixture(secondary_backup_path_for(&path), "opacity = 0.7\n").unwrap();
         let (source, _) = restore_backup_to_path(&path).unwrap();
         assert_eq!(source, secondary_backup_path_for(&path));
         assert_eq!(fs::read_to_string(&path).unwrap(), "opacity = 0.7\n");
@@ -2148,7 +2162,7 @@ mod tests {
 
         let directory = temporary_directory("restore-unreadable-primary");
         let path = directory.join("config.toml");
-        fs::write(&path, "not valid toml = [\n").unwrap();
+        write_config_fixture(&path, "not valid toml = [\n").unwrap();
         let primary = backup_path_for(&path);
         let primary_name = CString::new(primary.as_os_str().as_bytes()).unwrap();
         // SAFETY: primary_name is a live NUL-terminated path for this call.
@@ -2156,7 +2170,7 @@ mod tests {
             unsafe { nix::libc::mkfifo(primary_name.as_ptr(), 0o600) },
             0
         );
-        fs::write(secondary_backup_path_for(&path), "opacity = 0.7\n").unwrap();
+        write_config_fixture(secondary_backup_path_for(&path), "opacity = 0.7\n").unwrap();
 
         let (source, _) = restore_backup_to_path(&path).unwrap();
         assert_eq!(source, secondary_backup_path_for(&path));
@@ -2241,7 +2255,7 @@ mod tests {
         let directory = temporary_directory("render-budget");
         let path = directory.join("config.toml");
         let original = b"opacity = 0.5\n";
-        fs::write(&path, original).unwrap();
+        write_config_fixture(&path, original).unwrap();
         let expected = revision_at(&path).unwrap();
         let mut config = default_config();
         config.ai_model = "x".repeat(MAX_CONFIG_BYTES as usize);
@@ -2256,7 +2270,7 @@ mod tests {
     fn two_successful_updates_rotate_known_good_backups() {
         let directory = temporary_directory("rotation");
         let path = directory.join("config.toml");
-        fs::write(&path, "opacity = 0.5\n").unwrap();
+        write_config_fixture(&path, "opacity = 0.5\n").unwrap();
         let mut expected = revision_at(&path).unwrap();
         let mut config = default_config();
         config.window_opacity = 0.6;
@@ -2309,7 +2323,7 @@ mod tests {
     fn remote_hosts_added_in_memory_reach_a_file_that_had_none() {
         let directory = temporary_directory("remote-hosts-add");
         let path = directory.join("config.toml");
-        fs::write(&path, "opacity = 0.5\n").unwrap();
+        write_config_fixture(&path, "opacity = 0.5\n").unwrap();
         let expected = revision_at(&path).unwrap();
         let mut config = default_config();
         config.remote_hosts = vec![sample_ssh_host(), sample_docker_host()];
@@ -2326,7 +2340,7 @@ mod tests {
     fn emptied_remote_hosts_list_deletes_the_on_disk_entries() {
         let directory = temporary_directory("remote-hosts-delete");
         let path = directory.join("config.toml");
-        fs::write(
+        write_config_fixture(
             &path,
             "[[remote_hosts]]\nname = \"old\"\nhost = \"old.example.com\"\n",
         )

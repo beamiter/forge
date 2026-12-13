@@ -922,6 +922,7 @@ impl UiState {
         let input_target = self
             .current_pane_leaf()
             .map(|pane| pane.root_widget().downgrade());
+        let quick_target = self.quick_select_owner().map(|owner| owner.downgrade());
         let greeting_target = self.organism_greeting_target();
         #[cfg(any(test, not(all(forge_shared_terminal, target_os = "linux"))))]
         let vte_presentation_target = self.vte_companion_target();
@@ -1147,7 +1148,12 @@ impl UiState {
                     return;
                 };
                 dialog.force_close();
-                if let Accept::Action(
+                if matches!(
+                    &entry.accept,
+                    Accept::Action(crate::keybindings::Action::QuickSelect)
+                ) {
+                    ui.open_quick_select(quick_target.as_ref().and_then(|weak| weak.upgrade()));
+                } else if let Accept::Action(
                     action @ (crate::keybindings::Action::CompareSelectedOutputs
                     | crate::keybindings::Action::ExportSelectedMarkdown
                     | crate::keybindings::Action::ExportSelectedJson),

@@ -44,7 +44,9 @@ if name == "dbus-run-session":
     assert args[0].startswith("--config-file=") and args[1] == "--", args
     os.execvp(args[2], args[2:])
 elif name == "xvfb-run":
-    assert args[:2] == ["--auto-servernum", "--server-args=-screen 0 1280x800x24 -nolisten tcp"], args
+    drag = "ui::sidebar_resize::tests::native_sidebar_drags_preserve_requests_and_input_focus"
+    screen = "1600x900x24" if drag in args else "1280x800x24"
+    assert args[:2] == ["--auto-servernum", f"--server-args=-screen 0 {screen} -nolisten tcp"], args
     os.execvp(args[2], args[2:])
 elif name == "timeout":
     assert args[:2] == ["--signal=TERM", "--kill-after=10s"], args

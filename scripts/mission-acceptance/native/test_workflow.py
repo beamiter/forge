@@ -724,9 +724,9 @@ class WorkflowSourceTests(unittest.TestCase):
         text = WORKFLOW.read_text()
         for name in p.BINARIES:
             self.assertIn('component: ' + name, text)
-        self.assertEqual(text.count('toolchain: 1.86.0'), 1)
+        self.assertEqual(text.count('toolchain: 1.89.0'), 1)
         self.assertEqual(text.count('toolchain: 1.99.1'), 4)
-        self.assertEqual(p.TOOLCHAINS['jterm_core'], '1.86.0')
+        self.assertEqual(p.TOOLCHAINS['jterm_core'], '1.89.0')
         self.assertTrue(all(p.TOOLCHAINS[app] == '1.99.1' for app in p.APPS))
         self.assertEqual(text.count('${{ inputs.'), 2)
         self.assertIn('pattern: native-build-*-${{ github.run_id }}-${{ github.run_attempt }}', text)
@@ -739,7 +739,7 @@ class WorkflowSourceTests(unittest.TestCase):
 
     def test_production_locked_builds_and_explicit_toolchain(self):
         text = (HERE / 'build.sh').read_text()
-        for command in ('cargo +1.86.0 build --release --locked --bin jterm-sessiond',
+        for command in ('cargo +1.89.0 build --release --locked --bin jterm-sessiond',
                         'cargo +1.99.1 build --release --locked',
                         'cargo +1.99.1 build --release --features shared-terminal --locked',
                         'cargo +1.99.1 build -p ember --release --locked',
@@ -747,7 +747,7 @@ class WorkflowSourceTests(unittest.TestCase):
             self.assertIn(command, text)
         self.assertNotIn('rustup default', text)
         for gate in ('fmt --manifest-path', 'clippy --locked --manifest-path', 'test --locked --manifest-path'):
-            self.assertIn('cargo +1.86.0 ' + gate, text)
+            self.assertIn('cargo +1.89.0 ' + gate, text)
         self.assertIn('--bin mission-native-state -- -D warnings', text)
         self.assertIn('metadata --locked --format-version 1 --filter-platform', text)
         self.assertIn('dependency-msrv.json', text)

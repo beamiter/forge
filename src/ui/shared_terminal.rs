@@ -240,6 +240,11 @@ impl SharedTerminal {
             .is_some()
     }
 
+    #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+    pub(super) fn quick_select(&self) -> Option<crate::quick_select_dialog::Snapshot> {
+        crate::quick_select_dialog::screen(&self.pane)
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn focus_widget(&self) -> gtk4::Widget {
         self.pane.screen().clone().upcast()

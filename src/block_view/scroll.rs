@@ -73,6 +73,27 @@ enum ReaderSnapshot {
     Follow,
 }
 
+/// Last geometry observed by the live-output path only. Other causes of
+/// scrolling (new cards, tab activation, wheel and drag) retain their own
+/// scheduling, even if they happen to have the same size.
+#[cfg(any(test, forge_shared_terminal))]
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct OutputExtent {
+    state: super::BlockState,
+    live_height: i32,
+    viewport: (i32, i32),
+    upper: f64,
+    page: f64,
+}
+
+#[cfg(any(test, forge_shared_terminal))]
+impl OutputExtent {
+    fn needs_pin(last: &Cell<Option<Self>>, next: Option<Self>, at_bottom: bool) -> bool {
+        let previous = last.replace(next);
+        !at_bottom || next.is_none() || previous != next
+    }
+}
+
 /// One controller belongs to one pane's persistent scroller. PTY output only
 /// retargets this controller; it never writes an abrupt adjustment value.
 /// Native pointer/scrollbar moves interrupt it, precision input is direct, and
@@ -358,6 +379,32 @@ impl ScrollDebouncer {
 
     pub(crate) fn mark_dirty(&self, scroll: &ScrolledWindow) {
         self.pin_to_bottom_deferred(scroll);
+    }
+
+    #[cfg(any(test, forge_shared_terminal))]
+    pub(super) fn follow_output(
+        &self,
+        scroll: &ScrolledWindow,
+        last: &Cell<Option<OutputExtent>>,
+        live: Option<(super::BlockState, i32)>,
+    ) {
+        let adjustment = scroll.vadjustment();
+        let extent =
+            live.filter(|(_, h)| *h > 0 && scroll.is_mapped())
+                .map(|(state, live_height)| OutputExtent {
+                    state,
+                    live_height,
+                    viewport: (scroll.width(), scroll.height()),
+                    upper: adjustment.upper(),
+                    page: adjustment.page_size(),
+                });
+        let at_bottom = !reader_position_changed(adjustment.value(), bottom_value(&adjustment));
+        // A new GTK height request precedes the updated adjustment, so an
+        // unchanged value alone is not sufficient. Never interrupt an
+        // already running tick: it can still discover a deferred allocation.
+        if OutputExtent::needs_pin(last, extent, at_bottom) {
+            self.pin_to_bottom_deferred(scroll);
+        }
     }
 
     pub(crate) fn pin_to_bottom_deferred(&self, scroll: &ScrolledWindow) {
@@ -875,10 +922,28 @@ mod canvas_native_tests {
             controller.tick.borrow().is_none(),
             "settled canvas must stop waking frames"
         );
+        let last = Cell::new(None);
+        let state = super::super::BlockState::CollectingOutput;
+        controller.follow_output(&scroll, &last, Some((state, 160)));
+        spin_for(300);
+        let generation = controller.bottom_pin_generation.get();
+        for _ in 0..100 {
+            controller.follow_output(&scroll, &last, Some((state, 160)));
+        }
+        assert_eq!(controller.bottom_pin_generation.get(), generation);
+        assert!(
+            controller.tick.borrow().is_none(),
+            "stationary output must stay idle"
+        );
+
         let before = adjustment.value();
         samples.borrow_mut().clear();
         stream.set_height_request(460);
-        controller.mark_dirty(&scroll);
+        controller.follow_output(&scroll, &last, Some((state, 460)));
+        assert!(
+            controller.tick.borrow().is_some(),
+            "deferred growth must be followed"
+        );
         assert_eq!(
             adjustment.value(),
             before,
@@ -1109,6 +1174,35 @@ pub(crate) type VoidCallbacks = Rc<RefCell<Vec<Box<dyn Fn()>>>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_repeated_settled_output_extent_can_skip_the_clock() {
+        let last = Cell::new(None);
+        let mut extent = OutputExtent {
+            state: super::super::BlockState::RawFallback,
+            live_height: 200,
+            viewport: (800, 600),
+            upper: 900.0,
+            page: 600.0,
+        };
+        let request = |next, at_bottom| OutputExtent::needs_pin(&last, next, at_bottom);
+        assert!(request(Some(extent), true));
+        assert!(!request(Some(extent), true));
+        assert!(request(Some(extent), false));
+        extent.live_height += 1;
+        assert!(request(Some(extent), true));
+        extent.upper += 1.0;
+        assert!(request(Some(extent), true));
+        extent.page += 1.0;
+        assert!(request(Some(extent), true));
+        extent.viewport.0 += 1;
+        assert!(request(Some(extent), true));
+        extent.state = super::super::BlockState::CollectingOutput;
+        assert!(request(Some(extent), true));
+        assert!(request(None, true));
+        assert!(request(None, true));
+        assert!(request(Some(extent), true));
+    }
 
     #[test]
     fn fractional_reader_input_is_not_animation_settling_noise() {

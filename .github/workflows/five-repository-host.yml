@@ -29,7 +29,7 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
       RUST_BACKTRACE: "1"
-      RUSTUP_TOOLCHAIN: "1.86.0"
+      RUSTUP_TOOLCHAIN: "1.89.0"
     steps:
       - name: Checkout the reviewed acceptance implementation
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -55,23 +55,23 @@ jobs:
       - name: Install the pinned official Rust toolchain
         run: |
           set -Eeuo pipefail
-          rustup toolchain install 1.86.0 --profile minimal --component rustfmt,clippy
-          test "$(rustc +1.86.0 --version | awk '{print $2}')" = 1.86.0
-          test "$(cargo +1.86.0 --version | awk '{print $2}')" = 1.86.0
-          rustc +1.86.0 -vV > "$ACCEPTANCE_ROOT/evidence/rust-toolchain.txt"
-          cargo +1.86.0 --version >> "$ACCEPTANCE_ROOT/evidence/rust-toolchain.txt"
-          rustup run 1.86.0 rustfmt --version >> "$ACCEPTANCE_ROOT/evidence/rust-toolchain.txt"
-          rustup run 1.86.0 clippy-driver --version >> "$ACCEPTANCE_ROOT/evidence/rust-toolchain.txt"
+          rustup toolchain install 1.89.0 --profile minimal --component rustfmt,clippy
+          test "$(rustc +1.89.0 --version | awk '{print $2}')" = 1.89.0
+          test "$(cargo +1.89.0 --version | awk '{print $2}')" = 1.89.0
+          rustc +1.89.0 -vV > "$ACCEPTANCE_ROOT/evidence/rust-toolchain.txt"
+          cargo +1.89.0 --version >> "$ACCEPTANCE_ROOT/evidence/rust-toolchain.txt"
+          rustup run 1.89.0 rustfmt --version >> "$ACCEPTANCE_ROOT/evidence/rust-toolchain.txt"
+          rustup run 1.89.0 clippy-driver --version >> "$ACCEPTANCE_ROOT/evidence/rust-toolchain.txt"
           stat -c '%u %a %n' / /usr /usr/bin /usr/bin/git > "$ACCEPTANCE_ROOT/evidence/git-trust-preconditions.txt"
 
       - name: Build and lint the exact-core host contract harness
         run: |
           set -Eeuo pipefail
           manifest=scripts/mission-acceptance/harness/Cargo.toml
-          cargo +1.86.0 fmt --manifest-path "$manifest" -- --check
-          cargo +1.86.0 clippy --locked --manifest-path "$manifest" -- -D warnings
-          cargo +1.86.0 test --locked --manifest-path "$manifest" 2>&1 | tee "$ACCEPTANCE_ROOT/evidence/harness-unit.log"
-          cargo +1.86.0 build --locked --manifest-path "$manifest" 2>&1 | tee "$ACCEPTANCE_ROOT/evidence/harness-build.log"
+          cargo +1.89.0 fmt --manifest-path "$manifest" -- --check
+          cargo +1.89.0 clippy --locked --manifest-path "$manifest" -- -D warnings
+          cargo +1.89.0 test --locked --manifest-path "$manifest" 2>&1 | tee "$ACCEPTANCE_ROOT/evidence/harness-unit.log"
+          cargo +1.89.0 build --locked --manifest-path "$manifest" 2>&1 | tee "$ACCEPTANCE_ROOT/evidence/harness-build.log"
           sha256sum scripts/mission-acceptance/harness/Cargo.lock > "$ACCEPTANCE_ROOT/evidence/harness-lock.sha256"
 
       - name: Exercise the real host against the exact five checkouts

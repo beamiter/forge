@@ -70,7 +70,7 @@ jobs:
       matrix:
         include:
           - component: jterm_core
-            toolchain: 1.86.0
+            toolchain: 1.89.0
           - component: anvil
             toolchain: 1.99.1
           - component: forge

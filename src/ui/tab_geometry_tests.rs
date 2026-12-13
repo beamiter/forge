@@ -38,7 +38,7 @@ fn tab(label_text: String, status: bool, width: i32) -> (ToggleButton, Label, gt
     let pin_icon = gtk4::Image::new();
     pin_icon.set_icon_name(Some("bookmark-symbolic"));
     pin_icon.add_css_class("tab-pin-icon");
-    pin_icon.set_visible(false); // Hidden by default
+    pin_icon.set_visible(status);
 
     // Connection-status dot (remote tabs only): yellow→green→red.
     let conn_dot = Label::new(Some("\u{25CF}"));
@@ -67,7 +67,6 @@ fn tab(label_text: String, status: bool, width: i32) -> (ToggleButton, Label, gt
     super::tab_strip::install_tab_reveal_on_map(&strip_btn);
     process_label.set_label("synthetic-process-with-a-long-name");
     process_label.set_visible(status);
-    pin_icon.set_visible(status);
     if status {
         strip_btn.add_css_class("tab-pinned");
     }
@@ -270,6 +269,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
              .tab-pin-icon { font-size: 0.9em; opacity: 0.8; margin-right: 2px; }
              .tab-selected { background-color: alpha(currentColor, 0.14); outline: 2px solid alpha(currentColor, 0.8); outline-offset: -2px; }
              .tab-conn-dot { font-size: 0.7em; margin-right: 2px; }
+             .tab-conn-dot.tab-reconnect-countdown { font-size: 0.9em; }
              .window-controls { margin-left: 2px; }
              .window-control { min-width: 24px; min-height: 24px; padding: 0; border-radius: 999px; }
              @keyframes conn-pulse { 0% { opacity: 1.0; } 50% { opacity: 0.35; } 100% { opacity: 1.0; } }

@@ -18,7 +18,7 @@ ID/revision and existing host state path. Then explicitly set `frozen: true`.
 Never put private runtime identities or paths in a repository commit.
 
 The schema accepts exactly the five beamiter repositories, unique paths, full
-lowercase 40-character commits, compiled core `e8bd7a2b3edd48d7a0f8f0304fa3d8c864dab40e`,
+lowercase 40-character commits, compiled core `7012bef0a4ec66827f62b1167c6b5c3a9b8c0a60`,
 and no unknown keys. Input must be a regular file at most 64 KiB. Symlinks and
 FIFOs are rejected using a no-follow, nonblocking open and descriptor metadata.
 The saved Mission must match every candidate, path, baseline, canonical repository
@@ -34,10 +34,10 @@ Do not relocate a running host or change permissions to satisfy the preflight.
 
 ## Run and interpret
 
-Build with the checked-in lock and explicit Rust 1.86.0:
+Build with the checked-in lock and explicit Rust 1.89.0:
 
 ```
-cargo +1.86.0 build --locked --manifest-path scripts/mission-acceptance/harness/Cargo.toml
+cargo +1.89.0 build --locked --manifest-path scripts/mission-acceptance/harness/Cargo.toml
 scripts/mission-acceptance/harness/target/debug/mission-validation-continuation /private/input.json
 ```
 

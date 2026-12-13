@@ -61,6 +61,8 @@ pub mod logging;
 pub mod notebook;
 mod palette;
 mod persistence;
+mod quick_select;
+mod quick_select_dialog;
 pub mod process {
     pub use jterm_core::process::*;
 

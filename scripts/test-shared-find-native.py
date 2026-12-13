@@ -112,6 +112,19 @@ def type_query(query):
     xdotool('type', '--clearmodifiers', '--delay', '2', '--', query)
 
 
+def visible_status(pid):
+    return [node for node in application_nodes(pid)
+            if node.get_state_set().contains(Atspi.StateType.SHOWING)
+            and node.get_role() == Atspi.Role.STATUS_BAR]
+
+
+def has_status(pid, expected):
+    # GTK 4.14 can expose a status label only through AT-SPI Text.
+    return any(node.get_name() == expected
+               or (node.get_text_iface() and accessible_text(node) == expected)
+               for node in visible_status(pid))
+
+
 def roundtrip_field_clipboard(entry, query):
     wait_for('the focused field contains the original query',
              lambda: accessible_text(entry()) == query)
@@ -179,17 +192,8 @@ def run(binary, root, mode, *, find_scenario=None):
         def entry(state=Atspi.StateType.FOCUSED):
             return first_named(pid, 'Find in terminal history', state)
 
-        def visible_status():
-            return [node for node in application_nodes(pid)
-                    if node.get_state_set().contains(Atspi.StateType.SHOWING)
-                    and node.get_role() == Atspi.Role.STATUS_BAR]
-
         def status(count):
-            # GTK 4.14 exposes a status label's content through AT-SPI Text
-            # even when the status node has an empty accessible name.
-            return entry() and any(node.get_name() == count
-                                   or (node.get_text_iface() and accessible_text(node) == count)
-                                   for node in visible_status())
+            return entry() and has_status(pid, count)
 
         ready_marker = 'ready-before-narrow-resize' if rapid_previous else 'shared-find-probe live'
         wait_for('the live transcript', lambda: ready_marker in screen_text())
@@ -242,7 +246,7 @@ def run(binary, root, mode, *, find_scenario=None):
             wait_for('first match', lambda: status(f'1 of {total}'))
         except RuntimeError:
             labels = [(node.get_name(), accessible_text(node) if node.get_text_iface() else None)
-                      for node in visible_status()]
+                      for node in visible_status(pid)]
             print(f'Visible Find status in {mode}: {labels!r}', flush=True)
             raise
         if mode == 'unified' and not resize_during_find:
@@ -332,10 +336,7 @@ def run_standalone_tab_find(binary, root):
             return accessible_text(focused_entry()) == query
 
         def status(count):
-            return any((node.get_name() == count or
-                        (node.get_text_iface() and accessible_text(node) == count))
-                       for node in application_nodes(pid) if node.get_role() == Atspi.Role.STATUS_BAR
-                       and node.get_state_set().contains(Atspi.StateType.SHOWING))
+            return has_status(pid, count)
 
         def match_is_highlighted():
             screen = first_named(pid, 'Shared terminal screen')
@@ -346,6 +347,9 @@ def run_standalone_tab_find(binary, root):
             end = offset + len(query)
             highlight, first, last = Atspi.Text.get_attribute_run(text, offset + 1, False)
             after, _, _ = Atspi.Text.get_attribute_run(text, end + 1, False)
+            # AT-SPI can return a missing run during a tab or viewport change.
+            if highlight is None or after is None:
+                return False
             return (first, last) == (offset, end) and highlight.get('bg-color') != after.get('bg-color')
 
         ordinary, = wait_for('ordinary PTY', leaders)
@@ -780,13 +784,13 @@ def run_find_follows_pane_shortcut(binary, root):
         wait_for('Find entry takes input focus', entry)
         query = f'tab-find-probe-second-{second}'
         type_query(query)
-        wait_for('Find matches in the opening pane', lambda: first_named(pid, '1 of 1'))
+        wait_for('Find matches in the opening pane', lambda: entry() and has_status(pid, '1 of 1'))
         xdotool('key', '--clearmodifiers', 'ctrl+alt+Left')
         wait_for('shortcut retargets Find while keeping its query and focus', lambda:
-                 accessible_text(entry()) == query and first_named(pid, 'No matches'))
+                 accessible_text(entry()) == query and has_status(pid, 'No matches'))
         xdotool('key', '--clearmodifiers', 'ctrl+a')
         type_query(f'tab-find-probe-second-{first}')
-        wait_for('Find now matches in the selected sibling', lambda: first_named(pid, '1 of 1'))
+        wait_for('Find now matches in the selected sibling', lambda: entry() and has_status(pid, '1 of 1'))
         assert (root / f'input-{first}').read_bytes() == b''
         xdotool('key', '--clearmodifiers', 'Escape', 'r')
         wait_for('closing Find gives input to its selected sibling PTY', lambda:
@@ -803,13 +807,13 @@ def run_find_follows_pane_shortcut(binary, root):
         xdotool('key', '--clearmodifiers', 'ctrl+a')
         type_query(f'tab-find-probe-second-{third}')
         xdotool('key', '--clearmodifiers', 'ctrl+alt+Down')
-        wait_for('Find matches in the nested pane', lambda: entry() and first_named(pid, '1 of 1'))
+        wait_for('Find matches in the nested pane', lambda: entry() and has_status(pid, '1 of 1'))
         (root / f'exit-{third}').touch()
         wait_for('nested terminal exits and Find retains focus', lambda:
                  not Path(f'/proc/{third}').exists() and entry())
         type_query('x')
         wait_for('Find reports that its captured pane retired',
-                 lambda: first_named(pid, 'The search pane is no longer available'))
+                 lambda: has_status(pid, 'The search pane is no longer available'))
         xdotool('key', '--clearmodifiers', 'Escape', 'l')
         wait_for('dismissal restores the retained sibling', lambda:
                  (root / f'input-{second}').read_bytes() == b'l' and focused_pane(second))

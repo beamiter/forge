@@ -28,6 +28,7 @@ def check(root: Path) -> str:
     require(all(dev.get(key) == dep.get(key) for key in ("git", "rev", "version")), "test and runtime core pins differ")
     linux_dependencies = manifest["target"]['cfg(target_os = "linux")']["dependencies"]
     siblings = {
+        "jterm_engine": manifest["dependencies"]["jterm_engine"],
         "jterm_gtk_view": manifest["dependencies"]["jterm_gtk_view"],
         "jterm_runtime": linux_dependencies["jterm_runtime"],
     }
