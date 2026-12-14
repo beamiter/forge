@@ -1,5 +1,5 @@
 use super::{
-    developer_block, paste_feedback, paste_order::PasteOrder, DynamicColors, LiveCommitSink,
+    paste_feedback, paste_order::PasteOrder, DynamicColors, LiveCommitSink,
     OwnedPty, SelectionFeedHold, SubmissionSurface,
 };
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
 use gtk4::prelude::*;
 use jterm_gtk_view::{
     EmbeddedTerminal, FindFrame, FindMatch, FindRegion, FindSnapshot, KittyScreenRouting, Pty,
-    PtyExit, TerminalOutput, TerminalProfile, Theme, TranscriptAnchor, TranscriptView,
+    PtyExit, TerminalOutput, TerminalProfile, TranscriptAnchor, TranscriptView,
 };
 use std::{
     cell::{Cell, OnceCell},
@@ -220,7 +220,7 @@ impl SharedActiveTerminal {
             TerminalProfile::Embedded,
             links.admit,
         )?;
-        let theme = Self::theme(config, config.default_font_scale, mode);
+        let theme = SharedPane::theme(config, config.default_font_scale);
         let (widget, terminal) = EmbeddedTerminal::attach(
             runtime.handle(),
             theme.clone(),
@@ -258,27 +258,6 @@ impl SharedActiveTerminal {
             resize_error,
             mode: mode.clone(),
         }))
-    }
-
-    fn theme(config: &Config, scale: f64, mode: &TerminalMode) -> Theme {
-        let mut theme = SharedPane::theme(config, scale);
-        match mode {
-            TerminalMode::Block => {
-                theme.foreground = developer_block::terminal_foreground();
-                theme.background = developer_block::terminal_background();
-            }
-            TerminalMode::Chat => {
-                let (foreground, background, cursor) = crate::terminal::chat_terminal_colors();
-                theme.foreground = foreground;
-                theme.background = background;
-                theme.cursor = Some(jterm_gtk_view::CursorColors {
-                    foreground: config.cursor_foreground,
-                    background: cursor,
-                });
-            }
-            _ => {}
-        }
-        theme
     }
 
     pub(super) fn transcript(&self) -> Option<&TranscriptView<Transport>> {
@@ -496,7 +475,7 @@ impl SharedActiveTerminal {
     }
 
     pub(super) fn update_theme(&self, config: &Config, scale: f64) {
-        let theme = Self::theme(config, scale, &self.mode);
+        let theme = SharedPane::theme(config, scale);
         self.space_layout.set_font_description(Some(&theme.font));
         self.terminal.pane().set_theme(theme);
         self.set_history_row_limit(config.terminal_scrollback_lines as usize);

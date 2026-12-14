@@ -2332,9 +2332,6 @@ pub(crate) fn apply_finished_card_density(
     }
 }
 
-pub(super) fn chat_snapshot_foreground() -> gtk4::gdk::RGBA {
-    crate::terminal::chat_terminal_colors().0
-}
 
 fn update_context_summary(label: &gtk4::Label, segments: &[(String, String)]) {
     let text: Vec<_> = segments.iter().map(|(text, _)| text.as_str()).collect();
@@ -2997,7 +2994,7 @@ impl FinishedBlock {
         #[cfg(forge_shared_terminal)]
         let command_document = if !is_background && (precomputed.document_command || !cfg!(test)) {
             let font = crate::font::terminal_font_description(&config.font_desc, config);
-            let foreground = super::developer_block::terminal_foreground();
+            let foreground = config.foreground;
             let archive = cmd_ansi.and_then(|capture| {
                 jterm_core::screen_replay::project_bounded_command_archive(capture, &display_cmd)
             });
@@ -3028,7 +3025,7 @@ impl FinishedBlock {
                     &config.palette,
                 )
             });
-            command.set_terminal_background(super::developer_block::terminal_background());
+            command.set_terminal_background(config.background);
             command.install_links(crate::ui::shared_terminal::SharedTerminal::document_links());
             Some(command)
         } else {
@@ -3148,7 +3145,7 @@ impl FinishedBlock {
                 &document.archive,
                 crate::font::terminal_font_description(&config.font_desc, config),
                 config.default_font_scale,
-                super::developer_block::terminal_foreground(),
+                config.foreground,
                 &config.palette,
             );
             if is_background {
@@ -3156,7 +3153,7 @@ impl FinishedBlock {
                     .widget()
                     .update_property(&[gtk4::accessible::Property::Label("Background output")]);
             }
-            output.set_terminal_background(super::developer_block::terminal_background());
+            output.set_terminal_background(config.background);
             output.install_links(crate::ui::shared_terminal::SharedTerminal::document_links());
             let output = jterm_gtk_view::FinishedOutputView::new(
                 output,
@@ -4509,13 +4506,10 @@ impl FinishedBlock {
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(terminal) = &self.command_vte {
             terminal.add_css_class("developer-command-terminal");
-            super::developer_block::terminal_colors(terminal);
-            terminal.set_color_background(&RGBA::new(0.0, 0.0, 0.0, 0.0));
         }
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(terminal) = &self.output_vte {
             terminal.add_css_class("developer-output-terminal");
-            super::developer_block::terminal_colors(terminal);
         }
         if let Some(output) = self
             .output_surface()
@@ -4725,32 +4719,20 @@ impl FinishedBlock {
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(terminal) = &self.command_vte {
             terminal.add_css_class("chat-command-terminal");
-            terminal.set_color_foreground(&chat_snapshot_foreground());
             terminal.set_hexpand(false);
             let cols = super::chat::command_columns(&self.cmd_text, terminal.column_count());
             super::command_row::fit(&command, terminal, cols, &self.cmd_text);
             let rows = output_visual_row_count(&self.cmd_text, cols).max(1);
             terminal.set_size(cols, rows);
-            terminal.set_color_background(&RGBA::new(0.0, 0.0, 0.0, 0.0));
         }
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(terminal) = &self.output_vte {
             terminal.add_css_class("chat-output-terminal");
-            terminal.set_color_foreground(&chat_snapshot_foreground());
-            terminal.set_color_background(&RGBA::new(0.0, 0.0, 0.0, 0.0));
         }
         #[cfg(forge_shared_terminal)]
-        if let Some(document) = &self.command_document {
-            document.set_foreground(chat_snapshot_foreground());
-            document.set_terminal_background(crate::terminal::chat_terminal_colors().1);
+        if self.command_document.is_some() {
+            // Layout changes keep the document's configured terminal colors.
             command.set_overflow(gtk4::Overflow::Hidden);
-        }
-        #[cfg(forge_shared_terminal)]
-        if let Some(document) = &self.output_document {
-            document.text().set_foreground(chat_snapshot_foreground());
-            document
-                .text()
-                .set_terminal_background(crate::terminal::chat_terminal_colors().1);
         }
         self.content.append(&command);
         self.content.append(&result);
@@ -5535,9 +5517,6 @@ impl ActiveBlock {
         #[cfg(any(test, forge_legacy_renderer))]
         let create_legacy = || {
             let terminal = create_active_terminal(config);
-            if developer_header.is_some() {
-                super::developer_block::terminal_colors(&terminal);
-            }
             terminal.set_hexpand(true);
             terminal.set_vexpand(false);
             terminal

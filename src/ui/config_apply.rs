@@ -820,19 +820,24 @@ impl UiState {
              .bottom-bar .bb-err {{ color: rgb({err_r},{err_g},{err_b}); }}"
         );
         self.scrollbar_css.load_from_string(&css);
-        self.reference_font_css
-            .load_from_string(&super::reference_shell::role_font_css(
-                crate::font::reference_ui_role_multiplier(
-                    &config.chrome_font_size,
-                    config.chrome_font_scale,
-                    &self.window.pango_context(),
-                ),
-                crate::font::reference_content_role_multiplier(
-                    &config.font_desc,
-                    self.font_scale.get(),
-                    &self.window.pango_context(),
-                ),
-            ));
+        let mut content = super::reference_shell::role_font_css(
+            crate::font::reference_ui_role_multiplier(
+                &config.chrome_font_size,
+                config.chrome_font_scale,
+                &self.window.pango_context(),
+            ),
+            crate::font::reference_content_role_multiplier(
+                &config.font_desc,
+                self.font_scale.get(),
+                &self.window.pango_context(),
+            ),
+        );
+        content.push_str(
+            &include_str!("terminal_palette.css")
+                .replace("@PAPER@", &config.background.to_string())
+                .replace("@INK@", &config.foreground.to_string()),
+        );
+        self.reference_font_css.load_from_string(&content);
         drop(config);
         super::reference_shell::refresh_composer_control_geometry(self.window.upcast_ref());
         self.ai_panel.apply_theme_colors();

@@ -21952,13 +21952,8 @@ impl TermView {
         self.dynamic_colors.set(Default::default());
         let config = self.config.borrow();
         #[cfg(any(test, forge_legacy_renderer))]
-        let developer = self.root.has_css_class("developer-block-canvas");
-        #[cfg(any(test, forge_legacy_renderer))]
         if let Some(terminal) = &self.active_vte {
             apply_terminal_theme(terminal, &config);
-            if developer {
-                developer_block::terminal_colors(terminal);
-            }
         }
         #[cfg(forge_shared_terminal)]
         if let Some(terminal) = self.active.borrow().shared_active().cloned() {
@@ -21967,25 +21962,10 @@ impl TermView {
         }
         for block in self.finished_blocks.borrow().iter() {
             #[cfg(forge_shared_terminal)]
-            let (document_foreground, document_background) =
-                if block.widget().has_css_class("chat-pair") {
-                    (
-                        blocks::chat_snapshot_foreground(),
-                        crate::terminal::chat_terminal_colors().1,
-                    )
-                } else {
-                    (
-                        developer_block::terminal_foreground(),
-                        developer_block::terminal_background(),
-                    )
-                };
+            let (document_foreground, document_background) = (config.foreground, config.background);
             #[cfg(any(test, forge_legacy_renderer))]
             if let Some(terminal) = &block.command_vte {
                 apply_snapshot_theme_to_vte(terminal, &config);
-                if developer {
-                    developer_block::terminal_colors(terminal);
-                    terminal.set_color_background(&gtk4::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
-                }
             }
             #[cfg(forge_shared_terminal)]
             if let Some(command) = &block.command_document {
@@ -21996,9 +21976,6 @@ impl TermView {
             #[cfg(any(test, forge_legacy_renderer))]
             if let Some(terminal) = &block.output_vte {
                 apply_snapshot_theme_to_vte(terminal, &config);
-                if developer {
-                    developer_block::terminal_colors(terminal);
-                }
             }
             #[cfg(forge_shared_terminal)]
             if let Some(output) = &block.output_document {

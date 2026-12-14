@@ -11,7 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const CORE: &str = "7012bef0a4ec66827f62b1167c6b5c3a9b8c0a60";
+const CORE: &str = "fa340b281c4f09a49c36a3c3d8b0debb060f4b3b";
 const LIMIT: u64 = 1024 * 1024;
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

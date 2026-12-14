@@ -1,4 +1,5 @@
 use adw::prelude::*;
+#[cfg(any(test, forge_legacy_renderer))]
 use gtk4::gdk::RGBA;
 use gtk4::gio;
 #[cfg(any(test, forge_legacy_renderer))]
@@ -204,28 +205,6 @@ pub(crate) fn apply_terminal_theme(terminal: &Terminal, config: &Config) {
         terminal.set_font(Some(font_desc));
     });
     terminal.set_font_scale(config.default_font_scale);
-    // Chat's native VTEs live on the light reference canvas. Keep the real
-    // terminal and its configured font/ANSI palette; bind only default ink
-    // and paper to that surface so ordinary output remains legible.
-    if terminal.has_css_class("chat-live-terminal")
-        || terminal.has_css_class("chat-command-terminal")
-        || terminal.has_css_class("chat-output-terminal")
-    {
-        let (foreground, background, cursor) = chat_terminal_colors();
-        terminal.set_color_foreground(&foreground);
-        terminal.set_color_background(&background);
-        terminal.set_color_cursor(Some(&cursor));
-    }
-}
-
-pub(crate) fn chat_terminal_colors() -> (RGBA, RGBA, RGBA) {
-    // The host supplies the paper. Its RGB also supplies the ink for SGR 7.
-    let paper = jterm_core::reference_shell::color::COMPOSER.map(|byte| f32::from(byte) / 255.0);
-    (
-        RGBA::new(0.145, 0.204, 0.294, 1.0),
-        RGBA::new(paper[0], paper[1], paper[2], 0.0),
-        RGBA::new(0.325, 0.475, 0.82, 1.0),
-    )
 }
 
 #[cfg(any(test, not(all(forge_shared_terminal, target_os = "linux"))))]

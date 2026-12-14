@@ -19,6 +19,8 @@ forge 是一个面向开发工作流的原生 GTK4 终端。它默认使用 Bloc
 打开远程主机选择或配置提示，**New shell** 在新标签中打开终端。
 可用空间不足时显示精简提示。开始输入后，引导会自动消失。
 
+Shell、Block、Unified 和 Chat 使用同一套终端配色。双击可选取路径和行号、网址、命令参数或中文词段。按住第二次点击向两侧拖动，可以整词扩展或缩回选区。普通文件预览会等待双击判定，避免选词时打开侧栏。Ctrl 点击仍可直接操作。
+
 ## Agent Workspace
 
 默认左侧会话导航统一列出本地 Codex / Claude CLI、共享 API 对话和 Agent 任务；单击在中央打开真实会话。支持项目/搜索筛选、置顶、共享草稿、托管 CLI 的 Ctrl+] 断开与跨端重连，API / 原生 Agent 使用 Enter 换行、Ctrl+Enter 发送。API / 原生任务由共享 host 托管，关闭视图不重发请求；会话详情提供精确历史搜索、版本化 Context、审阅后新建 handoff、Changes / Run 证据和显式依赖队列。详见 [Agent Workspace 使用与架构](docs/AGENT_WORKSPACE.md)。
@@ -47,7 +49,7 @@ forge 是一个面向开发工作流的原生 GTK4 终端。它默认使用 Bloc
 - SSH 主机选择、连接复用与自动重连
 - JWM 远程桌面会话、授权来源切换和性能状态
 - 可选多 provider AI、可搜索和归档的多会话 Chats 库，以及绑定当前 Block pane 的原生 Shell Agent；每条候选命令均可编辑且需单独批准
-- 配置热重载、可覆盖的应用动作快捷键、8 套内置主题
+- 配置热重载、可覆盖的应用动作快捷键、四种终端模式共用同一套主题与 ANSI 配色，保留 `default`（`dark` 的别名）和 `gruvbox-light`
 - CJK 输入法和 Unicode 安全的搜索/通知显示
 
 分屏继承当前窗格的终端视图，并可继续嵌套。每个可见 pane 都独立拥有并清理其进程，关闭 pane、标签或窗口前会统一检查前台任务。
@@ -277,6 +279,10 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 
 在设置的 **New tab · Ctrl+Shift+T** 中选择 Shell、Block、Unified 或 Chat。
 点击顶栏的其他模式会在当前目录新建标签，原会话和默认设置保持不变。
+命令面板提供 **New Shell tab**、**New Block tab**、**New Unified tab**、**New Chat tab**，
+每次新建本地标签页，包括当前已选中的模式。它们保留已保存的默认模式。
+可通过 `[keybindings]` 中的 `new_shell_tab`、`new_block_tab`、`new_unified_tab`、`new_chat_tab`
+配置快捷键，默认均未绑定。安全模式禁用这些请求。
 `terminal_mode` 和 `--mode` 支持 `shell`、`block`、`unified`、`chat`，也兼容旧写法 `vte`。
 
 Linux 发行包的普通 Shell、Block、Chat 和 Unified 窗格使用共享终端。

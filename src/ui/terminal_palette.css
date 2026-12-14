@@ -1,0 +1,44 @@
+/* Terminal text views, completed records and the prompt share the same
+   background. Preserve semantic badges and the surrounding window skin. */
+.reference-shell .term-view-root,
+.reference-shell .developer-block-canvas,
+.reference-shell .block-scroll,
+.reference-shell .block-list,
+.reference-shell .chat-canvas,
+.reference-shell .chat-dock,
+.reference-shell .developer-card-body,
+.reference-shell .developer-command-output,
+.reference-shell .developer-block-canvas .block-active {
+  background: @PAPER@;
+  color: @INK@;
+  border-color: alpha(@INK@, 0.22);
+}
+.reference-shell .term-chat-root .chat-command,
+.reference-shell .developer-command-header {
+  background: mix(@PAPER@, @INK@, 0.06);
+  color: @INK@;
+  border-color: alpha(@INK@, 0.2);
+}
+.reference-shell .term-chat-root .chat-result,
+.reference-shell .developer-command-elapsed,
+.reference-shell .developer-output-gutter,
+.reference-shell .developer-running-command { color: @INK@; }
+.reference-shell .block-scroll scrollbar slider { background: alpha(@INK@, 0.36); }
+.reference-shell .block-scroll scrollbar slider:hover { background: alpha(@INK@, 0.60); }
+.reference-shell .reference-canvas-header {
+  background: mix(@PAPER@, @INK@, 0.04);
+  border-color: alpha(@INK@, 0.18);
+  color: @INK@;
+}
+.reference-shell .reference-canvas-header .reference-canvas-title,
+.reference-shell .reference-canvas-header .reference-canvas-subtitle,
+.reference-shell .chat-result .reference-message-author,
+.reference-shell .chat-result .reference-role-header,
+.reference-shell .reference-canvas-header button { color: @INK@; }
+.reference-shell .reference-canvas-header button:hover,
+.reference-shell .reference-canvas-header button:checked { background: alpha(@INK@, 0.12); }
+.reference-shell .term-chat-root .chat-meta-chip {
+  color: @INK@;
+  background: alpha(@INK@, 0.07);
+  border-color: alpha(@INK@, 0.18);
+}

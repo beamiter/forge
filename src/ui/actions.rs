@@ -271,6 +271,22 @@ impl UiState {
                 let owner = self.current_term_view().map(|view| Rc::downgrade(&view));
                 self.review_command_output_for(&owner, action);
             }
+            Action::NewShellTab
+            | Action::NewBlockTab
+            | Action::NewUnifiedTab
+            | Action::NewChatTab => {
+                if std::env::var_os("FORGE_SAFE_MODE").is_none() {
+                    let working_directory = self.current_local_pane_directory();
+                    let startup = self.config.borrow().startup_commands.clone();
+                    self.add_new_tab_in_mode(
+                        working_directory,
+                        None,
+                        None,
+                        crate::terminal::InitialCommands::from_config(startup.as_deref()),
+                        action.new_tab_mode().expect("explicit tab mode"),
+                    );
+                }
+            }
             Action::NewTab => {
                 log::info!("New tab");
                 let working_directory = self

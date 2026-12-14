@@ -574,13 +574,19 @@ impl UiState {
         default_mode: PaletteMode,
         snapshot: &PaletteSnapshot,
     ) -> Vec<Entry> {
-        crate::palette::gather(
+        let mut entries = crate::palette::gather(
             &Query::parse(raw_query, default_mode),
             &self.keybinding_map.borrow(),
             &snapshot.history,
             &snapshot.workflows,
             100,
-        )
+        );
+        if std::env::var_os("FORGE_SAFE_MODE").is_some() {
+            entries.retain(|entry| {
+                !matches!(&entry.accept, Accept::Action(action) if !action.available_in_safe_mode())
+            });
+        }
+        entries
     }
 
     /// Render a workflow and insert it for review.
