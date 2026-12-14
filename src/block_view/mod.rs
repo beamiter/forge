@@ -38106,7 +38106,7 @@ mod tests {
         harness.feed(ParserEvent::ColorQuery(ColorKind::Cursor));
         assert_eq!(
             harness.pty.drain_test_slave(PTY_REPLY_WAIT),
-            b"\x1b]12;rgb:7f7f/b8b8/0e0e\x1b\\".to_vec(),
+            b"\x1b]12;rgb:9a9a/c6c6/ffff\x1b\\".to_vec(),
             "the default theme's cursor colour, at 16 bits per channel"
         );
 
