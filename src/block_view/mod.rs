@@ -16536,7 +16536,9 @@ impl TermView {
         scroll_overlay.add_overlay(&jump_fab);
         let block_onboarding = BlockOnboarding::attach(
             &scroll_overlay,
-            matches!(mode, crate::config::TerminalMode::Block) && !direct_cli,
+            matches!(mode, crate::config::TerminalMode::Block)
+                && !direct_cli
+                && initial_commands.is_empty(),
         );
         let chat_presentation = if chat_mode {
             Some(Rc::new(chat::ChatPresentation::new(
@@ -38860,8 +38862,27 @@ mod incremental_find_tests;
 mod font_sync_tests;
 
 impl TermView {
-    /// Share the same mutable map as key dispatch; menu rebuilds see reloads.
-    pub(crate) fn set_menu_keybindings(&self, map: Rc<RefCell<crate::keybindings::KeybindingMap>>) {
+    pub(crate) fn sync_welcome_shortcuts(&self, map: &crate::keybindings::KeybindingMap) {
+        self.block_onboarding.sync_shortcuts(map);
+    }
+
+    /// Use the live dispatch map for the launcher and each rebuilt context menu.
+    pub(crate) fn set_menu_keybindings(
+        self: &Rc<Self>,
+        map: Rc<RefCell<crate::keybindings::KeybindingMap>>,
+    ) {
+        let weak = Rc::downgrade(self);
+        self.block_onboarding.install_welcome(
+            &map.borrow(),
+            move || {
+                if let Some(view) = weak.upgrade() {
+                    view.grab_focus();
+                }
+            },
+            |button, action| {
+                crate::ui::reference_shell::trigger_existing_action(button.upcast_ref(), action)
+            },
+        );
         *self.menu_keybindings.borrow_mut() = Some(map);
     }
 }

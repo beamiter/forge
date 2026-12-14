@@ -9,14 +9,55 @@ use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-pub(crate) const BLOCK_ONBOARDING_ACCESSIBLE_LABEL: &str =
-    "Finished commands become reusable cards here. \
-Click a card header to select it. Right-click a card for more actions. \
-Press Control+Shift+G to search.";
+use crate::keybindings::{Action, KeybindingMap};
 
-const TITLE: &str = "Finished commands become reusable cards here.";
-const BODY: &str =
-    "Click a card header to select · Right-click for more actions · Ctrl+Shift+G to search";
+const TITLE: &str = "Run a command to get started";
+const BODY: &str = "Select a finished command to reuse it. Right-click for actions.";
+pub(crate) const BLOCK_ONBOARDING_ACCESSIBLE_LABEL: &str =
+    "Run a command to get started. Select a finished command to reuse it. Right-click for actions.";
+
+struct Welcome {
+    layer: gtk4::Box,
+    panel: gtk4::Box,
+    shortcuts: gtk4::Box,
+    observer: gtk4::DrawingArea,
+    collapsed: Cell<bool>,
+}
+
+impl Welcome {
+    fn sync_shortcuts(&self, map: &KeybindingMap) {
+        while let Some(child) = self.shortcuts.first_child() {
+            self.shortcuts.remove(&child);
+        }
+        for (action, title) in [
+            (Action::NewTab, "New shell"),
+            (Action::ToggleCommandPalette, "Command palette"),
+            (Action::SplitHorizontal, "Split pane"),
+        ] {
+            let keys = map.menu_binding_display(&action);
+            let Some(first) = keys.split(" / ").next().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let pair = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let key = gtk4::Label::new(Some(first));
+            key.add_css_class("entry-key");
+            pair.append(&key);
+            pair.append(&gtk4::Label::new(Some(title)));
+            self.shortcuts.append(&pair);
+        }
+        self.shortcuts
+            .set_visible(self.shortcuts.first_child().is_some());
+    }
+
+    fn fits(&self) -> bool {
+        let (width, height) = (self.observer.width(), self.observer.height());
+        !self.collapsed.get()
+            && width >= 500
+            && height >= 280
+            && self.panel.measure(gtk4::Orientation::Horizontal, -1).1 + 32 <= width
+            && self.panel.measure(gtk4::Orientation::Vertical, -1).1 + 16 <= height
+    }
+}
 
 /// A pane-local, one-way lifecycle for the empty-state card.
 ///
@@ -101,6 +142,7 @@ fn should_show_onboarding(
 }
 
 struct BlockOnboardingInner {
+    welcome: std::cell::OnceCell<Welcome>,
     card: gtk4::Box,
     phase: Cell<BlockOnboardingPhase>,
     surface_suspended: Cell<bool>,
@@ -116,11 +158,22 @@ impl BlockOnboardingInner {
             };
             widget.is_visible() && widget.parent().as_ref() == Some(&parent)
         });
-        self.card.set_visible(should_show_onboarding(
+        let eligible = should_show_onboarding(
             self.phase.get(),
             self.surface_suspended.get(),
             visible_notice,
-        ));
+        );
+        let expanded = eligible && self.welcome.get().is_some_and(Welcome::fits);
+        if let Some(welcome) = self.welcome.get() {
+            welcome.layer.set_visible(expanded);
+            if self.phase.get() == BlockOnboardingPhase::Dismissed || welcome.collapsed.get() {
+                welcome.observer.set_visible(false);
+            }
+            welcome
+                .observer
+                .set_opacity(if expanded { 1.0 } else { 0.0 });
+        }
+        self.card.set_visible(eligible && !expanded);
     }
 }
 
@@ -153,10 +206,118 @@ impl BlockOnboarding {
         Self {
             inner: Rc::new(BlockOnboardingInner {
                 card,
+                welcome: std::cell::OnceCell::new(),
                 phase: Cell::new(phase),
                 surface_suspended: Cell::new(false),
                 inline_notices: RefCell::new(Vec::new()),
             }),
+        }
+    }
+
+    /// Install a separate non-measuring layer. The compact status remains
+    /// pointer-transparent and the live prompt keeps the keyboard throughout.
+    pub(super) fn install_welcome(
+        &self,
+        map: &KeybindingMap,
+        focus: impl Fn() + 'static,
+        dispatch: impl Fn(&gtk4::Button, Action) + 'static,
+    ) {
+        if self.inner.welcome.get().is_some() {
+            self.sync_shortcuts(map);
+            return;
+        }
+        let Some(overlay) = self.inner.card.parent().and_downcast::<gtk4::Overlay>() else {
+            return;
+        };
+        let panel = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        panel.add_css_class("terminal-entry");
+        // Keep the inner panel measurable even while its wrapper is hidden.
+        let layer = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        layer.set_halign(gtk4::Align::Center);
+        layer.set_valign(gtk4::Align::Center);
+        layer.append(&panel);
+        let symbol = gtk4::Label::new(Some(">_"));
+        symbol.set_accessible_role(gtk4::AccessibleRole::Presentation);
+        symbol.add_css_class("entry-symbol");
+        symbol.set_halign(gtk4::Align::Center);
+        panel.append(&symbol);
+        let title = gtk4::Label::new(Some("Start a terminal session"));
+        title.add_css_class("entry-title");
+        panel.append(&title);
+        let description = gtk4::Label::new(Some(
+            "Type below to use the current shell, open a new one,\nor connect to an SSH host.",
+        ));
+        description.set_justify(gtk4::Justification::Center);
+        description.add_css_class("entry-description");
+        panel.append(&description);
+        let actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        actions.set_halign(gtk4::Align::Center);
+        let use_shell = gtk4::Button::with_label("Use this shell");
+        use_shell.add_css_class("entry-primary");
+        use_shell.set_focus_on_click(false);
+        let weak = Rc::downgrade(&self.inner);
+        use_shell.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                if let Some(welcome) = inner.welcome.get() {
+                    welcome.collapsed.set(true);
+                }
+                inner.sync_visibility();
+                focus();
+            }
+        });
+        actions.append(&use_shell);
+        let dispatch = Rc::new(dispatch);
+        for (caption, action) in [
+            ("Connect over SSH", Action::ShowRemotePicker),
+            ("New shell", Action::NewTab),
+        ] {
+            let button = gtk4::Button::with_label(caption);
+            button.set_focus_on_click(false);
+            let dispatch = dispatch.clone();
+            button.connect_clicked(move |button| dispatch(button, action));
+            actions.append(&button);
+        }
+        panel.append(&actions);
+        let shortcuts = gtk4::Box::new(gtk4::Orientation::Horizontal, 18);
+        shortcuts.add_css_class("entry-shortcuts");
+        shortcuts.set_halign(gtk4::Align::Center);
+        panel.append(&shortcuts);
+
+        let welcome = self.inner.welcome.get_or_init(|| {
+            let observer = gtk4::DrawingArea::new();
+            observer.add_css_class("entry-glow");
+            observer.set_can_target(false);
+            let weak = Rc::downgrade(&self.inner);
+            observer.connect_resize(move |_, _, _| {
+                // Reflow the sibling overlays outside the allocation pass.
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.sync_visibility();
+                    }
+                });
+            });
+            overlay.add_overlay(&observer);
+            overlay.set_measure_overlay(&observer, false);
+            overlay.add_overlay(&layer);
+            overlay.set_measure_overlay(&layer, false);
+            overlay.set_clip_overlay(&layer, true);
+            Welcome {
+                layer,
+                panel,
+                shortcuts,
+                observer,
+                collapsed: Cell::default(),
+            }
+        });
+        welcome.sync_shortcuts(map);
+        self.sync_visibility();
+    }
+
+    pub(super) fn sync_shortcuts(&self, map: &KeybindingMap) {
+        if let Some(welcome) = self.inner.welcome.get() {
+            welcome.sync_shortcuts(map);
+            self.sync_visibility();
         }
     }
 
@@ -303,6 +464,68 @@ fn build_card() -> gtk4::Box {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires DISPLAY"]
+    fn welcome_keeps_the_prompt_live_and_respects_history_and_input() {
+        gtk4::init().expect("GTK display");
+        let overlay = gtk4::Overlay::new();
+        overlay.set_child(Some(&gtk4::Box::new(gtk4::Orientation::Vertical, 0)));
+        let entry = BlockOnboarding::attach(&overlay, true);
+        let focused = Rc::new(Cell::new(false));
+        let target = focused.clone();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let received = events.clone();
+        entry.install_welcome(
+            &KeybindingMap::from_defaults(),
+            move || target.set(true),
+            move |_, action| received.borrow_mut().push(action),
+        );
+        let welcome = entry.inner.welcome.get().unwrap();
+        assert!(!overlay.is_measure_overlay(&welcome.layer));
+        assert!(!welcome.layer.is_visible());
+        let window = gtk4::Window::builder()
+            .default_width(900)
+            .default_height(450)
+            .child(&overlay)
+            .build();
+        window.present();
+        entry.history_resolved(false);
+        let main = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !welcome.layer.is_mapped() && std::time::Instant::now() < deadline {
+            while main.pending() {
+                main.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(welcome.layer.is_mapped());
+        assert!(!entry.inner.card.is_visible());
+        assert!(events.borrow().is_empty());
+        entry.set_surface_suspended(true);
+        assert!(!welcome.layer.is_visible());
+        entry.set_surface_suspended(false);
+        assert!(welcome.layer.is_visible());
+        let actions = welcome.shortcuts.prev_sibling().unwrap();
+        let focus = actions
+            .first_child()
+            .and_downcast::<gtk4::Button>()
+            .unwrap();
+        let ssh = focus.next_sibling().and_downcast::<gtk4::Button>().unwrap();
+        let new = ssh.next_sibling().and_downcast::<gtk4::Button>().unwrap();
+        ssh.emit_clicked();
+        new.emit_clicked();
+        assert_eq!(*events.borrow(), [Action::ShowRemotePicker, Action::NewTab]);
+        focus.emit_clicked();
+        assert!(focused.get());
+        assert!(!welcome.layer.is_visible());
+        assert!(entry.inner.card.is_visible());
+        entry.human_input_observed();
+        entry.history_resolved(false);
+        assert!(!welcome.layer.is_visible());
+        assert!(!entry.inner.card.is_visible());
+        window.close();
+    }
 
     #[test]
     fn block_onboarding_state_is_block_only_and_one_way() {

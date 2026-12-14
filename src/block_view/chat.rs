@@ -612,11 +612,14 @@ impl ChatPresentation {
             None
         };
         let terminal = active.focus_widget().downgrade();
-        let (controls, status) = crate::ui::reference_shell::composer_controls(move || {
-            if let Some(terminal) = terminal.upgrade() {
-                terminal.grab_focus();
-            }
-        });
+        let (controls, status) = crate::ui::reference_shell::composer_controls(
+            root.has_css_class("developer-docked-input"),
+            move || {
+                if let Some(terminal) = terminal.upgrade() {
+                    terminal.grab_focus();
+                }
+            },
+        );
         let stop = gtk4::Button::from_icon_name("process-stop-symbolic");
         let stop_icon =
             crate::ui::reference_shell::vector_icon(jterm_core::reference_icons::Icon::Close, 12);

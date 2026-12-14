@@ -1,7 +1,7 @@
 .reference-shell { background: @TITLEBAR@; color: #d9e4f5; font-family: "DejaVu Sans", sans-serif; }
 window.reference-shell.csd { border: 0; padding: 0; margin: 0; outline: none; border-radius: 0; box-shadow: none; }
 window.reference-shell decoration { border: 0; padding: 0; margin: 0; border-radius: 0; box-shadow: none; }
-.reference-shell .reference-titlebar { padding: 0; min-height: @TITLEBAR_HEIGHT@px; background: @TITLEBAR@; color: #d9e4f5; }
+.reference-shell .reference-titlebar { padding: 0; min-height: @TITLEBAR_HEIGHT@px; background: #141f30; color: #e6edf7; }
 .reference-shell .reference-toolbar { padding: 0 10px; min-height: @TITLEBAR_HEIGHT@px; }
 .reference-shell .reference-toolbar button { color: #c5d1e5; min-height: 26px; min-width: 22px; padding: 0 5px; border-radius: 7px; transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease; }
 .reference-shell .reference-toolbar button:not(:disabled):hover { background: #223452; color: #e8f0ff; }
@@ -15,21 +15,21 @@ window.reference-shell decoration { border: 0; padding: 0; margin: 0; border-rad
 .reference-shell .reference-inspector-drawer { box-shadow: -6px 0 18px alpha(#030914,.25); }
 .reference-shell .reference-product { font-size: 12px; font-weight: 700; margin: 0 10px 0 4px; }
 .reference-shell .reference-toolbar-path { font-size: 10px; color: #a7b8d3; }
-.reference-shell .reference-search { border: 1px solid #303d54; background: #192437; margin: 0; padding: 0 8px; min-height: @SEARCH_INNER_HEIGHT@px; border-radius: 7px; color: #a9bad2; transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, color 120ms ease; }
+.reference-shell .reference-search { border: 1px solid #2b3c55; background: #0e1625; margin: 0; padding: 0 8px; min-height: @SEARCH_INNER_HEIGHT@px; border-radius: 7px; color: #a9bad2; transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, color 120ms ease; }
 .reference-shell .reference-search:hover { background: #1f2e47; border-color: #425678; color: #c7d6ed; }
 .reference-shell .reference-search:active { background: #162235; border-color: #4e6996; }
 .reference-shell .reference-search:focus-visible { border-color: @ACCENT@; box-shadow: 0 0 0 2px alpha(@ACCENT@, .28); }
 .reference-shell .reference-shortcut { font-size: 9px; background: #273349; color: #a9bbd7; padding: 2px 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px alpha(#7d91ae, .22); }
-.reference-shell .reference-mode-switch { border-radius: 7px; background: #172338; padding: 0; }
+.reference-shell .reference-mode-switch { border-radius: 7px; background: #212e43; padding: 0; }
 .reference-shell .reference-mode-switch button { font-size: 10px; min-width: @MODE_MIN_WIDTH@px; min-height: @MODE_HEIGHT@px; padding: 0; border-width: 0; transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease; }
 .reference-shell .reference-mode-switch button:not(:checked):hover { background: #24364f; color: #dce7fa; }
 .reference-shell .reference-mode-switch button:not(:checked):active { background: #1c2c44; }
-.reference-shell .reference-mode-switch button:checked { background: @ACCENT@; color: white; border-color: transparent; box-shadow: 0 0 6px alpha(@ACCENT@,.22); }
+.reference-shell .reference-mode-switch button:checked { background: #4569cf; color: white; border-color: transparent; box-shadow: none; }
 .reference-shell .reference-mode-switch button:checked:hover { background: shade(@ACCENT@,1.08); }
 .reference-shell .reference-mode-switch button:checked:active { background: shade(@ACCENT@,.92); }
 .reference-shell .reference-mode-switch button:disabled { color: #90a0b9; background: #1d2b41; box-shadow: none; }
 .reference-shell .reference-mode-switch button:checked:disabled { color: #d5e0f4; background: alpha(@ACCENT@,.5); }
-.reference-shell .reference-rail { background: @RAIL@; border-right: 1px solid #253247; padding: 12px @RAIL_PADDING_X@px 8px; min-width: 34px; }
+.reference-shell .reference-rail { background: #0b1321; border-right: 1px solid #253247; padding: 10px @RAIL_PADDING_X@px 8px; min-width: 34px; }
 .reference-shell .reference-rail button { min-width: 32px; min-height: 32px; padding: 0; color: #8a9dbb; border-radius: 8px; transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease; }
 .reference-shell .reference-rail button:not(:disabled):hover { background: #1f3154; color: #b4cdfa; }
 .reference-shell .reference-rail button:checked { background: #273d70; color: #d5e4ff; box-shadow: inset 2px 0 #6b97f0; }
@@ -38,7 +38,7 @@ window.reference-shell decoration { border: 0; padding: 0; margin: 0; border-rad
 .reference-shell .reference-rail button:disabled { color: #546684; background: transparent; opacity: .72; }
 .reference-shell .reference-profile { min-width: 26px; min-height: 26px; padding: 0; font-size: 11px; color: #cedaf0; border: 1px solid @PROFILE_BORDER@; background: @PROFILE_BACKGROUND@; border-radius: 14px; font-weight: 600; transition: background-color 120ms ease, border-color 120ms ease; }
 .reference-shell .reference-profile:hover { border-color: #5b78ad; background: #273b5e; }
-.reference-shell .reference-navigation { min-width: @NAVIGATION_CONTENT_MIN@px; padding: 16px 14px 0; background: @NAVIGATION@; color: #bac9e1; border-right: 1px solid #2c394f; }
+.reference-shell .reference-navigation { min-width: @NAVIGATION_CONTENT_MIN@px; padding: 12px 14px 0; background: @NAVIGATION@; color: #bac9e1; border-right: 1px solid #2c394f; }
 .reference-shell .reference-section-label { color: #7d91ae; font-size: 8px; font-weight: 700; letter-spacing: 1px; margin: 0 0 9px; }
 .reference-shell .reference-workspace-selector { min-height: 31px; min-width: 0; padding: 0 8px; margin-bottom: 0; color: #c6d4eb; background: #23324a; border: 1px solid #35445e; border-radius: 8px; font-size: 10px; transition: background-color 120ms ease, border-color 120ms ease; }
 .reference-shell .reference-workspace-selector:hover { background: #293c58; border-color: #465b7d; }
@@ -315,8 +315,10 @@ window.forge-window.reference-shell .reference-navigation label.reference-recent
 window.forge-window.reference-shell .reference-navigation label.reference-recent-detail,
 window.forge-window.reference-shell .reference-navigation label.reference-recent-time,
 window.forge-window.reference-shell .reference-navigation label.reference-space-description { font-size: 8px; color: #788fae; }
-window.forge-window.reference-shell .reference-search label { font-family: "DejaVu Sans", sans-serif; font-size: 10px; }
-window.forge-window.reference-shell .reference-search label.reference-shortcut { font-size: 9px; }
+window.forge-window.reference-shell .reference-toolbar label.reference-product { font-size: 16px; font-weight: 700; }
+window.forge-window.reference-shell .reference-mode-switch button label { font-size: 12px; font-weight: 600; }
+window.forge-window.reference-shell .reference-search label { font-family: "DejaVu Sans", sans-serif; font-size: 12px; font-weight: 400; color: #a4b5cd; }
+window.forge-window.reference-shell .reference-search label.reference-shortcut { font-family: monospace; font-size: 11px; background: #141f30; margin: 4px 0; padding: 0 6px; }
 .reference-shell .reference-rich-inspector .reference-section-label { margin: 0; min-height: 10px; }
 window.forge-window.reference-shell .reference-role-header label.reference-message-author { font-size: 12px; color: #28344c; font-weight: 700; }
 .reference-shell .chat-controls button.flat, .reference-shell .chat-controls menubutton,
@@ -756,4 +758,34 @@ window.forge-window.reference-shell .reference-inspector .local-preview label.lo
     linear-gradient(-45deg, transparent 75%, #253244 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.entry-glow { background: radial-gradient(ellipse at center, rgba(112, 165, 244, .115), transparent 70%); }
+
+/* A live prompt stays below both the session chooser and its compact hint. */
+.terminal-entry { font-family: "DejaVu Sans", sans-serif; color: #e6edf7; }
+.terminal-entry label.entry-symbol {
+  min-width: 56px; min-height: 56px; margin-bottom: 14px;
+  border: 1px solid #5779b0; border-radius: 15px;
+  background: linear-gradient(150deg, #243551, #162133);
+  box-shadow: 0 8px 28px rgba(112, 161, 245, .16);
+  color: #85afff; font-family: monospace; font-size: 21px; font-weight: bold;
+}
+.terminal-entry label.entry-title { font-size: 21px; font-weight: 700; color: #e6edf7; }
+.terminal-entry label.entry-description { margin: 9px 0 18px; font-size: 14px; color: #a4b5cd; }
+.terminal-entry button {
+  min-height: 32px; padding: 0 14px; background: #2c394e;
+  border: 1px solid #344762; border-radius: 9px; color: #e6edf7;
+  box-shadow: none;
+}
+.terminal-entry button label { font-size: 13px; font-weight: 600; color: inherit; }
+.terminal-entry button.entry-primary { color: #85afff; background: #1e304b; border-color: #5779b0; }
+.terminal-entry button:hover { background: #354c70; border-color: #7095cd; }
+.terminal-entry button:active { background: #243958; }
+.terminal-entry button:focus-visible { outline: 2px solid #85afff; outline-offset: 2px; }
+.terminal-entry .entry-shortcuts { margin-top: 22px; padding-top: 16px; border-top: 1px solid #25354d; }
+.terminal-entry .entry-shortcuts label { font-size: 12px; color: #a4b5cd; }
+.terminal-entry .entry-shortcuts label.entry-key {
+  padding: 1px 6px; font-family: monospace; font-size: 11px;
+  border-radius: 4px; border: 1px solid #2b3c55; background: #141f30;
 }

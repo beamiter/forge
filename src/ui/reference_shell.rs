@@ -918,7 +918,10 @@ fn tool_menu_row(icon: &str, name: &str, detail: &str) -> gtk4::Button {
 
 /// One native tool strip for both presentations. Callers retain the only
 /// input owner and append their existing, generation-bound send/stop controls.
-pub(crate) fn composer_controls(on_terminal: impl Fn() + 'static) -> (gtk4::Box, gtk4::Label) {
+pub(crate) fn composer_controls(
+    block: bool,
+    on_terminal: impl Fn() + 'static,
+) -> (gtk4::Box, gtk4::Label) {
     let on_terminal: Rc<dyn Fn()> = Rc::new(on_terminal);
     let controls = gtk4::Box::new(Orientation::Horizontal, 0);
     controls.add_css_class("chat-controls");
@@ -930,16 +933,18 @@ pub(crate) fn composer_controls(on_terminal: impl Fn() + 'static) -> (gtk4::Box,
     controls.set_vexpand(true);
     let group = gtk4::Box::new(Orientation::Horizontal, token::METADATA_GAP as i32);
     group.add_css_class("reference-composer-left-group");
-    for (key, title) in [
-        ("plus", ""),
-        ("attach", "Attach"),
-        ("image", "Image"),
-        ("code", "Code"),
-    ] {
-        let tool = unavailable_tool(key, title);
-        tool.add_css_class(&format!("reference-composer-{key}"));
-        tool.add_css_class("reference-sized-control");
-        group.append(&tool);
+    if !block {
+        for (key, title) in [
+            ("plus", ""),
+            ("attach", "Attach"),
+            ("image", "Image"),
+            ("code", "Code"),
+        ] {
+            let tool = unavailable_tool(key, title);
+            tool.add_css_class(&format!("reference-composer-{key}"));
+            tool.add_css_class("reference-sized-control");
+            group.append(&tool);
+        }
     }
     let terminal = gtk4::Button::new();
     terminal.set_child(Some(&composer_icon_label("terminal", "Terminal")));
@@ -1036,15 +1041,17 @@ pub(crate) fn composer_controls(on_terminal: impl Fn() + 'static) -> (gtk4::Box,
     fill.set_width_request(token::METADATA_GAP as i32);
     fill.set_hexpand(true);
     controls.append(&fill);
-    let model = disabled(
-        token::MODEL_UNAVAILABLE_LABEL,
-        "No agent model is selected for this shell conversation",
-    );
-    model.add_css_class("reference-model-selector");
-    model.add_css_class("reference-sized-control");
-    model.set_width_request(token::COMPOSER_MODEL_MIN_WIDTH as i32);
-    model.set_margin_end(token::METADATA_GAP as i32);
-    controls.append(&model);
+    if !block {
+        let model = disabled(
+            token::MODEL_UNAVAILABLE_LABEL,
+            "No agent model is selected for this shell conversation",
+        );
+        model.add_css_class("reference-model-selector");
+        model.add_css_class("reference-sized-control");
+        model.set_width_request(token::COMPOSER_MODEL_MIN_WIDTH as i32);
+        model.set_margin_end(token::METADATA_GAP as i32);
+        controls.append(&model);
+    }
     let status = label("Shell", "chat-input-hint");
     status.set_width_chars(1);
     status.set_max_width_chars(12);
@@ -1303,11 +1310,7 @@ pub(super) fn sync_palette_shortcut(ui: &UiState) {
     if let Some(hint) =
         widget_with_class_any(root, "reference-palette-shortcut").and_downcast::<gtk4::Label>()
     {
-        hint.set_text(if shortcut == "Ctrl+Shift+P" {
-            "Ctrl ⇧ P"
-        } else {
-            &shortcut
-        });
+        hint.set_text(&shortcut);
         hint.set_visible(!shortcut.is_empty());
     }
 
@@ -2061,7 +2064,7 @@ pub(crate) fn install(
     if let Some(center) = ui.ai_paned.start_child().and_downcast::<gtk4::Box>() {
         let footer = legacy_tools_footer.clone();
         let ui_for_terminal = Rc::downgrade(ui);
-        let (actions, _) = composer_controls(move || {
+        let (actions, _) = composer_controls(false, move || {
             if let Some(ui) = ui_for_terminal.upgrade() {
                 ui.focus_current_terminal();
             }
@@ -2145,7 +2148,9 @@ pub(crate) fn install(
     toolbar.append(&path);
     let search = gtk4::Box::new(Orientation::Horizontal, 8);
     search.append(&vector_icon(jterm_core::reference_icons::Icon::Search, 16));
-    let search_label = label("Search commands…", "reference-muted");
+    let search_label = label("Search commands, files, sessions…", "reference-muted");
+    search_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    search_label.set_width_chars(1);
     search_label.set_hexpand(true);
     search.append(&search_label);
     let shortcut = label("", "reference-shortcut");
@@ -2156,11 +2161,11 @@ pub(crate) fn install(
     palette.set_child(Some(&search));
     palette.add_css_class("reference-search");
     palette.set_hexpand(false);
-    palette.set_width_request(token::SEARCH_WIDTH as i32);
+    palette.set_width_request(440);
     palette.set_height_request(token::SEARCH_HEIGHT as i32);
     palette.set_halign(gtk4::Align::Center);
     palette.set_valign(gtk4::Align::Start);
-    palette.set_margin_start((token::SEARCH_CENTER_OFFSET * 2.0) as i32);
+    palette.set_margin_start(0);
     palette.set_margin_top(token::SEARCH_TOP as i32);
     top.add_overlay(palette);
     top.set_measure_overlay(palette, false);
@@ -2335,8 +2340,6 @@ pub(crate) fn install(
     {
         switcher.set_visible(!jterm_core::reference_conversation::fixture_enabled());
     }
-    let section = label("WORKSPACE", "reference-section-label");
-    ui.sidebar.prepend(&section);
     let workspace = gtk4::MenuButton::new();
     workspace.set_always_show_arrow(false);
     let workspace_slots = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -2452,7 +2455,7 @@ pub(crate) fn install(
         });
         workspace_list.append(&new_terminal);
     });
-    ui.sidebar.insert_child_after(&workspace, Some(&section));
+    ui.sidebar.prepend(&workspace);
     let navigation = gtk4::Box::new(Orientation::Vertical, token::NAVIGATION_ROW_GAP as i32);
     navigation.add_css_class("reference-navigation-links");
     for (index, (key, title)) in jterm_core::reference_conversation::NAVIGATION
@@ -2982,8 +2985,8 @@ pub(crate) fn install(
         let layout = super::sidebar_resize::layout(width as f32, height as f32 + token::TITLEBAR_HEIGHT,
             if ui.config.borrow().sidebar_visible { navigation_width as f32 } else { 0.0 },
             if chrome_for_resize.requested.get() == Some(false) { 0.0 } else { inspector_width as f32 });
-        path_for_resize.set_visible(layout.inspector.is_some());
-        let (visible_palette, hidden_palette) = if width >= 1024 {
+        path_for_resize.set_visible(width >= 1560 && layout.inspector.is_some());
+        let (visible_palette, hidden_palette) = if width >= 920 {
             (&palette_for_resize, &compact_palette_for_resize)
         } else {
             (&compact_palette_for_resize, &palette_for_resize)
@@ -3034,7 +3037,7 @@ pub(crate) fn install(
         if let Some(dialog) = ui.command_palette_dialog.borrow().as_ref() {
             super::command_palette::fit_palette_width(dialog, width);
         }
-        palette_for_resize.set_width_request(if layout.inspector.is_some() { token::SEARCH_WIDTH as i32 } else { 180 });
+        palette_for_resize.set_width_request((width - 560).clamp(280, 440));
         chrome_for_resize.sync(&ui, width, height);
         if let Some(destination) = std::env::var_os("FORGE_REFERENCE_GEOMETRY") {
             let ui = Rc::downgrade(&ui);

@@ -38,7 +38,7 @@ window.forge-window.reference-shell .developer-block-canvas .block-output-scroll
 window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar slider:hover { min-width:6px; background-color:alpha(#91a4bf,.54); }
 window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar slider:active { min-width:6px; background-color:#6b97f0; }
 window.forge-window.reference-shell .developer-block-canvas .block-active { margin:0; padding:0; background:#0e1621; border:1px solid #293c57; border-radius:10px; outline:0; box-shadow:none; transition:border-color 140ms ease, box-shadow 140ms ease; }
-window.forge-window.reference-shell .reference-developer-active .reference-canvas-header { background:#101c30; border-color:#293c57; color:#d5deec; }
+window.forge-window.reference-shell .reference-developer-active .reference-canvas-header { background:#141f30; border-color:#293c57; color:#d5deec; }
 window.forge-window.reference-shell .reference-developer-active .reference-canvas-title { color:#d5deec; }
 window.forge-window.reference-shell .reference-developer-active .reference-canvas-subtitle { color:#91a4bf; }
 window.forge-window.reference-shell .reference-developer-active .reference-canvas-header button { color:#91a4bf; }
@@ -79,7 +79,7 @@ window.forge-window.reference-shell .reference-developer-active .reference-canva
 window.forge-window.reference-shell .developer-docked-input .chat-canvas { background:#091323; }
 window.forge-window.reference-shell .developer-docked-input .chat-live-anchor { padding:0; margin:0; border:0; min-height:0; background:transparent; box-shadow:none; }
 window.forge-window.reference-shell .developer-docked-input .chat-dock,
-window.forge-window.reference-shell .developer-docked-input .chat-dock.chat-dock-compact { margin:0 @COMPOSER_INSET@px @COMPOSER_BOTTOM@px; padding:7px 0; min-height:@BLOCK_DOCK_INNER_HEIGHT@px; border:1px solid #293c57; border-radius:12px; background:#172338; box-shadow:none; transition:border-color 130ms ease, box-shadow 130ms ease; }
+window.forge-window.reference-shell .developer-docked-input .chat-dock.chat-dock-compact { margin:0 10px 10px; padding:6px 0; min-height:@BLOCK_DOCK_INNER_HEIGHT@px; border:1px solid #293c57; border-radius:12px; background:#172338; box-shadow:none; transition:border-color 130ms ease, box-shadow 130ms ease; }
 window.forge-window.reference-shell .developer-docked-input .chat-composer,
 window.forge-window.reference-shell .developer-docked-input .chat-composer.block-compact { margin:0; padding:0; min-height:0; border:0; background:transparent; box-shadow:none; }
 window.forge-window.reference-shell .developer-docked-input .chat-composer-card:focus-within { border-color:#4199ff; box-shadow:0 0 0 1px alpha(#4199ff,.16); }

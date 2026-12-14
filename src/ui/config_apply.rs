@@ -1179,6 +1179,11 @@ impl UiState {
         self.sync_task_badge();
 
         // Update keybindings
+        for leaf in self.configuration_leaves() {
+            if let Some(view) = leaf.block_view() {
+                view.sync_welcome_shortcuts(&new_keybindings);
+            }
+        }
         *self.keybinding_map.borrow_mut() = new_keybindings;
         super::reference_shell::sync_palette_shortcut(self);
 
