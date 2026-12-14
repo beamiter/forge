@@ -34,6 +34,24 @@ pub enum TerminalMode {
 }
 
 impl TerminalMode {
+    pub(crate) const PRESENTATIONS: [Self; 4] = [Self::Vte, Self::Block, Self::Unified, Self::Chat];
+
+    pub(crate) fn presentation_label(&self) -> &'static str {
+        match self {
+            Self::Vte => "Shell",
+            Self::Block => "Block",
+            Self::Unified => "Unified",
+            Self::Chat => "Chat",
+        }
+    }
+
+    pub(crate) fn presentation_index(&self) -> u32 {
+        Self::PRESENTATIONS
+            .iter()
+            .position(|mode| mode == self)
+            .expect("listed mode") as u32
+    }
+
     /// New public Block panes use the native command-card backend. Explicit
     /// legacy Unified configuration remains continuous and keeps zone history.
     pub(crate) fn public_presentation(&self) -> Self {
@@ -62,14 +80,6 @@ impl TerminalMode {
         self.public_presentation()
     }
 
-    pub(crate) fn presentation_label(&self) -> &'static str {
-        if matches!(self, Self::Chat) {
-            "Chat"
-        } else {
-            "Block"
-        }
-    }
-
     pub(crate) fn as_str(&self) -> &'static str {
         match self {
             TerminalMode::Block => "block",
@@ -85,7 +95,7 @@ impl TerminalMode {
         match value.to_ascii_lowercase().as_str() {
             "block" => Some(TerminalMode::Block),
             "chat" => Some(TerminalMode::Chat),
-            "vte" => Some(TerminalMode::Vte),
+            "shell" | "vte" => Some(TerminalMode::Vte),
             "unified" => Some(TerminalMode::Unified),
             _ => None,
         }
@@ -1985,7 +1995,7 @@ fn validate_config_table(table: &toml::Table) -> Vec<ConfigIssue> {
                 &mut issues,
                 Error,
                 "terminal_mode",
-                "expected 'block', 'chat', 'vte' or 'unified'",
+                "expected 'shell', 'block', 'unified', 'chat' or legacy 'vte'",
             );
         }
     }
@@ -3956,6 +3966,17 @@ unknown_action = "F8"
     /// to the same word.
     #[test]
     fn terminal_mode_parses_and_round_trips_every_backend() {
+        for (index, mode) in TerminalMode::PRESENTATIONS.iter().enumerate() {
+            assert_eq!(mode.presentation_index(), index as u32);
+            assert_eq!(
+                mode.presentation_label(),
+                ["Shell", "Block", "Unified", "Chat"][index]
+            );
+            assert_eq!(
+                TerminalMode::parse(mode.presentation_label()).as_ref(),
+                Some(mode)
+            );
+        }
         for (text, mode) in [
             ("block", TerminalMode::Block),
             ("chat", TerminalMode::Chat),

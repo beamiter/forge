@@ -8,10 +8,9 @@ eva_companion_enabled = true
 
 # 基础 -----------------------------------------------------------------------
 
-# "block"：传统连续终端；"chat"：消息画布与固定原生 shell 输入区。
-# 两种显示模式共享原生外壳，并支持分屏；不需要 LLM。
-# 本地新建/恢复的 pane 应用此设置，运行中的 PTY 保持原会话。
-# 历史配置值仍可读取并映射到公开的 Block/Chat 显示模式。
+# Ctrl+Shift+T 新建本地标签的默认视图。顶部按钮可单独打开其他模式。
+# shell（兼容 vte）为普通终端，block 按命令分块，
+# unified 在连续滚屏中保留命令导航，chat 用气泡显示命令。
 terminal_mode = "block"
 opacity = 1.0                  # 0.01 .. 1.0; explicit preferences remain authoritative
 scrollback = 5000             # 0 .. 1000000

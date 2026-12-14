@@ -1229,15 +1229,14 @@ pub(crate) fn sync_canvas_header(ui: &UiState, page: Option<&gtk4::Widget>) {
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| "Terminal".to_string());
-    let presentation = page.as_ref().map_or("Terminal", |page| {
-        if widget_with_class_any(page, "developer-block-canvas").is_some() {
-            "Block"
-        } else if widget_with_class_any(page, "term-chat-root").is_some() {
-            "Chat"
-        } else {
-            "Terminal"
-        }
-    });
+    let presentation = page
+        .as_ref()
+        .and_then(PaneNode::from_widget)
+        .and_then(|node| node.active_leaf())
+        .map_or("Terminal", |leaf| match leaf {
+            super::PaneLeaf::Block(view) => view.terminal_mode().presentation_label(),
+            _ => "Shell",
+        });
     let private = page
         .as_ref()
         .and_then(super::tab_private_title_cell)
@@ -2211,13 +2210,11 @@ pub(crate) fn install(
     mode_menu.set_child(Some(&mode_choices));
     compact_modes.set_popover(Some(&mode_menu));
     let mut group: Option<gtk4::ToggleButton> = None;
-    for (title, mode) in [("Block", TerminalMode::Block), ("Chat", TerminalMode::Chat)] {
+    for mode in TerminalMode::PRESENTATIONS {
+        let title = mode.presentation_label();
         let button = gtk4::ToggleButton::with_label(title);
-        button.add_css_class(if mode == TerminalMode::Chat {
-            "reference-mode-chat"
-        } else {
-            "reference-mode-block"
-        });
+        button.add_css_class(&format!("reference-mode-{}", mode.as_str()));
+        button.set_sensitive(std::env::var_os("FORGE_SAFE_MODE").is_none());
         button.set_width_request(token::MODE_CONTROL_MIN_WIDTH as i32);
         button.set_focus_on_click(false);
         if let Some(first) = &group {
@@ -2225,29 +2222,34 @@ pub(crate) fn install(
         } else {
             group = Some(button.clone());
         }
-        button.set_active(
-            (mode == TerminalMode::Chat)
-                == (ui.config.borrow().terminal_mode == TerminalMode::Chat),
-        );
+        button.set_active(mode == ui.config.borrow().terminal_mode);
         button.set_tooltip_text(Some(&format!(
-            "Open a new {title} tab; existing terminal sessions are retained"
+            "Open a new {title} tab. Keep the current shell running."
         )));
         let ui = Rc::downgrade(ui);
-        button.connect_clicked(move |_| {
+        button.connect_clicked(move |button| {
             if let Some(ui) = ui.upgrade() {
-                if active_mode(&ui).is_some_and(|active| {
-                    (active == TerminalMode::Chat) == (mode == TerminalMode::Chat)
-                }) {
+                if active_mode(&ui).as_ref() == Some(&mode) {
+                    button.set_active(true);
                     return;
                 }
-                ui.config.borrow_mut().set_terminal_mode(mode.clone());
-                ui.persist_config();
-                ui.execute_action(crate::keybindings::Action::NewTab);
+                let cwd = ui
+                    .current_pane_leaf()
+                    .and_then(|leaf| leaf.working_directory());
+                let startup = ui.config.borrow().startup_commands.clone();
+                ui.add_new_tab_in_mode(
+                    cwd,
+                    None,
+                    None,
+                    crate::terminal::InitialCommands::from_config(startup.as_deref()),
+                    mode.clone(),
+                );
             }
         });
         modes.append(&button);
         let choice = gtk4::ToggleButton::with_label(title);
         choice.add_css_class("flat");
+        choice.set_sensitive(button.is_sensitive());
         button
             .bind_property("active", &choice, "active")
             .sync_create()
@@ -2463,11 +2465,7 @@ pub(crate) fn install(
         .enumerate()
     {
         let title = if index == 0 {
-            if ui.config.borrow().terminal_mode == TerminalMode::Chat {
-                "Chat"
-            } else {
-                "Block"
-            }
+            ui.config.borrow().terminal_mode.presentation_label()
         } else {
             title
         };
@@ -2986,7 +2984,7 @@ pub(crate) fn install(
             if ui.config.borrow().sidebar_visible { navigation_width as f32 } else { 0.0 },
             if chrome_for_resize.requested.get() == Some(false) { 0.0 } else { inspector_width as f32 });
         path_for_resize.set_visible(width >= 1560 && layout.inspector.is_some());
-        let (visible_palette, hidden_palette) = if width >= 920 {
+        let (visible_palette, hidden_palette) = if width >= 1080 {
             (&palette_for_resize, &compact_palette_for_resize)
         } else {
             (&compact_palette_for_resize, &palette_for_resize)
@@ -2999,7 +2997,7 @@ pub(crate) fn install(
         if let Some(identity) = identity_for_resize.upgrade() {
             identity.set_visible(width >= 520);
         }
-        let compact_mode = width < 520;
+        let compact_mode = width < 660;
         if let Some(modes) = modes_for_resize.upgrade() {
             if compact_modes_for_resize.is_visible() != compact_mode {
                 let focused = gtk4::prelude::RootExt::focus(&ui.window);
@@ -3037,7 +3035,7 @@ pub(crate) fn install(
         if let Some(dialog) = ui.command_palette_dialog.borrow().as_ref() {
             super::command_palette::fit_palette_width(dialog, width);
         }
-        palette_for_resize.set_width_request((width - 560).clamp(280, 440));
+        palette_for_resize.set_width_request((width - 840).clamp(230, 440));
         chrome_for_resize.sync(&ui, width, height);
         if let Some(destination) = std::env::var_os("FORGE_REFERENCE_GEOMETRY") {
             let ui = Rc::downgrade(&ui);
@@ -3148,15 +3146,12 @@ pub(crate) fn install(
             return;
         };
         let Some(mode) = active_mode(&ui) else { return };
-        let chat = mode == TerminalMode::Chat;
-        for (class, selected) in [
-            ("reference-mode-chat", chat),
-            ("reference-mode-block", !chat),
-        ] {
-            if let Some(button) = widget_with_class_any(ui.window.upcast_ref(), class)
+        for candidate in TerminalMode::PRESENTATIONS {
+            let class = format!("reference-mode-{}", candidate.as_str());
+            if let Some(button) = widget_with_class_any(ui.window.upcast_ref(), &class)
                 .and_then(|w| w.downcast::<gtk4::ToggleButton>().ok())
             {
-                button.set_active(selected);
+                button.set_active(candidate == mode);
             }
         }
         if let Some(button) =

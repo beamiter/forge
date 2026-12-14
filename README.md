@@ -275,6 +275,10 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 
 ## 启动与配置
 
+在设置的 **New tab · Ctrl+Shift+T** 中选择 Shell、Block、Unified 或 Chat。
+点击顶栏的其他模式会在当前目录新建标签，原会话和默认设置保持不变。
+`terminal_mode` 和 `--mode` 支持 `shell`、`block`、`unified`、`chat`，也兼容旧写法 `vte`。
+
 Linux 发行包的普通 Shell、Block、Chat 和 Unified 窗格使用共享终端。
 每个窗格保留自己的 PTY、视图和输入法状态。Flatpak 的宿主 Shell 通过共享的宿主接入路径启动。
 旧控件用于独立差分测试。

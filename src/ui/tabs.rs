@@ -1398,6 +1398,23 @@ impl UiState {
         initial_commands: crate::terminal::InitialCommands,
     ) -> gtk4::Widget {
         let terminal_mode = self.config.borrow().terminal_mode.clone();
+        self.add_new_tab_in_mode(
+            working_directory,
+            tab_name,
+            session_id,
+            initial_commands,
+            terminal_mode,
+        )
+    }
+
+    pub(super) fn add_new_tab_in_mode(
+        &self,
+        working_directory: Option<String>,
+        tab_name: Option<String>,
+        session_id: Option<String>,
+        initial_commands: crate::terminal::InitialCommands,
+        terminal_mode: crate::config::TerminalMode,
+    ) -> gtk4::Widget {
         self.add_tab_with_argv(TabLaunch {
             working_directory,
             tab_name,

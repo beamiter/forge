@@ -4579,15 +4579,14 @@ impl UiState {
 
         let terminal_group = adw::PreferencesGroup::new();
         terminal_group.set_title(preferences_group_title("Terminal & Blocks").as_str());
-        let terminal_mode_model = gtk4::StringList::new(&["Block", "Chat"]);
+        let terminal_mode_model = gtk4::StringList::new(
+            &crate::config::TerminalMode::PRESENTATIONS.map(|m| m.presentation_label()),
+        );
         let terminal_mode_row = adw::ComboRow::builder()
-            .title("Terminal Presentation")
-            .subtitle("Applies to new and restored local panes")
+            .title("New tab · Ctrl+Shift+T")
+            .subtitle("Default for new local terminals. Running shells keep their mode.")
             .model(&terminal_mode_model)
-            .selected(match config.terminal_mode {
-                crate::config::TerminalMode::Chat => 1,
-                _ => 0,
-            })
+            .selected(config.terminal_mode_for_save().presentation_index())
             .build();
         let safe_mode = std::env::var_os("FORGE_SAFE_MODE").is_some();
         terminal_mode_row.set_sensitive(!safe_mode);
@@ -4902,12 +4901,13 @@ impl UiState {
 
         let ui = self.clone();
         terminal_mode_row.connect_selected_notify(move |row| {
-            ui.config
-                .borrow_mut()
-                .set_terminal_mode(match row.selected() {
-                    1 => crate::config::TerminalMode::Chat,
-                    _ => crate::config::TerminalMode::Block,
-                });
+            let Some(mode) = crate::config::TerminalMode::PRESENTATIONS
+                .get(row.selected() as usize)
+                .cloned()
+            else {
+                return;
+            };
+            ui.config.borrow_mut().set_terminal_mode(mode);
             ui.persist_config();
         });
 
