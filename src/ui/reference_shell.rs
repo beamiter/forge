@@ -463,10 +463,7 @@ pub(crate) fn finish_sidebar_resize(ui: &UiState) {
 }
 
 fn active_mode(ui: &UiState) -> Option<TerminalMode> {
-    ui.current_pane_leaf().map(|leaf| match leaf {
-        super::PaneLeaf::Block(view) => view.terminal_mode(),
-        _ => TerminalMode::Vte,
-    })
+    ui.current_pane_leaf().map(|leaf| leaf.presentation())
 }
 
 fn native_grid_input(ui: &UiState) -> bool {
@@ -1233,10 +1230,7 @@ pub(crate) fn sync_canvas_header(ui: &UiState, page: Option<&gtk4::Widget>) {
         .as_ref()
         .and_then(PaneNode::from_widget)
         .and_then(|node| node.active_leaf())
-        .map_or("Terminal", |leaf| match leaf {
-            super::PaneLeaf::Block(view) => view.terminal_mode().presentation_label(),
-            _ => "Shell",
-        });
+        .map_or("Terminal", |leaf| leaf.presentation().presentation_label());
     let private = page
         .as_ref()
         .and_then(super::tab_private_title_cell)
@@ -2224,13 +2218,19 @@ pub(crate) fn install(
         }
         button.set_active(mode == ui.config.borrow().terminal_mode);
         button.set_tooltip_text(Some(&format!(
-            "Open a new {title} tab. Keep the current shell running."
+            "Focus this terminal if it is in {title} mode, or open a new {title} tab."
         )));
         let ui = Rc::downgrade(ui);
         button.connect_clicked(move |button| {
             if let Some(ui) = ui.upgrade() {
                 if active_mode(&ui).as_ref() == Some(&mode) {
                     button.set_active(true);
+                    // A workspace editor can cover the selected notebook page.
+                    // An explicit mode click must bring back that exact PTY.
+                    if let Some(index) = ui.notebook.current_page() {
+                        ui.activate_terminal_tab(index);
+                    }
+                    ui.focus_current_terminal();
                     return;
                 }
                 let cwd = ui

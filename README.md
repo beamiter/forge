@@ -285,6 +285,11 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 配置快捷键，默认均未绑定。安全模式禁用这些请求。
 `terminal_mode` 和 `--mode` 支持 `shell`、`block`、`unified`、`chat`，也兼容旧写法 `vte`。
 
+恢复会话时，各本地窗格保留关闭前的模式，包括分屏中的每一侧。修改新标签的默认模式后，
+已有窗格仍按原模式恢复。启动时指定 `forge --mode shell` 可覆盖本窗口的模式，包括恢复的
+本地窗格，已保存的默认设置保持不变。加上 `--no-restore` 可启动空白会话。
+再次点击顶栏中已选中的模式，焦点会回到原终端。
+
 Linux 发行包的普通 Shell、Block、Chat 和 Unified 窗格使用共享终端。
 每个窗格保留自己的 PTY、视图和输入法状态。Flatpak 的宿主 Shell 通过共享的宿主接入路径启动。
 旧控件用于独立差分测试。

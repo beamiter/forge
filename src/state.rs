@@ -914,6 +914,34 @@ pub(crate) fn pruned_snapshot_tabs(tab_is_task: &[bool], active: usize) -> (Vec<
     (kept, remapped)
 }
 
+// Keep the on-disk spelling separate from GTK's backend names. Unknown
+// values preserve the rest of the pane and follow the current default.
+mod saved_presentation {
+    use crate::config::TerminalMode;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        mode: &Option<TerminalMode>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match mode {
+            Some(TerminalMode::Vte) => serializer.serialize_str("shell"),
+            Some(mode) => serializer.serialize_str(mode.as_str()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<TerminalMode>, D::Error> {
+        let name = Option::<String>::deserialize(deserializer)?;
+        Ok(name
+            .as_deref()
+            .filter(|s| s.len() <= 16)
+            .and_then(TerminalMode::parse))
+    }
+}
+
 /// Pane layout structure for serialization
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -936,6 +964,12 @@ pub enum PaneLayout {
         /// Hide title details in tab chrome while retaining the real title.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         private_title: Option<bool>,
+        #[serde(
+            default,
+            with = "saved_presentation",
+            skip_serializing_if = "Option::is_none"
+        )]
+        presentation: Option<crate::config::TerminalMode>,
         /// Restorable command argv to replay on restore (e.g. `["ssh", "host"]`).
         /// Keeping it structured prevents shell metacharacters inside one
         /// argument from becoming a different local command after a restart.
@@ -1054,6 +1088,7 @@ fn serialize_pane_layout_with_tab_state(
         let pinned = unsafe { widget.data::<bool>("pinned").map(|p| *p.as_ref()) };
 
         PaneLayout::Leaf {
+            presentation: pane_leaf.as_ref().map(PaneLeaf::presentation),
             dir,
             sid,
             cwd_external,
@@ -1514,6 +1549,7 @@ fn parse_tabs_state_for_restore(contents: &str) -> ParsedTabsState {
                         remote_name: None,
                         custom_title: None,
                         private_title: None,
+                        presentation: None,
                         cmds: None,
                         pinned: None,
                     };
@@ -1536,6 +1572,7 @@ fn parse_tabs_state_for_restore(contents: &str) -> ParsedTabsState {
                             remote_name: None,
                             custom_title: None,
                             private_title: None,
+                            presentation: None,
                             cmds: None,
                             pinned: None,
                         };
@@ -1566,6 +1603,7 @@ fn parse_tabs_state_for_restore(contents: &str) -> ParsedTabsState {
                         remote_name: None,
                         custom_title: None,
                         private_title: None,
+                        presentation: None,
                         cmds: None,
                         pinned: None,
                     };
@@ -1596,6 +1634,7 @@ fn parse_tabs_state_for_restore(contents: &str) -> ParsedTabsState {
                         remote_name: None,
                         custom_title: None,
                         private_title: None,
+                        presentation: None,
                         cmds: None,
                         pinned: None,
                     };
@@ -1622,6 +1661,7 @@ fn parse_tabs_state_for_restore(contents: &str) -> ParsedTabsState {
             remote_name: None,
             custom_title: None,
             private_title: None,
+            presentation: None,
             cmds: None,
             pinned: None,
         };
@@ -2303,6 +2343,7 @@ mod tests {
             private_title,
             cmds,
             pinned,
+            ..
         } = layout
         else {
             panic!("typed leaf")
@@ -2416,6 +2457,7 @@ mod tests {
             remote_name: None,
             custom_title: None,
             private_title: None,
+            presentation: None,
             cmds: None,
             pinned: None,
         }
@@ -3561,6 +3603,32 @@ mod tests {
     }
 
     #[test]
+    fn pane_presentations_round_trip_without_changing_the_saved_layout() {
+        use crate::config::TerminalMode;
+        for mode in TerminalMode::PRESENTATIONS {
+            let mut layout = test_leaf(1);
+            let PaneLayout::Leaf { presentation, .. } = &mut layout else {
+                unreachable!()
+            };
+            *presentation = Some(mode.clone());
+            let (_, tabs) = parse_tabs_state(&layout_tab_line("mode", &layout));
+            let PaneLayout::Leaf { presentation, .. } = &tabs[0].1 else {
+                unreachable!()
+            };
+            assert_eq!(presentation.as_ref(), Some(&mode));
+        }
+        for (name, expected) in [("vte", Some(TerminalMode::Vte)), ("future", None)] {
+            let raw = format!(
+                r#"{{"type":"leaf","dir":"/tmp","sid":"legacy-1","presentation":"{name}"}}"#
+            );
+            let PaneLayout::Leaf { presentation, .. } = serde_json::from_str(&raw).unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(presentation, expected);
+        }
+    }
+
+    #[test]
     fn pane_snapshot_schema_keeps_legacy_defaults_and_managed_remote_metadata() {
         let legacy: PaneLayout =
             serde_json::from_str(r#"{"type":"leaf","dir":"/tmp","sid":"legacy-1","pinned":true}"#)
@@ -3585,6 +3653,7 @@ mod tests {
             remote_name: Some("production".into()),
             custom_title: Some(false),
             private_title: Some(true),
+            presentation: None,
             // A modified/older producer may include an argv. Normalization
             // must still prefer the stable profile identity and discard it.
             cmds: Some(vec!["ssh".into(), "stale.example".into()]),
@@ -3640,6 +3709,7 @@ mod tests {
             remote_name: None,
             custom_title: None,
             private_title: None,
+            presentation: None,
             cmds: None,
             pinned: None,
         };

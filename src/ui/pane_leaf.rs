@@ -289,8 +289,12 @@ impl PaneLeaf {
         }
     }
 
-    pub(crate) fn is_block(&self) -> bool {
-        matches!(self, Self::Block(_))
+    /// The mounted leaf owns the mode, independently of the new-tab setting.
+    pub(crate) fn presentation(&self) -> crate::config::TerminalMode {
+        match self {
+            Self::Block(view) => view.terminal_mode(),
+            _ => crate::config::TerminalMode::Vte,
+        }
     }
 
     /// `(pty master fd, shell pid)` used for foreground-process inspection.

@@ -1,5 +1,7 @@
 mod common;
 
+use forge::config::TerminalMode;
+
 use forge::state::{escape_tab_state, parse_tabs_state, unescape_tab_state, PaneLayout};
 
 #[test]
@@ -28,6 +30,7 @@ fn test_pane_layout_leaf_serialization() {
         remote_name: None,
         custom_title: None,
         private_title: Some(true),
+        presentation: Some(TerminalMode::Vte),
         cmds: None,
         pinned: None,
     };
@@ -41,12 +44,14 @@ fn test_pane_layout_leaf_serialization() {
             sid,
             cmds,
             private_title,
+            presentation,
             ..
         } => {
             assert_eq!(dir, "/tmp");
             assert_eq!(sid, "123-456");
             assert_eq!(cmds, None);
             assert_eq!(private_title, Some(true));
+            assert_eq!(presentation, Some(TerminalMode::Vte));
         }
         _ => panic!("Expected Leaf layout"),
     }
@@ -61,6 +66,7 @@ fn test_pane_layout_leaf_with_commands() {
         remote_name: None,
         custom_title: None,
         private_title: None,
+        presentation: None,
         cmds: Some(vec!["nix".to_string(), "develop".to_string()]),
         pinned: None,
     };
@@ -94,6 +100,7 @@ fn restorable_command_argv_round_trips_without_losing_boundaries() {
         remote_name: None,
         custom_title: None,
         private_title: None,
+        presentation: None,
         cmds: Some(argv.clone()),
         pinned: None,
     };
@@ -145,6 +152,7 @@ fn test_pane_layout_split_serialization() {
             remote_name: None,
             custom_title: None,
             private_title: None,
+            presentation: Some(TerminalMode::Chat),
             cmds: None,
             pinned: None,
         }),
@@ -155,6 +163,7 @@ fn test_pane_layout_split_serialization() {
             remote_name: None,
             custom_title: None,
             private_title: None,
+            presentation: Some(TerminalMode::Unified),
             cmds: Some(vec!["nix".to_string(), "develop".to_string()]),
             pinned: None,
         }),
@@ -175,10 +184,14 @@ fn test_pane_layout_split_serialization() {
 
             match *start {
                 PaneLayout::Leaf {
-                    ref dir, ref sid, ..
+                    ref dir,
+                    ref sid,
+                    presentation,
+                    ..
                 } => {
                     assert_eq!(dir, "/tmp");
                     assert_eq!(sid, "123-456");
+                    assert_eq!(presentation, Some(TerminalMode::Chat));
                 }
                 _ => panic!("Expected Leaf in start"),
             }
@@ -188,10 +201,12 @@ fn test_pane_layout_split_serialization() {
                     ref dir,
                     ref sid,
                     ref cmds,
+                    presentation,
                     ..
                 } => {
                     assert_eq!(dir, "/home");
                     assert_eq!(sid, "789-012");
+                    assert_eq!(presentation, Some(TerminalMode::Unified));
                     assert_eq!(cmds, &Some(vec!["nix".to_string(), "develop".to_string()]));
                 }
                 _ => panic!("Expected Leaf in end"),
@@ -213,6 +228,7 @@ fn test_pane_layout_nested_splits() {
             remote_name: None,
             custom_title: None,
             private_title: None,
+            presentation: None,
             cmds: None,
             pinned: None,
         }),
@@ -226,6 +242,7 @@ fn test_pane_layout_nested_splits() {
                 remote_name: None,
                 custom_title: None,
                 private_title: None,
+                presentation: None,
                 cmds: None,
                 pinned: None,
             }),
@@ -236,6 +253,7 @@ fn test_pane_layout_nested_splits() {
                 remote_name: None,
                 custom_title: None,
                 private_title: None,
+                presentation: None,
                 cmds: None,
                 pinned: None,
             }),

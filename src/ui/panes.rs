@@ -939,22 +939,7 @@ impl UiState {
         let current_widget = current_leaf.root_widget();
         let parent = current_widget.parent();
 
-        // The new pane inherits the backend of the pane being split so a Block
-        // tab splits into Block panes rather than a conventional VTE sibling.
-        // Block and Unified share the leaf type; which of the two the new
-        // `TermView` renders with follows the shared config, exactly as for a
-        // new tab, and is honoured by `TermView::new` because it is passed
-        // down rather than re-derived.
-        let split_mode = if current_leaf.is_block() {
-            let configured = self.config.borrow().terminal_mode.clone();
-            if configured.uses_term_view() {
-                configured
-            } else {
-                crate::config::TerminalMode::Block
-            }
-        } else {
-            crate::config::TerminalMode::Vte
-        };
+        let split_mode = current_leaf.presentation();
         let split = prepare_then_commit(
             || {
                 self.create_pane_leaf(

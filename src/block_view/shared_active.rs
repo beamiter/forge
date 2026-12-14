@@ -1,6 +1,6 @@
 use super::{
-    paste_feedback, paste_order::PasteOrder, DynamicColors, LiveCommitSink,
-    OwnedPty, SelectionFeedHold, SubmissionSurface,
+    paste_feedback, paste_order::PasteOrder, DynamicColors, LiveCommitSink, OwnedPty,
+    SelectionFeedHold, SubmissionSurface,
 };
 use crate::{
     config::{Config, TerminalMode},

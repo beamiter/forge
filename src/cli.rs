@@ -1215,16 +1215,6 @@ pub(crate) fn handle_early_args() -> Option<glib::ExitCode> {
             eprintln!("forge: {err}");
             return Some(glib::ExitCode::new(2));
         }
-        if let Some(mode) = parsed.launch.mode {
-            let value = match mode {
-                Mode::Block => "block",
-                Mode::Chat => "chat",
-                Mode::Vte => "vte",
-                Mode::Unified => "unified",
-            };
-            // SAFETY: no threads or configuration reads exist yet.
-            unsafe { std::env::set_var("FORGE_MODE", value) };
-        }
         if parsed.launch.safe_mode {
             // SAFETY: consumed during single-threaded application startup.
             unsafe {

@@ -781,6 +781,17 @@ pub fn run() -> glib::ExitCode {
         }));
         if !launch.safe_mode {
             config.prepare_workspace_terminal(&shell_argv.borrow());
+            if let Some(mode) = launch.mode {
+                use crate::config::TerminalMode;
+                // Keep the window override out of Settings and child environments.
+                config.terminal_mode_preference = Some(config.terminal_mode_for_save().clone());
+                config.terminal_mode = match mode {
+                    crate::cli::Mode::Block => TerminalMode::Block,
+                    crate::cli::Mode::Chat => TerminalMode::Chat,
+                    crate::cli::Mode::Unified => TerminalMode::Unified,
+                    crate::cli::Mode::Vte => TerminalMode::Vte,
+                }.public_presentation_for_shell(&shell_argv.borrow());
+            }
         }
 
         let window_opacity = Rc::new(Cell::new(config.window_opacity));

@@ -17404,6 +17404,13 @@ impl TermView {
                 .push(Box::new(move |_| native.cancel()));
         }
         let command_started_callbacks: CommandStartedCallbacks = Rc::new(RefCell::new(vec![]));
+        {
+            // Startup commands can produce a live card without a keystroke.
+            let onboarding = block_onboarding.clone();
+            command_started_callbacks
+                .borrow_mut()
+                .push(Box::new(move |_| onboarding.command_started()));
+        }
         #[cfg(any(test, forge_legacy_renderer))]
         {
             let native = native_transcript_scroll.clone();

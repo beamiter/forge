@@ -2332,7 +2332,6 @@ pub(crate) fn apply_finished_card_density(
     }
 }
 
-
 fn update_context_summary(label: &gtk4::Label, segments: &[(String, String)]) {
     let text: Vec<_> = segments.iter().map(|(text, _)| text.as_str()).collect();
     let details: Vec<_> = segments.iter().map(|(_, detail)| detail.as_str()).collect();

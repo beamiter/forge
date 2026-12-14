@@ -19,6 +19,7 @@ impl RestoreOutcome {
 
 #[derive(Clone)]
 struct RestoredLeafSeed {
+    presentation: Option<crate::config::TerminalMode>,
     dir: String,
     sid: String,
     cwd_external: bool,
@@ -29,10 +30,42 @@ struct RestoredLeafSeed {
     pinned: Option<bool>,
 }
 
+fn restored_presentation(
+    saved: Option<crate::config::TerminalMode>,
+    configured: &crate::config::TerminalMode,
+    external: bool,
+    commands: Option<&[String]>,
+) -> crate::config::TerminalMode {
+    if external || commands.is_some_and(jterm_core::process::command_requires_block_integration) {
+        crate::config::TerminalMode::Block
+    } else if crate::cli::launch_options().mode.is_some()
+        || std::env::var("FORGE_MODE")
+            .ok()
+            .is_some_and(|value| crate::config::TerminalMode::parse(&value).is_some())
+    {
+        configured.clone()
+    } else {
+        saved.unwrap_or_else(|| configured.clone())
+    }
+}
+
 impl RestoredLeafSeed {
+    fn local_presentation(
+        &self,
+        configured: &crate::config::TerminalMode,
+    ) -> crate::config::TerminalMode {
+        restored_presentation(
+            self.presentation.clone(),
+            configured,
+            self.cwd_external || self.remote_name.is_some(),
+            self.cmds.as_deref(),
+        )
+    }
+
     fn from_layout(layout: &crate::state::PaneLayout) -> Option<Self> {
         match layout {
             crate::state::PaneLayout::Leaf {
+                presentation,
                 dir,
                 sid,
                 cwd_external,
@@ -42,6 +75,7 @@ impl RestoredLeafSeed {
                 cmds,
                 pinned,
             } => Some(Self {
+                presentation: presentation.clone(),
                 dir: dir.clone(),
                 sid: sid.clone(),
                 cwd_external: *cwd_external,
@@ -111,6 +145,7 @@ impl UiState {
 
         match layout {
             PaneLayout::Leaf {
+                presentation,
                 dir,
                 sid,
                 cwd_external,
@@ -121,6 +156,7 @@ impl UiState {
                 pinned,
             } => {
                 let seed = RestoredLeafSeed {
+                    presentation,
                     dir,
                     sid,
                     cwd_external,
@@ -152,13 +188,15 @@ impl UiState {
                     // Structured unmanaged argv is still replayed through the
                     // configured shell, but an external cwd is never reused on
                     // the local host.
+                    let mode = seed.local_presentation(&self.config.borrow().terminal_mode);
                     let initial_commands = self.restored_initial_commands(seed.cmds.as_deref());
                     (
-                        self.add_new_tab(
+                        self.add_new_tab_in_mode(
                             seed.local_working_directory(),
                             tab_name,
                             Some(seed.sid.clone()),
                             initial_commands,
+                            mode,
                         ),
                         false,
                     )
@@ -227,17 +265,19 @@ impl UiState {
                 || self.add_failed_remote_restore_tab(),
             )
         } else {
+            let mode = first.local_presentation(&self.config.borrow().terminal_mode);
             let initial_commands = if first.remote_name.is_some() {
                 crate::terminal::InitialCommands::default()
             } else {
                 self.restored_initial_commands(first.cmds.as_deref())
             };
             (
-                self.add_new_tab(
+                self.add_new_tab_in_mode(
                     first.local_working_directory(),
                     tab_name,
                     Some(first.sid.clone()),
                     initial_commands,
+                    mode,
                 ),
                 false,
             )
@@ -394,6 +434,7 @@ impl UiState {
 
         match layout {
             PaneLayout::Leaf {
+                presentation,
                 dir,
                 sid,
                 cwd_external,
@@ -411,9 +452,12 @@ impl UiState {
                 let root = if use_existing {
                     first_leaf.take().expect("existing leaf checked above").1
                 } else {
-                    // Restored split siblings follow the configured terminal
-                    // mode, matching what `split_current` would have created.
-                    let mode = self.config.borrow().terminal_mode.clone();
+                    let mode = restored_presentation(
+                        presentation,
+                        &self.config.borrow().terminal_mode,
+                        cwd_external || remote_name.is_some(),
+                        cmds.as_deref(),
+                    );
                     // A managed profile that disappeared is restored as an
                     // inert local shell. Its saved cwd belongs to the remote
                     // namespace and its old argv is intentionally absent.
@@ -596,6 +640,36 @@ mod tests {
     }
 
     #[test]
+    fn restored_presentation_respects_each_local_leaf_and_remote_integration() {
+        use crate::config::TerminalMode;
+        for configured in TerminalMode::PRESENTATIONS {
+            assert_eq!(
+                super::restored_presentation(None, &configured, false, None),
+                configured
+            );
+            for saved in TerminalMode::PRESENTATIONS {
+                assert_eq!(
+                    super::restored_presentation(Some(saved.clone()), &configured, false, None),
+                    saved
+                );
+                assert_eq!(
+                    super::restored_presentation(Some(saved.clone()), &configured, true, None),
+                    TerminalMode::Block
+                );
+                assert_eq!(
+                    super::restored_presentation(
+                        Some(saved),
+                        &configured,
+                        false,
+                        Some(&["ssh".into()])
+                    ),
+                    TerminalMode::Block
+                );
+            }
+        }
+    }
+
+    #[test]
     fn repeated_profile_names_choose_the_first_managed_leaf_position() {
         use crate::state::PaneLayout;
         fn leaf(remote: Option<&str>, sid: &str) -> PaneLayout {
@@ -606,6 +680,7 @@ mod tests {
                 remote_name: remote.map(str::to_owned),
                 custom_title: None,
                 private_title: None,
+                presentation: None,
                 cmds: None,
                 pinned: None,
             }
