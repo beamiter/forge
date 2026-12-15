@@ -41,7 +41,7 @@ impl SharedTerminal {
         close: impl Fn(&gtk4::Widget) + 'static,
     ) -> Result<gtk4::Widget, String> {
         let theme = Theme {
-            font: pango::FontDescription::from_string(&config.font_desc),
+            font: crate::font::terminal_font_description(&config.font_desc, config),
             foreground: config.foreground,
             background: config.background,
             palette: config.palette,
