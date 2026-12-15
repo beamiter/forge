@@ -2202,6 +2202,9 @@ pub fn run() -> glib::ExitCode {
                         return true.into();
                     }
                     Action::Paste => {
+                        if crate::vim9_ide::paste_focused_editor(&ui_clone.window) {
+                            return glib::Propagation::Stop;
+                        }
                         if ui_clone.ai_panel.paste_into_composer_if_focused() {
                             return true.into();
                         }
