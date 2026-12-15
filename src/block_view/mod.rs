@@ -55,6 +55,7 @@ mod chat;
 mod chat_layout_tests;
 mod click_cursor;
 mod command_row;
+mod cross_block_matches;
 mod cross_selection;
 mod text_surface;
 use text_surface::TerminalTextSurface;

@@ -269,6 +269,14 @@ def run(binary, root, mode, *, find_scenario=None):
         wait_for('the first match is selected on the terminal', lambda: status(f'1 of {total}') and (
             mode not in ('unified', 'vte') or 'shared-find-probe live' in screen_text()
         ))
+        if mode in ('unified', 'vte'):
+            xdotool('key', '--clearmodifiers', 'F3')
+            wait_for('F3 reveals the archived hit', lambda:
+                     status(f'2 of {total}') and 'shared-find-probe archived' in screen_text())
+            xdotool('key', '--clearmodifiers', 'shift+F3')
+            wait_for('Shift+F3 returns to the live hit', lambda:
+                     status(f'1 of {total}') and 'shared-find-probe live' in screen_text())
+            assert accessible_text(entry()) == 'shared-find-probe'
         if mode == 'vte':
             roundtrip_field_clipboard(entry, 'shared-find-probe')
             wait_for('the restored query finds both original results', lambda: status('1 of 2'))

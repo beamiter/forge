@@ -40,6 +40,17 @@ fn sync_maximize_button(window: &adw::ApplicationWindow, button: &gtk4::Button) 
     button.update_property(&[gtk4::accessible::Property::Label(label)]);
 }
 
+/// Only the Find entry owns these shortcuts. Leave modified function keys
+/// and input method events to the normal GTK dispatch path.
+fn find_f3_reverse(key: Key, state: ModifierType) -> Option<bool> {
+    let other = ModifierType::CONTROL_MASK
+        | ModifierType::ALT_MASK
+        | ModifierType::SUPER_MASK
+        | ModifierType::META_MASK
+        | ModifierType::HYPER_MASK;
+    (key == Key::F3 && !state.intersects(other)).then_some(state.contains(ModifierType::SHIFT_MASK))
+}
+
 fn shortcut_modifiers(state: ModifierType) -> ModifierType {
     state
         & (ModifierType::CONTROL_MASK
@@ -843,16 +854,19 @@ pub fn run() -> glib::ExitCode {
         });
 
         let search_prev_btn = gtk4::Button::from_icon_name("go-up-symbolic");
-        search_prev_btn.set_tooltip_text(Some("Previous match (Shift+Enter)"));
+        search_prev_btn.set_tooltip_text(Some("Previous match (Shift+Enter or Shift+F3)"));
         search_prev_btn.set_focus_on_click(false);
-        search_prev_btn.update_property(&[gtk4::accessible::Property::Label(
-            "Previous search match",
-        )]);
+        search_prev_btn.update_property(&[
+            gtk4::accessible::Property::Label("Previous search match"),
+            gtk4::accessible::Property::KeyShortcuts("Shift+Enter Shift+F3"),
+        ]);
         let search_next_btn = gtk4::Button::from_icon_name("go-down-symbolic");
-        search_next_btn.set_tooltip_text(Some("Next match (Enter)"));
+        search_next_btn.set_tooltip_text(Some("Next match (Enter or F3)"));
         search_next_btn.set_focus_on_click(false);
-        search_next_btn
-            .update_property(&[gtk4::accessible::Property::Label("Next search match")]);
+        search_next_btn.update_property(&[
+            gtk4::accessible::Property::Label("Next search match"),
+            gtk4::accessible::Property::KeyShortcuts("Enter F3"),
+        ]);
         let search_preview_btn = gtk4::Button::with_label("Preview");
         search_preview_btn.set_tooltip_text(Some("Search a frozen copy of retained completed-record text"));
 
@@ -2288,25 +2302,26 @@ pub fn run() -> glib::ExitCode {
             ui_for_search_close.toggle_search();
         });
 
-        // Search entry key handler for Enter (next) and Shift+Enter (prev).
+        // Search entry key handler for Enter/F3 (next) and their Shift variants.
         // Capture phase so Enter is consumed before it can reach the live VTE
         // (otherwise it submits a stray empty command to the shell).
         let search_key_controller = EventControllerKey::new();
         search_key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let ui_for_search_key = ui.clone();
         search_key_controller.connect_key_pressed(move |_, keyval, _, state| {
-            match keyval {
-                Key::Return | Key::KP_Enter => {
-                    if state.contains(ModifierType::SHIFT_MASK) {
-                        ui_for_search_key.search_prev();
-                    } else {
-                        ui_for_search_key.search_next();
-                    }
-                    return true.into();
-                }
-                _ => {}
+            let reverse = match keyval {
+                Key::Return | Key::KP_Enter => state.contains(ModifierType::SHIFT_MASK),
+                _ => match find_f3_reverse(keyval, state) {
+                    Some(reverse) => reverse,
+                    None => return false.into(),
+                },
+            };
+            if reverse {
+                ui_for_search_key.search_prev();
+            } else {
+                ui_for_search_key.search_next();
             }
-            false.into()
+            true.into()
         });
         search_entry.add_controller(search_key_controller);
 
@@ -2942,12 +2957,36 @@ mod tests {
         //! The gdk → [`Chord`] translation is pure data (no GTK runtime),
         //! so its GTK-only facts are pinned here: ISO_Left_Tab folding,
         //! keypad folding, Super/Meta mapping, unicode lowercasing, and F-key naming.
-        use super::super::chord_from_gdk;
+        use super::super::{chord_from_gdk, find_f3_reverse};
         use gtk4::gdk::{Key, ModifierType};
         use jterm_core::keybindings::parse;
 
         const CTRL: ModifierType = ModifierType::CONTROL_MASK;
         const CTRL_SHIFT: ModifierType = ModifierType::CONTROL_MASK.union(ModifierType::SHIFT_MASK);
+
+        #[test]
+        fn search_entry_f3_respects_direction_and_leaves_other_keys_alone() {
+            assert_eq!(find_f3_reverse(Key::F3, ModifierType::empty()), Some(false));
+            assert_eq!(
+                find_f3_reverse(Key::F3, ModifierType::SHIFT_MASK | ModifierType::LOCK_MASK),
+                Some(true)
+            );
+            for modifier in [
+                ModifierType::CONTROL_MASK,
+                ModifierType::ALT_MASK,
+                ModifierType::META_MASK,
+                ModifierType::SUPER_MASK,
+                ModifierType::HYPER_MASK,
+            ] {
+                assert_eq!(find_f3_reverse(Key::F3, modifier), None);
+                assert_eq!(
+                    find_f3_reverse(Key::F3, modifier | ModifierType::SHIFT_MASK),
+                    None
+                );
+            }
+            assert_eq!(find_f3_reverse(Key::Return, ModifierType::empty()), None);
+            assert_eq!(find_f3_reverse(Key::a, ModifierType::empty()), None);
+        }
 
         #[test]
         fn events_translate_to_the_same_chords_config_strings_parse_to() {

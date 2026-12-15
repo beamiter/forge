@@ -2129,7 +2129,11 @@ fn append_cross_block_hit_row(
                     record_id,
                     active,
                 );
-                observed_version.set(term_view.cross_block_search_version());
+                observed_version.set(
+                    observed_version
+                        .get()
+                        .with_bookmarks_from(term_view.cross_block_search_version()),
+                );
                 if bookmarked_toggle.is_active() {
                     if let Some(schedule) = schedule_rebuild_slot
                         .borrow()
@@ -3396,7 +3400,9 @@ impl UiState {
                     source.remove();
                 }
                 let generation = search_generation.get();
-                let version = term_view.cross_block_search_version();
+                let current = term_view.cross_block_search_version();
+                observed_version.set(current);
+                let version = current.for_results(bookmarked_toggle.is_active());
                 result_lease.set(Some((generation, version)));
                 let query = filter_entry.text().to_string();
                 // Navigation remains available while the short refresh
@@ -3510,7 +3516,11 @@ impl UiState {
                                     pending_scan_continue_idle.borrow_mut().take();
                                     return glib::ControlFlow::Break;
                                 }
-                                if term_view.cross_block_search_version() != version {
+                                if term_view
+                                    .cross_block_search_version()
+                                    .for_results(filters.bookmarked_only)
+                                    != version
+                                {
                                     pending_scan_continue_idle.borrow_mut().take();
                                     return glib::ControlFlow::Break;
                                 }
@@ -3671,7 +3681,8 @@ impl UiState {
         status_label.set_text(cross_block_search_idle_status());
 
         let rebuild_for_change = schedule_rebuild.clone();
-        filter_entry.connect_search_changed(move |_| {
+        // Drop the old rows immediately. The rebuild already has its own debounce.
+        filter_entry.connect_changed(move |_| {
             rebuild_for_change(false);
         });
 
@@ -3838,6 +3849,7 @@ impl UiState {
         // turn on its per-VTE search highlight at the matching hit. Plain
         // activation closes; Shift+Enter can keep a successful live jump open.
         let jump = {
+            let bookmarked_toggle = bookmarked_toggle.clone();
             let result_lease = result_lease.clone();
             let result_query = result_query.clone();
             let search_generation = search_generation.clone();
@@ -3865,7 +3877,9 @@ impl UiState {
                     &pattern,
                     options,
                     search_generation.get(),
-                    term_view.cross_block_search_version(),
+                    term_view
+                        .cross_block_search_version()
+                        .for_results(bookmarked_toggle.is_active()),
                 );
                 activate_cross_block_palette_hit(
                     current,
@@ -3996,8 +4010,11 @@ impl UiState {
                                     hit.block_id,
                                     active,
                                 );
-                                observed_version_for_key
-                                    .set(term_view_for_key.cross_block_search_version());
+                                observed_version_for_key.set(
+                                    observed_version_for_key.get().with_bookmarks_from(
+                                        term_view_for_key.cross_block_search_version(),
+                                    ),
+                                );
                                 if bookmarked_toggle_for_key.is_active() {
                                     schedule_rebuild_for_key(true);
                                 }
