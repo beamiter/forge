@@ -618,8 +618,9 @@ fn local_osc7_working_directory(uri: &str) -> Option<String> {
 }
 
 fn local_osc7_for_host(uri: &str, local_host: &str) -> Option<String> {
-    // Bound allocation before percent-decoding an untrusted terminal report.
-    if uri.len() > 16 * 1024 || uri.contains('\0') {
+    // Bound allocation and reject queries and fragments before GLib can
+    // silently discard them. Literal filename characters use %3F and %23.
+    if uri.len() > 16 * 1024 || uri.contains(['\0', '?', '#']) {
         return None;
     }
     let path = match glib::filename_from_uri(uri) {
@@ -1814,6 +1815,18 @@ mod local_cwd_authority_tests {
             "sftp://7shell/tmp",
         ] {
             assert_eq!(decode(uri), None, "{uri:?}");
+        }
+    }
+
+    #[test]
+    fn local_osc7_rejects_queries_and_fragments_but_preserves_encoded_filenames() {
+        for host in ["", "shell", "env.7shell"] {
+            let decode = |suffix: &str| {
+                super::local_osc7_for_host(&format!("file://{host}/tmp/a{suffix}"), host)
+            };
+            assert_eq!(decode("?b"), None, "query for {host:?}");
+            assert_eq!(decode("#c"), None, "fragment for {host:?}");
+            assert_eq!(decode("%3Fb%23c").as_deref(), Some("/tmp/a?b#c"));
         }
     }
 
