@@ -54,6 +54,8 @@ fi
 tests=(
     ui::workspace_context_ui::tests::eva_review_requires_a_saved_clean_context_revision
     ui::tabs::tests::closed_terminal_callbacks_cannot_retarget_a_promoted_sibling_or_new_tab
+    ui::tabs::tests::duplicate_tab_uses_source_mode_and_privacy_without_replaying_its_launch
+    ui::pane_tree_edit::tests::split_merge_shares_the_stricter_title_privacy_across_promotions
     ui::search_native_tests::ordinary_shared_find_keeps_history_regex_and_pane_ownership
     eva_companion::tests::shared_terminal_selection_is_explicit_bounded_and_scoped
     block_view::blocks::tests::completed_output_documents_preserve_text_and_raw_capture

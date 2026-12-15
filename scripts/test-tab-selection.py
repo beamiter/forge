@@ -26,6 +26,9 @@ def build_harness():
     source = (ROOT / "src/ui/tab_strip.rs").read_text()
     fixture = (ROOT / "scripts/tab_selection_harness.rs").read_text()
     for marker, value in [
+        ("find", item(source, "pub(crate) fn find_strip_button(")),
+        ("toggle", item(source, "pub(crate) fn toggle_tab_selection(")),
+        ("visibility", item(source, "fn set_tab_button_visible(")),
         ("clear", item(source, "pub(crate) fn clear_tab_selection(")),
         ("select", item(source, "pub(crate) fn select_tab_range(")),
     ]:

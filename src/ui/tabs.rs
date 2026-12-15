@@ -60,6 +60,7 @@ fn connect_remote_launch_status(leaf: &PaneLeaf, on_status: impl Fn(ConnStatus) 
 struct TabLaunch<'a> {
     working_directory: Option<String>,
     tab_name: Option<String>,
+    private_title: bool,
     session_id: Option<String>,
     initial_commands: crate::terminal::InitialCommands,
     argv_override: Option<Vec<String>>,
@@ -71,6 +72,31 @@ struct TabLaunch<'a> {
     /// no-rc pins) and a one-shot spawn-resolved hook releasing the launch-time
     /// cwd descriptor. `None` for ordinary shells.
     task: Option<TaskSpawnExtras<'a>>,
+}
+
+/// Both the command palette and the tab menu duplicate a local shell.
+/// Resolve the clicked page at activation time. A stale menu must not create
+/// a shell in an unrelated directory after its source tab has exited.
+fn duplicate_tab_launch(
+    notebook: &gtk4::Notebook,
+    page: &gtk4::Widget,
+    default_mode: &crate::config::TerminalMode,
+) -> Option<TabLaunch<'static>> {
+    notebook.page_num(page)?;
+    let leaf = PaneNode::from_widget(page).and_then(|node| node.active_leaf());
+    Some(TabLaunch {
+        working_directory: leaf.as_ref().and_then(PaneLeaf::working_directory),
+        tab_name: custom_tab_title(notebook, page),
+        private_title: tab_private_title_cell(page).is_some_and(|flag| flag.get()),
+        terminal_mode: leaf
+            .as_ref()
+            .map_or_else(|| default_mode.clone(), PaneLeaf::presentation),
+        session_id: None,
+        initial_commands: crate::terminal::InitialCommands::default(),
+        argv_override: None,
+        remote: None,
+        task: None,
+    })
 }
 
 pub(super) struct TaskSpawnExtras<'a> {
@@ -222,6 +248,7 @@ impl UiState {
     /// persistence and live OSC/CWD updates.
     pub(crate) fn set_tab_title_privacy(&self, page: &gtk4::Widget, private: bool) {
         set_tab_private_title(page, private);
+        self.refresh_pane_headers_for(page);
         let real_title = crate::state::tab_label_text(&self.notebook, page).unwrap_or_default();
         let page_name = page.widget_name();
         let mut child = self.tab_strip.first_child();
@@ -802,29 +829,20 @@ impl UiState {
     }
 
     pub(crate) fn duplicate_current_tab(&self) {
-        if let Some(page) = self.notebook.current_page() {
-            if let Some(widget) = self.notebook.nth_page(Some(page)) {
-                let working_directory = PaneNode::from_widget(&widget)
-                    .and_then(|node| node.active_leaf())
-                    .and_then(|leaf| leaf.working_directory());
-                let title = custom_tab_title(&self.notebook, &widget);
-                let private = tab_private_title_cell(&widget).is_some_and(|flag| flag.get());
-                self.add_new_tab(
-                    working_directory,
-                    title,
-                    None,
-                    crate::terminal::InitialCommands::default(),
-                );
-                if private {
-                    if let Some(new_page) = self
-                        .notebook
-                        .current_page()
-                        .and_then(|index| self.notebook.nth_page(Some(index)))
-                    {
-                        self.set_tab_title_privacy(&new_page, true);
-                    }
-                }
-            }
+        if let Some(page) = self
+            .notebook
+            .current_page()
+            .and_then(|index| self.notebook.nth_page(Some(index)))
+        {
+            self.duplicate_tab(&page);
+        }
+    }
+
+    fn duplicate_tab(&self, page: &gtk4::Widget) {
+        let launch =
+            duplicate_tab_launch(&self.notebook, page, &self.config.borrow().terminal_mode);
+        if let Some(launch) = launch {
+            self.add_tab_with_argv(launch);
         }
     }
 
@@ -900,11 +918,7 @@ impl UiState {
         tab_box.append(&label);
         tab_box.append(&close_button);
 
-        let desired_page = self
-            .notebook
-            .current_page()
-            .map(|page| page + 1)
-            .unwrap_or_else(|| self.notebook.n_pages());
+        let desired_page = self.new_tab_slot(pinned);
         let page_num = self
             .notebook
             .insert_page(&page_widget, Some(&tab_box), Some(desired_page));
@@ -1418,6 +1432,7 @@ impl UiState {
         self.add_tab_with_argv(TabLaunch {
             working_directory,
             tab_name,
+            private_title: false,
             session_id,
             initial_commands,
             argv_override: None,
@@ -1506,6 +1521,7 @@ impl UiState {
         self.add_tab_with_argv(TabLaunch {
             working_directory,
             tab_name: argv.first().cloned(),
+            private_title: false,
             session_id: None,
             initial_commands: crate::terminal::InitialCommands::default(),
             argv_override: Some(argv),
@@ -1622,6 +1638,7 @@ impl UiState {
             TabLaunch {
                 working_directory: Some(launch.cwd.to_string_lossy().into_owned()),
                 tab_name: Some(title),
+                private_title: false,
                 session_id: None,
                 initial_commands: crate::terminal::InitialCommands::default(),
                 argv_override: Some(argv),
@@ -1637,6 +1654,7 @@ impl UiState {
         self.add_tab_with_argv(TabLaunch {
             working_directory: None,
             tab_name: Some(tab_name.to_string()),
+            private_title: false,
             session_id: None,
             initial_commands: crate::terminal::InitialCommands::default(),
             argv_override: Some(argv),
@@ -1660,6 +1678,7 @@ impl UiState {
         let leaf = self.add_tab_with_argv(TabLaunch {
             working_directory,
             tab_name: Some(title.to_string()),
+            private_title: false,
             session_id: None,
             initial_commands: crate::terminal::InitialCommands::default(),
             argv_override: Some(argv),
@@ -1741,6 +1760,7 @@ impl UiState {
         Some(self.add_tab_with_argv(TabLaunch {
             working_directory: None,
             tab_name: Some(format!("ssh: {} (temporary)", host.name)),
+            private_title: false,
             session_id: None,
             initial_commands: crate::terminal::InitialCommands::default(),
             argv_override: Some(argv),
@@ -1814,6 +1834,7 @@ impl UiState {
         Some(self.add_tab_with_argv(TabLaunch {
             working_directory: None,
             tab_name,
+            private_title: false,
             session_id,
             initial_commands: crate::terminal::InitialCommands::default(),
             argv_override: Some(argv),
@@ -2052,6 +2073,7 @@ impl UiState {
         let TabLaunch {
             working_directory,
             tab_name,
+            private_title: initial_private_title,
             session_id,
             initial_commands,
             argv_override,
@@ -2466,9 +2488,10 @@ impl UiState {
         let label = Label::new(Some(&label_text));
         let custom_title = Rc::new(Cell::new(is_custom));
         let private_title = Rc::new(Cell::new(
-            replacement
-                .and_then(tab_private_title_cell)
-                .is_some_and(|private| private.get()),
+            initial_private_title
+                || replacement
+                    .and_then(tab_private_title_cell)
+                    .is_some_and(|private| private.get()),
         ));
         label.set_xalign(0.0);
         label.set_hexpand(true);
@@ -2694,15 +2717,12 @@ impl UiState {
         });
 
         // A reconnect takes the old tab's position without activating it.
-        let predecessor = replacement
+        let desired_page = replacement
             .and_then(|page| self.notebook.page_num(page))
-            .or_else(|| self.notebook.current_page());
-        let page_num = if let Some(current_page) = predecessor {
-            self.notebook
-                .insert_page(&term_wrapper, Some(&tab_box), Some(current_page + 1))
-        } else {
-            self.notebook.append_page(&term_wrapper, Some(&tab_box))
-        };
+            .map_or_else(|| self.new_tab_slot(pinned), |index| index + 1);
+        let page_num = self
+            .notebook
+            .insert_page(&term_wrapper, Some(&tab_box), Some(desired_page));
         self.notebook.set_tab_reorderable(&term_wrapper, true);
         if replacement.is_none() {
             self.notebook.set_current_page(Some(page_num));
@@ -3035,34 +3055,9 @@ impl UiState {
                 let page_name = tab_name_for_ctx.clone();
                 item.connect_clicked(move |_| {
                     popover_c.popdown();
-                    let page = notebook_page_named(&ui_duplicate_ctx.notebook, &page_name);
-                    let working_directory = page
-                        .as_ref()
-                        .and_then(PaneNode::from_widget)
-                        .and_then(|node| node.active_leaf())
-                        .and_then(|leaf| leaf.working_directory())
-                        .or_else(|| std::env::var("HOME").ok());
-                    let title = page
-                        .as_ref()
-                        .and_then(|page| custom_tab_title(&ui_duplicate_ctx.notebook, page));
-                    let private = page
-                        .as_ref()
-                        .and_then(tab_private_title_cell)
-                        .is_some_and(|flag| flag.get());
-                    ui_duplicate_ctx.add_new_tab(
-                        working_directory,
-                        title,
-                        None,
-                        crate::terminal::InitialCommands::default(),
-                    );
-                    if private {
-                        if let Some(new_page) = ui_duplicate_ctx
-                            .notebook
-                            .current_page()
-                            .and_then(|index| ui_duplicate_ctx.notebook.nth_page(Some(index)))
-                        {
-                            ui_duplicate_ctx.set_tab_title_privacy(&new_page, true);
-                        }
+                    if let Some(page) = notebook_page_named(&ui_duplicate_ctx.notebook, &page_name)
+                    {
+                        ui_duplicate_ctx.duplicate_tab(&page);
                     }
                 });
                 vbox.append(&item);
@@ -3402,6 +3397,48 @@ impl UiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn duplicate_tab_uses_source_mode_and_privacy_without_replaying_its_launch() {
+        use crate::config::{Config, TerminalMode};
+
+        gtk4::init().expect("GTK display");
+        let notebook = gtk4::Notebook::new();
+        let view = VteTerminalView::new(
+            Rc::new(RefCell::new(Config::safe_defaults())),
+            &["/bin/true".to_string()],
+            Some("/tmp"),
+            None,
+            &[],
+            Vec::new(),
+            None,
+        );
+        let leaf = PaneLeaf::Vte(Rc::new(view));
+        let page = leaf.root_widget();
+        leaf.attach_to(&page);
+        leaf.set_session_id("original");
+        set_tab_private_title(&page, true);
+        set_tab_custom_title(&page, true);
+        let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        header.append(&Label::new(Some("Project")));
+        notebook.append_page(&page, Some(&header));
+        let other = Label::new(Some("other"));
+        notebook.append_page(&other, None::<&gtk4::Widget>);
+        notebook.set_current_page(Some(1));
+
+        let launch = duplicate_tab_launch(&notebook, &page, &TerminalMode::Block).unwrap();
+        assert_eq!(launch.terminal_mode, TerminalMode::Vte);
+        assert_eq!(launch.tab_name.as_deref(), Some("Project"));
+        assert!(launch.private_title);
+        assert!(launch.session_id.is_none());
+        assert!(launch.initial_commands.as_slice().is_empty());
+        assert!(launch.argv_override.is_none() && launch.task.is_none() && launch.remote.is_none());
+
+        notebook.remove_page(Some(0));
+        assert!(duplicate_tab_launch(&notebook, &page, &TerminalMode::Block).is_none());
+        let _ = PaneLeaf::detach_from(&page);
+    }
 
     #[test]
     #[ignore = "requires a GTK display"]

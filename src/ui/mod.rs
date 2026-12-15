@@ -286,7 +286,18 @@ pub(crate) fn tab_private_title_cell(widget: &gtk4::Widget) -> Option<Rc<Cell<bo
     }
 }
 
+/// Every split root and pane can later become the notebook page after
+/// zoom or sibling exit. Keep the strip's live flag on all of them.
 pub(crate) fn attach_tab_private_title_cell(widget: &gtk4::Widget, value: Rc<Cell<bool>>) {
+    use gtk4::prelude::Cast;
+    if let Some(split) = widget.downcast_ref::<gtk4::Paned>() {
+        for child in [split.start_child(), split.end_child()]
+            .into_iter()
+            .flatten()
+        {
+            attach_tab_private_title_cell(&child, value.clone());
+        }
+    }
     unsafe {
         widget.set_data::<Rc<Cell<bool>>>(PRIVATE_TITLE_DATA, value);
     }

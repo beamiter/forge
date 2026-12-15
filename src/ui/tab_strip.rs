@@ -65,6 +65,16 @@ fn dropped_tab_index(source: u32, target: u32, after: bool) -> u32 {
     }
 }
 
+/// `boundary` counts pinned tabs other than the one being placed. This
+/// works both before a new insertion and after removing a moved source.
+fn tab_slot(requested: u32, pinned: bool, boundary: u32) -> u32 {
+    if pinned {
+        requested.min(boundary)
+    } else {
+        requested.max(boundary)
+    }
+}
+
 /// Clamp a native reorder to the source tab's pinned/unpinned partition.
 /// `pinned_count` includes the source before it is removed.
 fn dropped_tab_index_in_pinned_partition(
@@ -76,12 +86,8 @@ fn dropped_tab_index_in_pinned_partition(
     tab_count: u32,
 ) -> u32 {
     let requested = dropped_tab_index(source, target, after);
-    let last = tab_count.saturating_sub(1);
-    if source_pinned {
-        requested.min(pinned_count.saturating_sub(1)).min(last)
-    } else {
-        requested.max(pinned_count.min(last)).min(last)
-    }
+    let boundary = pinned_count.saturating_sub(u32::from(source_pinned));
+    tab_slot(requested, source_pinned, boundary).min(tab_count.saturating_sub(1))
 }
 
 fn clear_tab_drop_classes(widget: &gtk4::Widget) {
@@ -622,6 +628,19 @@ impl UiState {
                 .all(|leaf| bound.contains(&leaf.root_widget()))
     }
 
+    /// A hidden terminal must not remain a target of Close Selected Tabs.
+    /// Both filter edits and live title changes can hide an existing selection.
+    fn set_tab_button_visible(&self, button: &ToggleButton, visible: bool) {
+        if !visible && button.has_css_class("tab-selected") {
+            let name = button.widget_name();
+            self.selected_tabs
+                .borrow_mut()
+                .retain(|tab| tab != name.as_str());
+            button.remove_css_class("tab-selected");
+        }
+        button.set_visible(visible);
+    }
+
     pub(crate) fn apply_tab_filter(&self, query: &str) {
         // Visit notebook pages once when there are hosted panes. Ordinary
         // terminal tabs need no page lookup during a filter edit.
@@ -644,7 +663,8 @@ impl UiState {
                         .map(|label| label.as_ref().text().to_string())
                 }
                 .unwrap_or_default();
-                button.set_visible(
+                self.set_tab_button_visible(
+                    &button,
                     !hosted.contains(&button.widget_name()) && tab_title_matches(query, &title),
                 );
             }
@@ -671,7 +691,7 @@ impl UiState {
             } else {
                 false
             };
-            button.set_visible(matches && !hosted);
+            ui.set_tab_button_visible(&button, matches && !hosted);
             // The mirror binds to this label for its text, but a filtered
             // tab appearing or disappearing is a visibility change it has to
             // be told about.
@@ -830,6 +850,25 @@ impl UiState {
         install_pane_to_tab_drop_target(self.tab_strip.upcast_ref(), self.clone());
     }
 
+    /// The strip includes hidden tabs, just like the notebook. Walk only the
+    /// pinned prefix instead of looking up each page by name for every launch.
+    pub(super) fn new_tab_slot(&self, pinned: bool) -> u32 {
+        let requested = self
+            .notebook
+            .current_page()
+            .map_or_else(|| self.notebook.n_pages(), |index| index + 1);
+        let mut boundary = 0;
+        let mut child = self.tab_strip.first_child();
+        while let Some(button) = child {
+            if !button.has_css_class("tab-pinned") {
+                break;
+            }
+            boundary += 1;
+            child = button.next_sibling();
+        }
+        tab_slot(requested, pinned, boundary)
+    }
+
     fn reorder_tab_from_drop(&self, source_name: &str, target_name: &str, after: bool) -> bool {
         if source_name == target_name {
             return false;
@@ -882,6 +921,9 @@ impl UiState {
         let mut child = self.tab_strip.first_child();
         while let Some(c) = child {
             if c.widget_name() == name {
+                self.selected_tabs
+                    .borrow_mut()
+                    .retain(|tab| tab != name.as_str());
                 self.tab_strip.remove(&c);
                 return;
             }
@@ -913,61 +955,33 @@ impl UiState {
     }
 
     pub(crate) fn clear_tab_selection(&self) {
-        for tab_name in self.selected_tabs.borrow().iter() {
-            if let Some(mut child) = self.tab_strip.first_child() {
-                loop {
-                    if child.widget_name().as_str() == tab_name {
-                        if let Ok(btn) = child.clone().downcast::<ToggleButton>() {
-                            btn.remove_css_class("tab-selected");
-                        }
-                        break;
-                    }
-                    match child.next_sibling() {
-                        Some(next) => child = next,
-                        None => break,
-                    }
-                }
-            }
+        if self.selected_tabs.borrow().is_empty() {
+            return;
         }
         self.selected_tabs.borrow_mut().clear();
+        let mut child = self.tab_strip.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if let Ok(button) = widget.downcast::<ToggleButton>() {
+                button.remove_css_class("tab-selected");
+            }
+        }
     }
 
     pub(crate) fn toggle_tab_selection(&self, tab_name: &str) {
+        let Some(button) = self
+            .find_strip_button(tab_name)
+            .filter(|button| button.get_visible())
+        else {
+            return;
+        };
         let mut selected = self.selected_tabs.borrow_mut();
-        if let Some(pos) = selected.iter().position(|x| x == tab_name) {
+        if let Some(pos) = selected.iter().position(|name| name == tab_name) {
             selected.remove(pos);
-            // Remove CSS class
-            if let Some(mut child) = self.tab_strip.first_child() {
-                loop {
-                    if child.widget_name().as_str() == tab_name {
-                        if let Ok(btn) = child.clone().downcast::<ToggleButton>() {
-                            btn.remove_css_class("tab-selected");
-                        }
-                        break;
-                    }
-                    match child.next_sibling() {
-                        Some(next) => child = next,
-                        None => break,
-                    }
-                }
-            }
+            button.remove_css_class("tab-selected");
         } else {
             selected.push(tab_name.to_string());
-            // Add CSS class
-            if let Some(mut child) = self.tab_strip.first_child() {
-                loop {
-                    if child.widget_name().as_str() == tab_name {
-                        if let Ok(btn) = child.clone().downcast::<ToggleButton>() {
-                            btn.add_css_class("tab-selected");
-                        }
-                        break;
-                    }
-                    match child.next_sibling() {
-                        Some(next) => child = next,
-                        None => break,
-                    }
-                }
-            }
+            button.add_css_class("tab-selected");
         }
     }
 
@@ -989,21 +1003,23 @@ impl UiState {
                 .enumerate()
                 .filter(|(_, button)| button.widget_name() == name);
             let first = matching.next()?.0;
-            matching.next().is_none().then_some(first)
+            (matching.next().is_none() && buttons[first].get_visible()).then_some(first)
         };
         let (Some(from), Some(to)) = (unique_index(from_name), unique_index(to_name)) else {
             return;
         };
 
         self.clear_tab_selection();
-        let range = &buttons[from.min(to)..=from.max(to)];
-        *self.selected_tabs.borrow_mut() = range
-            .iter()
-            .map(|button| button.widget_name().to_string())
-            .collect();
-        for button in range {
-            button.add_css_class("tab-selected");
+        // get_visible() is the tab's own filter flag. Its parent may be
+        // unmapped when the sidebar or navigation drawer is collapsed.
+        let mut selected = Vec::new();
+        for button in &buttons[from.min(to)..=from.max(to)] {
+            if button.get_visible() {
+                selected.push(button.widget_name().to_string());
+                button.add_css_class("tab-selected");
+            }
         }
+        *self.selected_tabs.borrow_mut() = selected;
     }
 
     pub(crate) fn close_selected_tabs(&self) {
@@ -1077,34 +1093,36 @@ impl UiState {
     }
 
     pub(crate) fn move_tab_left(&self) {
-        if let Some(current_page) = self.notebook.current_page() {
-            if current_page > 0 {
-                let new_page = current_page - 1;
-                self.notebook.reorder_child(
-                    &self.notebook.nth_page(Some(current_page)).unwrap(),
-                    Some(new_page),
-                );
-                self.reorder_tab_strip_buttons();
-                self.notebook.set_current_page(Some(new_page));
-                self.sync_tab_strip_active(Some(new_page));
-            }
-        }
+        self.move_current_tab(-1);
     }
 
     pub(crate) fn move_tab_right(&self) {
-        if let Some(current_page) = self.notebook.current_page() {
-            let n_pages = self.notebook.n_pages();
-            if current_page < n_pages - 1 {
-                let new_page = current_page + 1;
-                self.notebook.reorder_child(
-                    &self.notebook.nth_page(Some(current_page)).unwrap(),
-                    Some(new_page),
-                );
-                self.reorder_tab_strip_buttons();
-                self.notebook.set_current_page(Some(new_page));
-                self.sync_tab_strip_active(Some(new_page));
-            }
+        self.move_current_tab(1);
+    }
+
+    fn move_current_tab(&self, delta: i32) {
+        let Some(index) = self.notebook.current_page() else {
+            return;
+        };
+        let Some(destination) = index
+            .checked_add_signed(delta)
+            .filter(|&i| i < self.notebook.n_pages())
+        else {
+            return;
+        };
+        let (Some(page), Some(neighbor)) = (
+            self.notebook.nth_page(Some(index)),
+            self.notebook.nth_page(Some(destination)),
+        ) else {
+            return;
+        };
+        // A one-step move is allowed exactly when it stays within a group.
+        if self.tab_page_is_pinned(&page) != self.tab_page_is_pinned(&neighbor) {
+            return;
         }
+        self.notebook.reorder_child(&page, Some(destination));
+        self.reorder_tab_strip_buttons();
+        self.sync_tab_strip_active(self.notebook.page_num(&page));
     }
 
     fn reorder_tab_strip_buttons(&self) {
@@ -1497,7 +1515,7 @@ mod tests {
     use super::{
         bell_attention_body, bell_badges_tab, command_finish_needs_failure_attention,
         dropped_tab_index, dropped_tab_index_in_pinned_partition, resolved_tab_pinned,
-        tab_drag_drop_target_preload, tab_title_matches, tab_width_after_drag,
+        tab_drag_drop_target_preload, tab_slot, tab_title_matches, tab_width_after_drag,
     };
 
     #[test]
@@ -1559,6 +1577,29 @@ mod tests {
         assert_eq!(dropped_tab_index(0, 2, true), 2);
         assert_eq!(dropped_tab_index(3, 1, false), 1);
         assert_eq!(dropped_tab_index(3, 1, true), 2);
+    }
+
+    #[test]
+    fn new_tab_and_promoted_pane_respect_the_pinned_prefix() {
+        // Keep new shells behind all pins even with the first pin active.
+        assert_eq!(tab_slot(1, false, 3), 3);
+        // Detaching a pinned pane from the background keeps it pinned.
+        assert_eq!(tab_slot(5, true, 2), 2);
+        for count in 0..=8 {
+            for boundary in 0..=count {
+                for requested in 0..=count {
+                    for pinned in [true, false] {
+                        let slot = tab_slot(requested, pinned, boundary);
+                        let mut tabs = (0..count).map(|i| i < boundary).collect::<Vec<_>>();
+                        tabs.insert(slot as usize, pinned);
+                        assert!(tabs.windows(2).all(|pair| pair != [false, true]));
+                        if (requested <= boundary && pinned) || (requested >= boundary && !pinned) {
+                            assert_eq!(slot, requested);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

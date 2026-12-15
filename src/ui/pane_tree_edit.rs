@@ -161,9 +161,20 @@ impl ExistingLeafSplitPlan {
             paned.set_end_child(Some(incoming));
         }
 
+        // The surviving tab button and its callbacks own the target's cell.
+        // Upgrade that same cell on commit and install it before GTK announces
+        // the new page. A rejected drop must not change either tab.
+        let privacy = super::tab_private_title_cell(&self.target_page).unwrap_or_default();
+        if super::tab_private_title_cell(incoming).is_some_and(|flag| flag.get()) {
+            privacy.set(true);
+        }
         match self.slot {
-            LeafSplitSlot::Start(_) | LeafSplitSlot::End(_) => self.target_page,
+            LeafSplitSlot::Start(_) | LeafSplitSlot::End(_) => {
+                super::attach_tab_private_title_cell(&self.target_page, privacy);
+                self.target_page
+            }
             LeafSplitSlot::Page { index, label, name } => {
+                super::attach_tab_private_title_cell(paned.upcast_ref(), privacy);
                 paned.set_widget_name(&name);
                 let inserted = notebook.insert_page(&paned, label.as_ref(), Some(index));
                 notebook.set_tab_reorderable(&paned, true);
@@ -350,6 +361,55 @@ fn restore_selection_after_replacement(
 #[cfg(test)]
 mod tests {
     use super::selection_after_replacement;
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn split_merge_shares_the_stricter_title_privacy_across_promotions() {
+        use crate::ui::{set_tab_private_title, tab_private_title_cell};
+        use gtk4::prelude::*;
+        use gtk4::{Label, Notebook, Orientation, Widget};
+        use std::rc::Rc;
+
+        gtk4::init().expect("GTK display");
+        for (source_private, target_private) in
+            [(true, false), (false, true), (true, true), (false, false)]
+        {
+            let notebook = Notebook::new();
+            let source = Label::new(Some("source")).upcast::<Widget>();
+            let target = Label::new(Some("target")).upcast::<Widget>();
+            set_tab_private_title(&source, source_private);
+            set_tab_private_title(&target, target_private);
+            let flag = tab_private_title_cell(&target).unwrap();
+            notebook.append_page(&source, None::<&Widget>);
+            notebook.append_page(&target, None::<&Widget>);
+            let plan = super::plan_existing_leaf_split(&notebook, &target, &target).unwrap();
+            assert_eq!(flag.get(), target_private);
+            notebook.remove_page(Some(0));
+            let page = plan.after_removing_page(0).commit(
+                &notebook,
+                &source,
+                Orientation::Horizontal,
+                true,
+            );
+            assert_eq!(flag.get(), source_private || target_private);
+            for widget in [&page, &source, &target] {
+                assert!(Rc::ptr_eq(&flag, &tab_private_title_cell(widget).unwrap()));
+            }
+
+            let incoming = Label::new(Some("nested")).upcast::<Widget>();
+            set_tab_private_title(&incoming, true);
+            let plan = super::plan_existing_leaf_split(&notebook, &page, &target).unwrap();
+            let nested = plan.commit(&notebook, &incoming, Orientation::Vertical, false);
+            assert_eq!(nested, page);
+            assert!(flag.get());
+            let promoted = super::detach_leaf_and_promote(&notebook, &source).unwrap();
+            for widget in [&promoted, &target, &incoming] {
+                assert!(Rc::ptr_eq(&flag, &tab_private_title_cell(widget).unwrap()));
+            }
+            set_tab_private_title(&promoted, false);
+            assert!(!flag.get());
+        }
+    }
 
     #[test]
     fn background_replacements_preserve_selected_identity_across_index_changes() {

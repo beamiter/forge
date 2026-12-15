@@ -614,18 +614,48 @@ pub(crate) fn terminal_working_directory(terminal: &Terminal) -> Option<String> 
 
 /// Decode an OSC 7 path only in this machine's filesystem namespace.
 fn local_osc7_working_directory(uri: &str) -> Option<String> {
+    local_osc7_for_host(uri, glib::host_name().as_str())
+}
+
+fn local_osc7_for_host(uri: &str, local_host: &str) -> Option<String> {
     // Bound allocation before percent-decoding an untrusted terminal report.
-    if uri.len() > 16 * 1024 {
+    if uri.len() > 16 * 1024 || uri.contains('\0') {
         return None;
     }
-    let (path, host) = glib::filename_from_uri(uri).ok()?;
-    if host.as_deref().is_some_and(|host| {
-        !host.is_empty()
-            && !host.eq_ignore_ascii_case("localhost")
-            && !host.eq_ignore_ascii_case(glib::host_name().as_str())
-    }) {
-        return None;
-    }
+    let path = match glib::filename_from_uri(uri) {
+        Ok((path, host)) => {
+            if host.as_deref().is_some_and(|host| {
+                !host.is_empty()
+                    && !host.eq_ignore_ascii_case("localhost")
+                    && !host.eq_ignore_ascii_case(local_host)
+            }) {
+                return None;
+            }
+            path
+        }
+        Err(_) => {
+            // GLib rejects a digit at the start of the final hostname label,
+            // including common container IDs. Only retry the exact local
+            // authority and let GLib validate the original path as usual.
+            let (host, suffix) = uri.strip_prefix("file://")?.split_once('/')?;
+            if !host.eq_ignore_ascii_case(local_host)
+                || !host
+                    .rsplit('.')
+                    .next()?
+                    .as_bytes()
+                    .first()?
+                    .is_ascii_digit()
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            {
+                return None;
+            }
+            glib::filename_from_uri(&format!("file:///{suffix}"))
+                .ok()?
+                .0
+        }
+    };
     let path = path.to_str()?;
     (std::path::Path::new(path).is_absolute()
         && jterm_core::execution_journal::is_valid_jsh_cwd(path))
@@ -1762,6 +1792,28 @@ mod local_cwd_authority_tests {
                 local_osc7_working_directory(&uri).as_deref(),
                 Some("/tmp/My Files")
             );
+        }
+    }
+
+    #[test]
+    fn local_osc7_keeps_digit_leading_hostnames_local_without_accepting_lookalikes() {
+        let decode = |uri| super::local_osc7_for_host(uri, "7shell");
+        assert_eq!(
+            decode("file://7SHELL/tmp/a%20%E7%95%8C").as_deref(),
+            Some("/tmp/a 界")
+        );
+        for uri in [
+            "file://7shell.invalid/tmp",
+            "file://user@7shell/tmp",
+            "file://7shell:22/tmp",
+            "file://7shell@other/tmp",
+            "file://7shell/tmp/a%00b",
+            "file://7shell/tmp/%2",
+            "file://7shell/tmp/\0",
+            "file://7shell/tmp/%0a",
+            "sftp://7shell/tmp",
+        ] {
+            assert_eq!(decode(uri), None, "{uri:?}");
         }
     }
 

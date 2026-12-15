@@ -644,7 +644,6 @@ impl UiState {
 
         let target_pinned = self.tab_page_is_pinned(&target.page);
         let target_custom_title = tab_custom_title_cell(&target.page);
-        let target_private_title = tab_private_title_cell(&target.page);
         let (axis, incoming_first) = split_placement(zone);
         let orientation = match axis {
             SplitAxis::Horizontal => Orientation::Horizontal,
@@ -658,9 +657,6 @@ impl UiState {
             root.set_focus(None::<&gtk4::Widget>);
         }
         self.remove_strip_button_for(&source.page);
-        self.selected_tabs
-            .borrow_mut()
-            .retain(|name| name != &source_name);
         self.session_ids.borrow_mut().remove(&source_tab_num);
         let moved_connection = self.tab_connections.borrow_mut().remove(&source_tab_num);
         self.notebook.remove_page(Some(source_page_index));
@@ -674,8 +670,8 @@ impl UiState {
         if let Some(custom_title) = target_custom_title {
             attach_tab_custom_title_cell(&page, custom_title);
         }
-        if let Some(private_title) = target_private_title {
-            attach_tab_private_title_cell(&page, private_title);
+        if tab_private_title_cell(&page).is_some_and(|flag| flag.get()) {
+            self.set_tab_title_privacy(&page, true);
         }
         if let Some(connection) = moved_connection {
             let status = connection.status;
@@ -794,12 +790,17 @@ impl UiState {
         // not, and the numbers would stop matching the layout.
         let leaves = node.leaves();
         let split = leaves.len() > 1;
+        let private = tab_private_title_cell(page_widget).is_some_and(|flag| flag.get());
         let focused_root = node.active_leaf().map(|leaf| leaf.root_widget());
         for (position, leaf) in leaves.iter().enumerate() {
             let header = leaf.pane_header();
             header.set_header_visible(split);
             header.set_focused(focused_root.as_ref() == Some(&leaf.root_widget()));
             if !split {
+                continue;
+            }
+            if private {
+                header.set_status(position, "Private", None, None);
                 continue;
             }
             let cwd = self.pane_working_directory(leaf);
@@ -954,6 +955,10 @@ impl UiState {
                 let new_widget = new_leaf.root_widget();
 
                 let paned = Paned::new(orientation);
+                if let Some(flag) = private_title {
+                    attach_tab_private_title_cell(paned.upcast_ref(), flag.clone());
+                    attach_tab_private_title_cell(&new_widget, flag);
+                }
                 paned.set_hexpand(true);
                 paned.set_vexpand(true);
                 paned.set_resize_start_child(true);
@@ -989,12 +994,6 @@ impl UiState {
                                         attach_tab_custom_title_cell(
                                             &paned.clone().upcast(),
                                             custom_title,
-                                        );
-                                    }
-                                    if let Some(private_title) = private_title.clone() {
-                                        attach_tab_private_title_cell(
-                                            &paned.clone().upcast(),
-                                            private_title,
                                         );
                                     }
                                     let tab_label = self.notebook.tab_label(&candidate);
