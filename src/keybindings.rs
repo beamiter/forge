@@ -11,6 +11,8 @@
 use jterm_core::keybindings::{is_unbind_token, parse, Chord};
 use std::collections::HashMap;
 
+const LAST_USED_TAB_CHORD: &str = "Ctrl+Alt+P";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct KeybindingOverrideIssue {
     /// Key inside `[keybindings]`, without the table prefix.
@@ -60,6 +62,7 @@ pub(crate) enum Action {
     SplitVertical,
     PrevTab,
     NextTab,
+    SwitchToLastUsedTab,
     ScrollUp,
     ScrollDown,
     /// Unified command navigation is explicit and has no default shell chord.
@@ -205,6 +208,7 @@ impl Action {
             Action::SplitVertical => "Split top/bottom",
             Action::PrevTab => "Previous tab",
             Action::NextTab => "Next tab",
+            Action::SwitchToLastUsedTab => "Switch to last used tab",
             Action::ScrollUp => "Scroll up",
             Action::ScrollDown => "Scroll down",
             Action::PreviousCommand => "Previous command",
@@ -332,6 +336,7 @@ impl Action {
             Action::SplitVertical => Some("split_vertical"),
             Action::PrevTab => Some("prev_tab"),
             Action::NextTab => Some("next_tab"),
+            Action::SwitchToLastUsedTab => Some("switch_to_last_used_tab"),
             Action::ScrollUp => Some("scroll_up"),
             Action::ScrollDown => Some("scroll_down"),
             Action::PreviousCommand => Some("previous_command"),
@@ -450,6 +455,7 @@ impl Action {
             Action::SplitVertical,
             Action::PrevTab,
             Action::NextTab,
+            Action::SwitchToLastUsedTab,
             Action::ScrollUp,
             Action::ScrollDown,
             Action::PreviousCommand,
@@ -599,6 +605,7 @@ impl KeybindingMap {
         bind("Ctrl+Shift+D", Action::SplitVertical);
         bind("Ctrl+Shift+Tab", Action::PrevTab);
         bind("Ctrl+Tab", Action::NextTab);
+        bind(LAST_USED_TAB_CHORD, Action::SwitchToLastUsedTab);
         bind("Ctrl+Up", Action::ScrollUp);
         bind("Ctrl+Down", Action::ScrollDown);
         bind("Ctrl+PageUp", Action::PrevTab);
@@ -769,6 +776,14 @@ impl KeybindingMap {
                 });
             }
             if let Some(existing) = candidate.bindings.get(&chord).copied() {
+                // This newly added default must not invalidate older configs
+                // that already use its chord. Two explicit requests still
+                // conflict in the check above.
+                if existing == Action::SwitchToLastUsedTab
+                    && parse(LAST_USED_TAB_CHORD).ok() == Some(chord)
+                {
+                    continue;
+                }
                 let owner = existing.config_key().map_or_else(
                     || format!("the non-configurable default action '{}'", existing.name()),
                     |key| format!("keybindings.{key} ('{}')", existing.name()),
@@ -868,6 +883,28 @@ mod tests {
     //! live VTE consumes a chord before the block-mode capture phase sees
     //! it) — that needs a GTK event loop and is tracked separately.
     use super::*;
+
+    #[test]
+    fn last_used_tab_is_configurable_and_respects_an_existing_chord() {
+        let action = Action::SwitchToLastUsedTab;
+        let default = parse("Ctrl+Alt+P").unwrap();
+        let map = KeybindingMap::from_defaults();
+        assert_eq!(map.lookup(&default), Some(action));
+        assert!(map.all_bound_actions().iter().any(|(a, _)| *a == action));
+        let bindings = |text: &str| KeybindingMap::from_user_overrides(&text.parse().unwrap());
+        let remapped = bindings("switch_to_last_used_tab = 'F7'").unwrap();
+        assert_eq!(remapped.lookup(&parse("F7").unwrap()), Some(action));
+        assert_eq!(remapped.lookup(&default), None);
+        let disabled = bindings("switch_to_last_used_tab = false").unwrap();
+        assert_eq!(disabled.lookup(&default), None);
+        let existing = bindings("duplicate_tab = 'Alt+Ctrl+P'").unwrap();
+        assert_eq!(existing.lookup(&default), Some(Action::DuplicateTab));
+        assert!(existing.binding_display(&action).is_empty());
+        assert!(
+            bindings("duplicate_tab = 'Ctrl+Alt+P'\nswitch_to_last_used_tab = 'Ctrl+Alt+P'")
+                .is_err()
+        );
+    }
 
     #[test]
     fn explicit_tab_actions_have_independent_bindings() {

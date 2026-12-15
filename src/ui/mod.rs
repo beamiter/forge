@@ -88,6 +88,7 @@ pub(crate) mod workspace_visibility;
 pub(crate) use sidebar_tabs::configure_layout as configure_sidebar_layout;
 #[cfg(test)]
 mod tab_geometry_tests;
+mod tab_navigation;
 mod tab_strip;
 mod tabs;
 mod task_ops;
@@ -461,6 +462,7 @@ pub(crate) struct UiState {
     pub(crate) tab_search_entry: SearchEntry,
     pub(crate) sidebar_terminals: gtk4::Expander,
     pub(crate) selected_tabs: Rc<RefCell<Vec<String>>>,
+    pub(crate) tab_history: Rc<RefCell<tab_navigation::TabHistory>>,
     /// Global identity/generation for one native tab drag. Delayed hover work
     /// must be bound to this state rather than to a target button alone.
     pub(crate) tab_drag_state: Rc<RefCell<pane_dnd::TabDragState>>,

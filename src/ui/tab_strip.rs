@@ -6,8 +6,9 @@ use libadwaita as adw;
 use std::collections::HashSet;
 
 use super::pane_dnd::{tab_payload_can_split, PaneDragPayload, TabDragPayload};
-use super::tabs::notebook_page_named;
+use super::tabs::{notebook_page_named, tab_num_for_widget};
 use super::*;
+use crate::keybindings::Action;
 
 const TAB_WIDTH_HANDLE_DATA: &str = "tab-width-resize-handle";
 
@@ -539,6 +540,7 @@ impl UiState {
         {
             self.activate_tab_named(&tab_name);
         }
+        self.remember_current_tab();
     }
 
     pub(crate) fn commit_tab_split_drag(&self, dragged_session: &str) {
@@ -917,6 +919,9 @@ impl UiState {
 
     /// Remove the tab strip button that corresponds to a notebook page widget.
     pub(crate) fn remove_strip_button_for(&self, widget: &gtk4::Widget) {
+        if let Some(id) = tab_num_for_widget(widget) {
+            self.tab_history.borrow_mut().forget(id);
+        }
         let name = widget.widget_name();
         let mut child = self.tab_strip.first_child();
         while let Some(c) = child {
@@ -931,26 +936,53 @@ impl UiState {
         }
     }
 
-    pub(crate) fn switch_tab(&self, direction: i32) {
-        if let Some(page) = self.notebook.current_page() {
-            let n = self.notebook.n_pages();
-            if n == 0 {
-                return;
+    pub(crate) fn remember_current_tab(&self) {
+        // Drag hover temporarily activates a page. Record only the final
+        // selection after drag-end restores the origin or commits a split.
+        if self.tab_drag_state.borrow().is_active() || !self.terminal_workspace_visible() {
+            return;
+        }
+        let Some(page) = self
+            .notebook
+            .current_page()
+            .and_then(|i| self.notebook.nth_page(Some(i)))
+        else {
+            return;
+        };
+        if let Some(id) = tab_num_for_widget(&page) {
+            self.tab_history.borrow_mut().visit(id);
+        }
+    }
+
+    pub(super) fn switch_tab(&self, action: Action) {
+        if self.tab_drag_state.borrow().is_active() {
+            return;
+        }
+        let Some(current) = self
+            .notebook
+            .current_page()
+            .and_then(|i| self.notebook.nth_page(Some(i)))
+            .and_then(|page| tab_num_for_widget(&page))
+        else {
+            return;
+        };
+        let mut tabs = Vec::with_capacity(self.notebook.n_pages() as usize);
+        let mut child = self.tab_strip.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if let Some(id) = tab_num_for_widget(&widget) {
+                // The strip itself may be collapsed or mirrored in the sidebar.
+                tabs.push((id, widget.get_visible()));
             }
-            let next = if direction > 0 {
-                if page < n - 1 {
-                    page + 1
-                } else {
-                    0
-                }
-            } else {
-                if page > 0 {
-                    page - 1
-                } else {
-                    n.saturating_sub(1)
-                }
-            };
-            self.activate_terminal_tab(next);
+        }
+        let target = self.tab_history.borrow().target(action, current, &tabs);
+        if let Some(index) = target
+            .and_then(|id| notebook_page_named(&self.notebook, &format!("tab-{id}")))
+            .and_then(|page| self.notebook.page_num(&page))
+        {
+            // A shortcut can beat the switch-page idle after opening a tab.
+            self.remember_current_tab();
+            self.activate_terminal_tab(index);
         }
     }
 

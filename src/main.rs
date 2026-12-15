@@ -159,49 +159,30 @@ fn function_key_number(name: &str) -> Option<u8> {
     }
 }
 
-/// A shortcut which must let its trigger key finish dispatching before
-/// mutating focus.
-///
-/// Creating and focusing a VTE from Ctrl+Shift+T's key-pressed callback sends
-/// the press to the old IM context but subsequent releases to the new one.
-/// fcitx/ibus can then leave the new context inactive until a later tab
-/// round-trip. Waiting for T's release gives the old IM context the matching
-/// press/release pair. Do not wait for modifier-state notifications here:
-/// capture-phase shortcut handling does not guarantee a later `modifiers`
-/// signal, which could leave tab creation pending indefinitely.
-#[derive(Debug)]
-struct DeferredFocusShortcut {
-    action: Action,
-    trigger_keycode: u32,
-    trigger_released: bool,
+/// Keep the old IM context focused through the trigger's release. Trigger
+/// keys can overlap when the user keeps a common set of modifiers held.
+/// Never wait for modifier notifications: GTK may omit them during capture.
+#[derive(Debug, Default)]
+struct DeferredFocusShortcuts {
+    held: HashMap<u32, Action>,
 }
 
-impl DeferredFocusShortcut {
-    fn new(action: Action, trigger_keycode: u32) -> Self {
-        Self {
-            action,
-            trigger_keycode,
-            trigger_released: false,
-        }
+impl DeferredFocusShortcuts {
+    fn press(&mut self, keycode: u32, action: Action) {
+        self.held.entry(keycode).or_insert(action);
     }
 
-    fn key_released(&mut self, keycode: u32) {
-        if keycode == self.trigger_keycode {
-            self.trigger_released = true;
-        }
+    fn owns_repeat(&self, keycode: u32) -> bool {
+        self.held.contains_key(&keycode)
     }
 
-    fn ready(&self) -> bool {
-        self.trigger_released
+    fn release(&mut self, keycode: u32) -> Option<Action> {
+        self.held.remove(&keycode)
     }
-}
 
-fn take_ready_shortcut(pending: &RefCell<Option<DeferredFocusShortcut>>) -> Option<Action> {
-    let mut pending = pending.borrow_mut();
-    pending
-        .as_ref()
-        .is_some_and(DeferredFocusShortcut::ready)
-        .then(|| pending.take().expect("ready shortcut must exist").action)
+    fn reset(&mut self) {
+        self.held.clear();
+    }
 }
 
 fn tab_focus_request_is_current(
@@ -1631,6 +1612,7 @@ pub fn run() -> glib::ExitCode {
             tab_search_entry: tab_search_entry.clone(),
             sidebar_terminals: terminals.clone(),
             selected_tabs: Rc::new(RefCell::new(Vec::new())),
+            tab_history: Rc::new(RefCell::new(Default::default())),
             tab_drag_state: Rc::new(RefCell::new(Default::default())),
             tab_focus_generation: Rc::new(Cell::new(0)),
             terminal_close_in_progress: Rc::new(Cell::new(false)),
@@ -2027,6 +2009,10 @@ pub fn run() -> glib::ExitCode {
             }
         }
 
+        // Restoring a workspace constructs each tab in turn. Only the final
+        // selection counts as a visit in this window.
+        ui.remember_current_tab();
+
         if session_persistence {
             // A snapshot may have been written while redaction was disabled
             // and restored after the user enabled it in config. Upgrade the
@@ -2095,11 +2081,15 @@ pub fn run() -> glib::ExitCode {
         crate::enter_ownership::install_controller(&key_controller);
 
         let ui_clone = ui.clone();
-        let pending_focus_shortcut: Rc<RefCell<Option<DeferredFocusShortcut>>> =
-            Rc::new(RefCell::new(None));
-        let pending_for_press = pending_focus_shortcut.clone();
+        let pending_focus_shortcuts = Rc::new(RefCell::new(DeferredFocusShortcuts::default()));
+        let pending_for_press = pending_focus_shortcuts.clone();
 
         key_controller.connect_key_pressed(move |_controller, keyval, keycode, state| {
+            // The trigger can keep repeating after its modifiers are lifted.
+            // Never pass those repeats through as text to the old terminal.
+            if pending_for_press.borrow().owns_repeat(keycode) {
+                return true.into();
+            }
                 if crate::eva_companion::owns_keyboard(ui_clone.window.upcast_ref()){return glib::Propagation::Proceed;}
             // Embedded Vim owns Quick Open before the shell's global
             // command-palette binding can consume this capture event.
@@ -2183,14 +2173,8 @@ pub fn run() -> glib::ExitCode {
                         .and_downcast::<gtk4::Text>()
                 };
                 match action {
-                    Action::NewTab => {
-                        // Keep the old VTE/IME context focused until it has seen
-                        // T's matching release. Modifier release signals are
-                        // intentionally not part of the completion condition.
-                        let mut pending = pending_for_press.borrow_mut();
-                        if pending.is_none() {
-                            *pending = Some(DeferredFocusShortcut::new(action, keycode));
-                        }
+                    Action::NewTab | Action::SwitchToLastUsedTab => {
+                        pending_for_press.borrow_mut().press(keycode, action);
                         return true.into();
                     }
                     Action::Copy => {
@@ -2240,17 +2224,14 @@ pub fn run() -> glib::ExitCode {
             false.into()
         });
 
-        let pending_for_release = pending_focus_shortcut.clone();
+        let pending_for_release = pending_focus_shortcuts.clone();
         let ui_for_release = ui.clone();
         let cross_block_toggle_for_release = ui.cross_block_search_toggle_latch.clone();
         key_controller.connect_key_released(move |_, _, keycode, _| {
             cross_block_toggle_for_release
                 .borrow_mut()
                 .release(keycode);
-            if let Some(pending) = pending_for_release.borrow_mut().as_mut() {
-                pending.key_released(keycode);
-            }
-            if let Some(action) = take_ready_shortcut(&pending_for_release) {
+            if let Some(action) = pending_for_release.borrow_mut().release(keycode) {
                 let ui = ui_for_release.clone();
                 // Let the old widget and its IM context finish dispatching the
                 // release before the action maps/focuses a new VTE.
@@ -2258,12 +2239,12 @@ pub fn run() -> glib::ExitCode {
             }
         });
 
-        let pending_for_deactivate = pending_focus_shortcut.clone();
+        let pending_for_deactivate = pending_focus_shortcuts.clone();
         let cross_block_toggle_for_deactivate = ui.cross_block_search_toggle_latch.clone();
         let ui_for_window_presence = ui.clone();
         window.connect_is_active_notify(move |window| {
             if !window.is_active() {
-                pending_for_deactivate.borrow_mut().take();
+                pending_for_deactivate.borrow_mut().reset();
                 // A compositor/window-manager focus change may drop the
                 // physical release; never strand this window's toggle latch.
                 cross_block_toggle_for_deactivate.borrow_mut().reset();
@@ -2369,6 +2350,9 @@ pub fn run() -> glib::ExitCode {
             // notebook has not switched to yet while this signal runs.
             let ui_ft = ui_for_switch.clone();
             glib::idle_add_local_once(move || {
+                // A split or zoom replaces the page synchronously. Ignore
+                // GTK's temporary selection of the neighboring page.
+                ui_ft.remember_current_tab();
                 ui_ft.file_tree_goto_current_cwd();
                 ui_ft.refresh_bottom_bar();
                 ui_ft.sync_organism_presence();
@@ -3064,26 +3048,53 @@ mod tests {
     }
 
     #[test]
-    fn new_tab_runs_after_trigger_release_even_with_modifiers_still_held() {
-        let pending =
-            std::cell::RefCell::new(Some(super::DeferredFocusShortcut::new(Action::NewTab, 28)));
+    fn last_used_tab_overlaps_new_tab_without_losing_or_repeating_either_action() {
+        let recent = Action::SwitchToLastUsedTab;
+        for (first, second) in [
+            ((28, Action::NewTab), (33, recent)),
+            ((33, recent), (28, Action::NewTab)),
+        ] {
+            let mut pending = super::DeferredFocusShortcuts::default();
+            pending.press(28, Action::NewTab);
+            pending.press(33, recent);
+            assert_eq!(pending.release(37), None);
+            assert!(!pending.owns_repeat(37));
+            assert!(pending.owns_repeat(28) && pending.owns_repeat(33));
+            assert_eq!(pending.release(first.0), Some(first.1));
+            assert_eq!(pending.release(first.0), None);
+            assert!(!pending.owns_repeat(first.0));
+            assert!(pending.owns_repeat(second.0));
+            assert_eq!(pending.release(second.0), Some(second.1));
+            assert_eq!(pending.release(second.0), None);
+        }
+    }
 
-        pending.borrow_mut().as_mut().unwrap().key_released(28);
-        assert_eq!(super::take_ready_shortcut(&pending), Some(Action::NewTab));
-        assert!(pending.borrow().is_none());
-        assert_eq!(super::take_ready_shortcut(&pending), None);
+    #[test]
+    fn new_tab_runs_after_trigger_release_even_with_modifiers_still_held() {
+        let mut pending = super::DeferredFocusShortcuts::default();
+        pending.press(28, Action::NewTab);
+        assert_eq!(pending.release(28), Some(Action::NewTab));
+        assert_eq!(pending.release(28), None);
     }
 
     #[test]
     fn new_tab_ignores_unrelated_key_releases() {
-        let pending =
-            std::cell::RefCell::new(Some(super::DeferredFocusShortcut::new(Action::NewTab, 28)));
+        let mut pending = super::DeferredFocusShortcuts::default();
+        pending.press(28, Action::NewTab);
+        assert_eq!(pending.release(37), None);
+        assert_eq!(pending.release(28), Some(Action::NewTab));
+    }
 
-        pending.borrow_mut().as_mut().unwrap().key_released(37);
-        assert_eq!(super::take_ready_shortcut(&pending), None);
-
-        pending.borrow_mut().as_mut().unwrap().key_released(28);
-        assert_eq!(super::take_ready_shortcut(&pending), Some(Action::NewTab));
+    #[test]
+    fn deactivation_discards_all_deferred_tab_shortcuts() {
+        let mut pending = super::DeferredFocusShortcuts::default();
+        pending.press(28, Action::NewTab);
+        pending.press(33, Action::SwitchToLastUsedTab);
+        pending.reset();
+        for key in [28, 33] {
+            assert!(!pending.owns_repeat(key));
+            assert_eq!(pending.release(key), None);
+        }
     }
 
     #[test]

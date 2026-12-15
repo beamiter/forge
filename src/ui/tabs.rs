@@ -166,7 +166,7 @@ fn update_tab_process_label(label: &Label, process: Option<&str>) {
     }
 }
 
-fn tab_num_for_widget(widget: &gtk4::Widget) -> Option<u32> {
+pub(super) fn tab_num_for_widget(widget: &gtk4::Widget) -> Option<u32> {
     widget
         .widget_name()
         .strip_prefix("tab-")
@@ -363,6 +363,7 @@ impl UiState {
             }
         }
         self.sync_tab_strip_active(Some(index));
+        self.remember_current_tab();
     }
 
     fn make_tab_strip_button_keyboard_accessible(

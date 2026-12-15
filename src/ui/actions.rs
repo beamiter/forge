@@ -468,12 +468,10 @@ impl UiState {
                 log::debug!("Split vertical");
                 self.split_current(Orientation::Vertical);
             }
-            Action::PrevTab => {
-                self.switch_tab(-1);
-            }
-            Action::NextTab => {
-                self.switch_tab(1);
-            }
+            Action::PrevTab
+            | Action::NextTab
+            | Action::SwitchToLastUsedTab
+            | Action::QuickSwitchTab(_) => self.switch_tab(action),
             Action::ScrollUp => {
                 if let Some(term_view) = self.current_term_view() {
                     term_view.scroll_lines(-3);
@@ -508,17 +506,6 @@ impl UiState {
             }
             Action::CyclePaneFocusBackward => {
                 self.cycle_pane_focus(-1);
-            }
-            Action::QuickSwitchTab(n) => {
-                let n_pages = self.notebook.n_pages();
-                if n_pages > 0 {
-                    let target = if n == 9 {
-                        n_pages - 1
-                    } else {
-                        (n as u32).min(n_pages - 1)
-                    };
-                    self.activate_terminal_tab(target);
-                }
             }
             Action::ConnectRemote(index) => {
                 let safe_mode = std::env::var_os("FORGE_SAFE_MODE").is_some();

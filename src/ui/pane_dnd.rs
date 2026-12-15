@@ -72,6 +72,10 @@ impl Default for TabDragState {
 }
 
 impl TabDragState {
+    pub(super) fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
     fn advance(&mut self) -> Option<u64> {
         self.generation = self
             .generation
@@ -443,7 +447,9 @@ mod tests {
         assert!(state.begin(payload.clone(), Some("tab-origin".to_string())));
         let token = state.schedule_hover(&payload, "tab-preview").unwrap();
         assert!(state.activate_hover(&token));
+        assert!(state.is_active());
         assert_eq!(state.end().as_deref(), Some("tab-origin"));
+        assert!(!state.is_active());
 
         assert!(state.begin(payload.clone(), Some("tab-origin".to_string())));
         let token = state.schedule_hover(&payload, "tab-preview").unwrap();

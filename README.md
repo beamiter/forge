@@ -302,6 +302,14 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 
 按 `Ctrl+Shift+L` 筛选标签。在标签栏按住 Ctrl 单击可切换选择，按住 Shift 单击可选择范围。
 范围只包含可见标签。筛选或标题更新使标签隐藏时，它会退出多选，以免批量关闭时误关。
+用 `Ctrl+Tab`、`Ctrl+Shift+Tab`、`Ctrl+PageDown`、`Ctrl+PageUp` 或 `Ctrl+1`…`Ctrl+9`
+切换标签时，同样只按可见标签的顺序导航。
+
+按 `Ctrl+Alt+P` 在最近使用的两个标签之间往返，也可从命令面板运行 **Switch to last used tab**。
+固定、重排和分屏不改变访问顺序。拖动悬停只预览目标，取消后回到原标签，预览不计作访问。
+已关闭或暂时隐藏的标签会被跳过。没有其他访问过的可见标签时，按键不会切换标签或写入终端。
+访问记录只保留在当前窗口。可在 `[keybindings]` 中改绑 `switch_to_last_used_tab` 或设为 `false`。
+若配置已把 `Ctrl+Alt+P` 绑定给其他操作，原绑定优先。
 
 Linux 发行包的普通 Shell、Block、Chat 和 Unified 窗格使用共享终端。
 每个窗格保留自己的 PTY、视图和输入法状态。Flatpak 的宿主 Shell 通过共享的宿主接入路径启动。
@@ -484,6 +492,7 @@ jsh_update_check = "daily"    # "startup" 每次启动联网；"daily" 复用缓
 |---|---|
 | 新建 / 关闭 | `Ctrl+Shift+T` / `Ctrl+Shift+W` |
 | 下一个 / 上一个标签 | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| 切回上次使用的标签 | `Ctrl+Alt+P` |
 | 标签 1–8 / 最后一个 | `Ctrl+1`…`Ctrl+8` / `Ctrl+9` |
 | 搜索 / 命令面板 | `Ctrl+Shift+F` / `Ctrl+Shift+P` |
 | 快速提取与复制（Quick Select） | `Ctrl+Shift+Space` |
