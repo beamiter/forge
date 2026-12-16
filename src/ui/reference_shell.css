@@ -746,8 +746,18 @@ window.forge-window.reference-shell .reference-inspector .local-preview label.lo
 window.forge-window.reference-shell .reference-inspector .local-preview label.local-preview-md-body { font-size: 10.5px; color: #c8d6ea; }
 window.forge-window.reference-shell .reference-inspector .local-preview label.local-preview-md-quote { padding: 5px 8px; border-left: 3px solid @ACCENT@; background: #132033; color: #a8bad4; font-size: 10px; }
 .reference-shell .reference-inspector .local-preview-md-code { padding: 8px 10px; border-radius: 6px; border: 1px solid #283a54; background: #070d17; }
+.reference-shell .reference-inspector .local-preview-md-code-header { margin-bottom: 2px; }
 window.forge-window.reference-shell .reference-inspector .local-preview label.local-preview-md-code-lang { font-size: 8.5px; font-weight: 600; color: #7f96b8; }
+.reference-shell .reference-inspector .local-preview button.local-preview-md-copy { min-height: 18px; padding: 1px 6px; font-size: 8.5px; }
 window.forge-window.reference-shell .reference-inspector .local-preview label.local-preview-md-code-text { font-family: "DejaVu Sans Mono", monospace; font-size: 10px; color: #c8dcfa; }
+window.forge-window.reference-shell .reference-inspector .local-preview label.local-preview-md-task-done { color: #7b8ea8; }
+.reference-shell .reference-inspector .local-preview-md-table { border: 1px solid #283a54; border-radius: 6px; background: #0a1220; padding: 4px; }
+window.forge-window.reference-shell .reference-inspector .local-preview label.local-preview-md-th { font-size: 9.5px; font-weight: 700; color: #e4eefc; padding: 3px 7px; background: #142136; }
+window.forge-window.reference-shell .reference-inspector .local-preview label.local-preview-md-td { font-size: 9.5px; color: #c4d3e8; padding: 3px 7px; }
+.reference-shell .reference-inspector .local-preview-outline { border: 1px solid #27374f; border-radius: 7px; background: #0b1320; padding: 4px; }
+.reference-shell .reference-inspector .local-preview button.local-preview-outline-item { min-height: 20px; padding: 2px 6px; border-color: transparent; background: transparent; color: #c6d5ec; }
+.reference-shell .reference-inspector .local-preview button.local-preview-outline-item:hover { background: #1c2d4a; border-color: #35507d; }
+window.forge-window.reference-shell .reference-inspector .local-preview label.local-preview-outline-line { font-family: "DejaVu Sans Mono", monospace; font-size: 8.5px; color: #7f96b8; }
 .reference-shell .reference-inspector .local-preview-image-scroll { border: 1px solid #27374f; border-radius: 8px; background: #090f19; }
 .reference-shell .reference-inspector .local-preview-image-scroll.local-preview-checkerboard {
   background-color: #1a2330;
