@@ -142,11 +142,13 @@ pub(crate) fn install_hover(terminal: &Terminal) {
     let custom = Rc::new(std::cell::Cell::new(false));
     let previous = custom.clone();
     let weak = terminal.downgrade();
-    motion.connect_motion(move |_, x, y| {
+    motion.connect_motion(move |controller, x, y| {
         let Some(terminal) = weak.upgrade() else {
             return;
         };
-        let matched = terminal.check_hyperlink_at(x, y).is_none()
+        let ctrl_only = crate::link_gesture::ctrl_only_modifiers(controller.current_event_state());
+        let matched = ctrl_only
+            && terminal.check_hyperlink_at(x, y).is_none()
             && hit(&terminal, x, y).is_some_and(|reference| {
                 !reference.blocked
                     && (!reference.web || jterm_core::link::is_openable_url(&reference.target))

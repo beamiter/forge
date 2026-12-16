@@ -4,12 +4,13 @@ In **Files**, right-click a single file in the local tree and choose
 **Preview file**. The inspector reads that exact filename, including any
 literal colons.
 
-Click a file reference in terminal text to open the right inspector's **Local
-file preview** page. This works with unambiguous absolute Unix paths, relative
-paths such as `src/App.tsx`, and common source filenames such as `README.md`
-or `package.json`. Ctrl+left-click also opens the inspector. Confirm
-**Read local file** when the displayed path belongs to this machine. The preview
-reads the file after that confirmation.
+Ctrl+left-click a file reference in terminal text to open the right inspector's
+**Local file preview** page. This works with unambiguous absolute Unix paths,
+relative paths such as `src/App.tsx`, and common source filenames such as
+`README.md` or `package.json`. Holding Ctrl over a detected path shows a pointer
+cursor and preview tooltip; plain single-clicks remain ordinary terminal
+focus/selection gestures. Confirm **Read local file** when the displayed path
+belongs to this machine. The preview reads the file after that confirmation.
 
 Relative paths require an explicitly typed absolute local directory in the sidebar.
 Click **Prepare local target** to freeze the complete path, then separately

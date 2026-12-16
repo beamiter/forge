@@ -95,14 +95,11 @@ fn shared_text_at(document: &gtk4::TextView, x: f64, y: f64) -> Option<(String, 
     None
 }
 
-fn hit(window: &gtk4::Widget, x: f64, y: f64, plain: bool) -> Option<PreviewHit> {
+fn hit(window: &gtk4::Widget, x: f64, y: f64) -> Option<PreviewHit> {
     let mut picked = window.pick(x, y, gtk4::PickFlags::DEFAULT)?;
     loop {
         #[cfg(forge_shared_terminal)]
         if let Some(document) = picked.downcast_ref::<gtk4::TextView>() {
-            if plain && document.buffer().has_selection() {
-                return None;
-            }
             let point =
                 window.compute_point(document, &gtk4::graphene::Point::new(x as f32, y as f32))?;
             let (text, byte) = shared_text_at(document, point.x().into(), point.y().into())?;
@@ -112,7 +109,7 @@ fn hit(window: &gtk4::Widget, x: f64, y: f64, plain: bool) -> Option<PreviewHit>
         }
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(terminal) = picked.downcast_ref::<vte4::Terminal>() {
-            return legacy_hit(window, terminal, x, y, plain);
+            return legacy_hit(window, terminal, x, y);
         }
         picked = picked.parent()?;
     }
@@ -124,9 +121,8 @@ fn legacy_hit(
     terminal: &vte4::Terminal,
     x: f64,
     y: f64,
-    plain: bool,
 ) -> Option<PreviewHit> {
-    if !host_owns_click(terminal) || (plain && terminal.has_selection()) {
+    if !host_owns_click(terminal) {
         return None;
     }
     let point = window.compute_point(terminal, &gtk4::graphene::Point::new(x as f32, y as f32))?;
@@ -135,9 +131,6 @@ fn legacy_hit(
     let explicit = terminal
         .check_hyperlink_at(point.x().into(), point.y().into())
         .map(|s| s.to_string());
-    if plain && explicit.is_some() {
-        return None;
-    }
     let reference = if explicit.is_none() {
         crate::vte_reference::hit(terminal, point.x().into(), point.y().into())
     } else {
@@ -2177,7 +2170,7 @@ impl UiState {
         let weak_owner = weak_ui.clone();
         crate::link_gesture::install(
             &self.window,
-            move |x, y| hit(weak_ui.upgrade()?.window.upcast_ref(), x, y, false),
+            move |x, y| hit(weak_ui.upgrade()?.window.upcast_ref(), x, y),
             move |(screen, target)| {
                 if let Some(ui) = weak_owner.upgrade() {
                     ui.show_terminal_file_preview(&screen, target);
@@ -2185,37 +2178,15 @@ impl UiState {
             },
         );
         let weak_ui = Rc::downgrade(self);
-        let weak_owner = weak_ui.clone();
-        crate::link_gesture::observe_plain_click(
-            &self.window,
-            move |x, y| hit(weak_ui.upgrade()?.window.upcast_ref(), x, y, true),
-            move |(screen, target)| {
-                let weak_owner = weak_owner.clone();
-                gtk4::glib::idle_add_local_once(move || {
-                    if screen.is_mapped()
-                        && !screen
-                            .downcast_ref::<gtk4::TextView>()
-                            .is_some_and(|text| text.buffer().has_selection())
-                        && !{
-                            #[cfg(any(test, forge_legacy_renderer))]
-                            {
-                                screen
-                                    .downcast_ref::<vte4::Terminal>()
-                                    .is_some_and(|terminal| terminal.has_selection())
-                            }
-                            #[cfg(not(any(test, forge_legacy_renderer)))]
-                            {
-                                false
-                            }
-                        }
-                    {
-                        if let Some(ui) = weak_owner.upgrade() {
-                            ui.show_terminal_file_preview(&screen, target);
-                        }
-                    }
-                });
-            },
-        );
+        crate::link_gesture::install_ctrl_hover(&self.window, move |x, y| {
+            hit(weak_ui.upgrade()?.window.upcast_ref(), x, y).map(|(screen, target)| {
+                let label = jterm_core::review_input::safe_inline_display(
+                    &target.path.display().to_string(),
+                    160,
+                );
+                (screen, label)
+            })
+        });
     }
 }
 #[cfg(test)]
