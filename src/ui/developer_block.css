@@ -31,6 +31,11 @@ window.forge-window.reference-shell .developer-block-canvas .developer-command-e
 window.forge-window.reference-shell .developer-block-canvas .developer-command-terminal { background:transparent; padding:0; margin:0; }
 window.forge-window.reference-shell .developer-block-canvas .developer-command-output { background:#0e1621; }
 window.forge-window.reference-shell .developer-block-canvas .developer-output-gutter { color:#637d9c; }
+/* Keep the live rail the same width in the dock and the running card.
+   Theme padding around the thumb otherwise consumes several text columns. */
+window.forge-window.reference-shell .developer-block-canvas .block-active .block-output-scrollbar { min-width:10px; margin:1px 2px; padding:0; }
+window.forge-window.reference-shell .developer-block-canvas .block-active .block-output-scrollbar trough { min-width:10px; margin:0; padding:0; }
+window.forge-window.reference-shell .developer-block-canvas .block-active .block-output-scrollbar slider { margin:0 2px; padding:0; border:0; }
 window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar trough { background-color:transparent; transition:background-color 160ms ease; }
 window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar:hover trough { background-color:alpha(#91a4bf,.08); }
 window.forge-window.reference-shell .developer-block-canvas .block-output-scrollbar slider { min-width:4px; border-radius:999px; background-color:alpha(#91a4bf,.28); transition:background-color 140ms ease, min-width 180ms ease; }
@@ -79,7 +84,7 @@ window.forge-window.reference-shell .reference-developer-active .reference-canva
 window.forge-window.reference-shell .developer-docked-input .chat-canvas { background:#091323; }
 window.forge-window.reference-shell .developer-docked-input .chat-live-anchor { padding:0; margin:0; border:0; min-height:0; background:transparent; box-shadow:none; }
 window.forge-window.reference-shell .developer-docked-input .chat-dock,
-window.forge-window.reference-shell .developer-docked-input .chat-dock.chat-dock-compact { margin:0 10px 10px; padding:6px 0; min-height:@BLOCK_DOCK_INNER_HEIGHT@px; border:1px solid #293c57; border-radius:12px; background:#172338; box-shadow:none; transition:border-color 130ms ease, box-shadow 130ms ease; }
+window.forge-window.reference-shell .developer-docked-input .chat-dock.chat-dock-compact { margin:0 @CARD_INSET@px 10px; padding:6px 0; min-height:@BLOCK_DOCK_INNER_HEIGHT@px; border:1px solid #293c57; border-radius:12px; background:#172338; box-shadow:none; transition:border-color 130ms ease, box-shadow 130ms ease; }
 window.forge-window.reference-shell .developer-docked-input .chat-composer,
 window.forge-window.reference-shell .developer-docked-input .chat-composer.block-compact { margin:0; padding:0; min-height:0; border:0; background:transparent; box-shadow:none; }
 window.forge-window.reference-shell .developer-docked-input .chat-composer-card:focus-within { border-color:#4199ff; box-shadow:0 0 0 1px alpha(#4199ff,.16); }

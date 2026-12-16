@@ -5399,13 +5399,12 @@ pub(crate) struct ActiveBlock {
     raw_output: Rc<RefCell<BoundedByteRing>>,
 }
 
-/// GTK4 allocates a widget's CSS box but reports content coordinates to VTE.
+/// GTK4 allocates a widget's CSS box but reports content coordinates.
 /// Reserve those insets once in the enclosing clip and grid request. Otherwise
 /// the final row extends past a clip sized only as `rows * char_height`.
 #[allow(deprecated)] // GTK4 has no replacement getters for the computed CSS box.
-#[cfg(any(test, forge_legacy_renderer))]
-pub(super) fn terminal_vertical_insets(vte: &Terminal) -> i32 {
-    let style = vte.style_context();
+pub(super) fn terminal_vertical_insets(widget: &impl IsA<gtk4::Widget>) -> i32 {
+    let style = widget.style_context();
     let padding = style.padding();
     let border = style.border();
     let margin = style.margin();
@@ -5415,8 +5414,8 @@ pub(super) fn terminal_vertical_insets(vte: &Terminal) -> i32 {
         + i32::from(border.bottom())
         + i32::from(margin.top())
         + i32::from(margin.bottom())
-        + vte.margin_top()
-        + vte.margin_bottom())
+        + widget.margin_top()
+        + widget.margin_bottom())
     .max(0)
 }
 
@@ -5782,19 +5781,39 @@ impl ActiveBlock {
         if width <= 1 {
             return None;
         }
-        let reserved = self.live_scrollbar.measure(Orientation::Horizontal, -1).1;
+        // A standalone alternate screen has neither history nor a command
+        // header. Inline agents retain the primary grid for temporary views.
+        let fullscreen = self.developer_header.is_some()
+            && state == BlockState::AltScreen
+            && !terminal.direct_cli
+            && !self.widget.has_css_class("block-alt-keeps-dock");
+        let reserved = if fullscreen {
+            0
+        } else {
+            self.live_scrollbar.measure(Orientation::Horizontal, -1).1
+        };
         let (width, gutter) = live_width_budget(width, left * 2 + cell_width, reserved);
         self.resize_surface.set_margin_end(gutter);
         let rail = terminal.scrollback();
         let scrollable =
             gutter > 0 && rail.upper() - rail.lower() > rail.page_size() + f64::EPSILON;
         set_live_scrollbar_interactive(&self.live_scrollbar, scrollable);
-        let header = if self.developer_header.is_some() {
+        let chrome = if fullscreen {
+            // The dock may still have its old allocation during 1049h. Only
+            // subtract the card and transcript's fixed CSS from the canvas.
+            terminal_vertical_insets(&self.widget)
+                + self
+                    .widget
+                    .parent()
+                    .as_ref()
+                    .map_or(0, terminal_vertical_insets)
+        } else if self.developer_header.is_some() {
             super::developer_block::HEADER_HEIGHT + 2
         } else {
             0
         };
-        let grid = terminal.fit_grid(width, viewport_height.saturating_sub(header));
+        let available = viewport_height.saturating_sub(chrome).max(1);
+        let grid = terminal.fit_grid(width, available, fullscreen);
         let rows = i64::from(grid.1);
         let visible_rows = if matches!(
             state,
@@ -5817,8 +5836,14 @@ impl ActiveBlock {
         } else {
             i64::from(terminal.drawn_rows()).clamp(1, rows)
         };
-        let grid_height = live_rows_height_px(cell_height, rows, top * 2);
-        let mut visible_height = live_rows_height_px(cell_height, visible_rows, top * 2);
+        let (grid_height, mut visible_height) = if fullscreen {
+            (available, available)
+        } else {
+            (
+                live_rows_height_px(cell_height, rows, top * 2),
+                live_rows_height_px(cell_height, visible_rows, top * 2),
+            )
+        };
         if matches!(
             state,
             BlockState::CollectingOutput | BlockState::PostCommand
@@ -6554,6 +6579,7 @@ mod tests {
     #[cfg(all(forge_shared_terminal, target_os = "linux"))]
     #[ignore = "requires DISPLAY; run explicitly under Xvfb"]
     fn shared_live_scrollbar_stays_clear_of_terminal_grid() {
+        use super::super::{chat, docked_input, BlockState};
         use crate::config::{Config, TerminalMode};
         use crate::pty::{OwnedPty, PtyForeground};
         use gtk4::prelude::*;
@@ -6562,11 +6588,13 @@ mod tests {
         let mut config = Config::safe_defaults();
         config.terminal_mode = TerminalMode::Block;
         super::super::install_block_css(&config);
+        crate::ui::reference_shell::install_css();
         let pty = Rc::new(OwnedPty::for_live_display_tests(PtyForeground::Other).unwrap());
         let terminal = super::super::shared_active::SharedActiveTerminal::new(
             &config,
             pty.clone(),
             &config.terminal_mode,
+            false,
         )
         .unwrap();
         let active = super::ActiveBlock::new(
@@ -6575,14 +6603,31 @@ mod tests {
             Some(terminal.clone()),
         );
         let clip = active.live_clip();
-        // Reproduce the margins around Block's docked and running input seats.
-        clip.set_margin_start(16);
-        clip.set_margin_end(16);
+        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        root.add_css_class("developer-block-canvas");
+        let list = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        list.add_css_class("block-list");
+        list.append(active.widget());
+        let scroll = gtk4::ScrolledWindow::builder()
+            .vexpand(true)
+            .child(&list)
+            .build();
+        let overlay = gtk4::Overlay::new();
+        overlay.set_child(Some(&scroll));
+        let dock = docked_input::for_block(&root, &overlay, &active, config.block_compact);
+        let header = active.developer_header.as_ref().unwrap();
+        let show = |state| {
+            header.sync(state == BlockState::CollectingOutput);
+            dock.sync(&active, chat::surface(state, true));
+        };
+        show(BlockState::AwaitingCommand);
         let window = gtk4::Window::builder()
             .default_width(720)
             .default_height(480)
-            .child(active.widget())
+            .child(&root)
             .build();
+        window.add_css_class("forge-window");
+        window.add_css_class("reference-shell");
         window.present();
         let settle = || {
             let context = gtk4::glib::MainContext::default();
@@ -6593,21 +6638,30 @@ mod tests {
             }
         };
         settle();
-        assert_eq!(active.widget().width() - clip.width(), 32);
-        let layout = || {
+        let fit = |state| {
             active
                 .layout_shared_active(
                     &terminal,
-                    window.width(),
-                    window.height(),
-                    super::BlockState::CollectingOutput,
-                    false,
+                    scroll.width(),
+                    chat::viewport_height_for(terminal.screen()).unwrap(),
+                    state,
+                    state == BlockState::AwaitingCommand,
                 )
                 .expect("mapped live card")
         };
+        let layout = || fit(BlockState::CollectingOutput);
+        let prompt_grid = fit(BlockState::AwaitingCommand);
+        header.begin("codex");
+        dock.set_running_command("codex");
+        show(BlockState::CollectingOutput);
+        settle();
         let grid = layout();
+        assert_eq!(grid, prompt_grid, "docking must not reflow a command");
         terminal.resize(grid.0, grid.1).unwrap();
         settle();
+        let gutter = active.resize_surface.margin_end();
+        assert!(gutter > 0);
+        assert!(active.widget().width() - active.vte_overlay.width_request() <= 24);
         assert_eq!(active.live_scrollbar.opacity(), 0.0);
         assert!(!active.live_scrollbar.can_target());
         let geometry = || {
@@ -6690,6 +6744,53 @@ mod tests {
             bottom.y(),
             clip.height(),
         );
+
+        // An inline transcript must not resize the running CLI. A standalone
+        // editor can reclaim the hidden header, dock and scrollbar.
+        show(BlockState::AltScreen);
+        assert_eq!(fit(BlockState::AltScreen), grid);
+        settle();
+        assert_eq!(fit(BlockState::AltScreen), grid);
+        show(BlockState::CollectingOutput);
+        assert_eq!(layout(), grid);
+        header.begin("vim .vimrc");
+        dock.set_running_command("vim .vimrc");
+        show(BlockState::AltScreen);
+        let full = fit(BlockState::AltScreen);
+        assert!(full.0 >= grid.0 && full.1 > grid.1);
+        assert_eq!(active.resize_surface.margin_end(), 0);
+        assert!(!active.live_scrollbar.can_target());
+        terminal.resize(full.0, full.1).unwrap();
+        terminal.feed(format!("\x1b[?1049h\x1b[2J\x1b[{};1Hstatus", full.1).as_bytes());
+        settle();
+        assert_eq!(fit(BlockState::AltScreen), full);
+        assert_eq!(pty.test_slave_winsize(), full);
+        let bounds = clip.compute_bounds(&root).unwrap();
+        let gap = root.height() as f32 - bounds.y() - bounds.height();
+        assert!((0.0..=2.0).contains(&gap), "unused footer: {gap}px");
+        let rendered = terminal.rendered_rows_height(i64::from(full.1));
+        assert!((0..terminal.cell_metrics().3 + 1).contains(&(clip.height() - rendered)));
+        // A fallback font may increase the row stride. The fit must settle
+        // without repeatedly growing the grid on each application redraw.
+        let mut current = full;
+        for _ in 0..3 {
+            let lines = "中文测试\r\n".repeat(usize::from(current.1 - 1));
+            terminal.feed(format!("\x1b[2J\x1b[H{lines}status").as_bytes());
+            settle();
+            let next = fit(BlockState::AltScreen);
+            assert!(next.1 <= current.1);
+            if next == current {
+                break;
+            }
+            terminal.resize(next.0, next.1).unwrap();
+            current = next;
+        }
+        assert!(terminal.rendered_rows_height(i64::from(current.1)) <= clip.height());
+        assert_eq!(fit(BlockState::AltScreen), current);
+        terminal.feed(b"\x1b[?1049l");
+        show(BlockState::CollectingOutput);
+        assert_eq!(layout(), grid);
+        assert_eq!(active.resize_surface.margin_end(), gutter);
         window.close();
     }
 

@@ -241,12 +241,12 @@ fn completion_surface(previous: ChatSurface, state: BlockState, integrated: bool
 }
 
 fn preserve_block_dock_budget(
-    block: bool,
+    inline_block: bool,
     previous: ChatSurface,
     current: ChatSurface,
     already_reserved: bool,
 ) -> bool {
-    block
+    inline_block
         && current == ChatSurface::Fullscreen
         && (matches!(previous, ChatSurface::Prompt | ChatSurface::Running)
             || (previous == ChatSurface::Fullscreen && already_reserved))
@@ -507,6 +507,7 @@ pub(super) struct ChatPresentation {
     current: Cell<ChatSurface>,
     reparenting: Cell<bool>,
     running_command: glib::WeakRef<gtk4::Label>,
+    inline_agent: Cell<Option<bool>>,
     block_input_hint: Option<glib::WeakRef<gtk4::Label>>,
     command_generation: Cell<u64>,
     displayed_stop_target: Cell<Option<StopTarget>>,
@@ -684,6 +685,7 @@ impl ChatPresentation {
         active.widget().prepend(&running_command);
         Self {
             running_command: running_command.downgrade(),
+            inline_agent: Cell::new(None),
             block_input_hint: block_input_hint.map(|hint| hint.downgrade()),
             dock: dock.downgrade(),
             composer: composer.downgrade(),
@@ -711,6 +713,10 @@ impl ChatPresentation {
     }
 
     pub(super) fn set_running_command(&self, command: &str) {
+        self.inline_agent.set(
+            (!command.trim().is_empty())
+                .then(|| crate::immersive_command::reading_agent_command(command)),
+        );
         // Called only by the accepted command-start fanout. Identical command
         // strings still receive different generations, including in one batch.
         self.command_generation
@@ -797,6 +803,7 @@ impl ChatPresentation {
 
     pub(super) fn reset_presentation(&self) {
         self.current.set(ChatSurface::Passthrough);
+        self.inline_agent.set(None);
         self.displayed_stop_target.set(None);
     }
 
@@ -845,6 +852,9 @@ impl ChatPresentation {
         if surface != ChatSurface::Running {
             self.displayed_stop_target.set(None);
         }
+        if surface == ChatSurface::Prompt {
+            self.inline_agent.set(None);
+        }
         if let Some(command) = self.running_command.upgrade() {
             command
                 .set_visible(surface == ChatSurface::Running && active.developer_header.is_none());
@@ -861,8 +871,17 @@ impl ChatPresentation {
             hint.set_visible(surface == ChatSurface::Running);
         }
         let decorated = matches!(surface, ChatSurface::Prompt | ChatSurface::Running);
+        // A shell can send its prompt and command markers in one batch,
+        // leaving us without a command name. Protect an already populated
+        // inline view in that case too.
+        let inline_block = active.developer_header.is_some()
+            && surface == ChatSurface::Fullscreen
+            && self
+                .inline_agent
+                .get()
+                .unwrap_or_else(|| active.live_extent_rows().get() > 1);
         let preserve_budget = preserve_block_dock_budget(
-            active.developer_header.is_some(),
+            inline_block,
             self.current.get(),
             surface,
             anchor.has_css_class("block-alt-keeps-dock"),
@@ -873,10 +892,9 @@ impl ChatPresentation {
             anchor.remove_css_class("block-alt-keeps-dock");
         }
         dock.set_visible(decorated);
-        // Block keeps the running grid across 1049h/l. Its hidden dock still
-        // supplies the natural footer budget, so keep this child measurable
-        // while the parent hides the entire subtree. Chat deliberately gives
-        // its fullscreen surface the extra rows instead.
+        // Inline agents temporarily open a transcript on the alternate screen.
+        // Keep their grid stable so SIGWINCH doesn't trigger a history replay.
+        // Standalone fullscreen programs can use the space under the dock.
         controls.set_visible(decorated || preserve_budget);
         if let Some(submit) = self.submit.upgrade() {
             submit.set_visible(docked);
@@ -966,8 +984,7 @@ pub(super) fn viewport_height_for(vte: &impl IsA<gtk4::Widget>) -> Option<i32> {
         if widget.has_css_class("chat-canvas") {
             let mut height = widget.height();
             let dock = widget.last_child()?;
-            // Hiding Block's footer is a paint/input change, not permission
-            // to resize its running process and make it replay its transcript.
+            // Preserve the footer budget for an inline agent's transcript.
             // The controls remain visible within the hidden parent so their
             // natural measurement stays current after font/window changes.
             if dock.is_visible() || block_alt_screen {
@@ -1019,7 +1036,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_decorated_block_keeps_its_dock_budget_through_fullscreen() {
+    fn only_a_docked_inline_agent_keeps_its_budget_through_fullscreen() {
         use ChatSurface::{Fullscreen, Passthrough, Prompt, Running};
         for previous in [Prompt, Running] {
             assert!(preserve_block_dock_budget(

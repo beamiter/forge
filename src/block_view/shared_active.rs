@@ -25,10 +25,20 @@ pub(super) struct SharedActiveTerminal {
     transcript: Option<TranscriptView<Transport>>,
     output_start: Cell<Option<TranscriptAnchor>>,
     pub(super) widget: gtk4::Widget,
+    pub(super) direct_cli: bool,
     space_layout: gtk4::pango::Layout,
+    fullscreen_fit: Cell<Option<FullscreenFit>>,
     input: Rc<OnceCell<InputBinding>>,
     resize_error: Rc<Cell<Option<io::ErrorKind>>>,
     mode: TerminalMode,
+}
+
+#[derive(Clone, Copy)]
+struct FullscreenFit {
+    width: i32,
+    height: i32,
+    stride: i32,
+    rows: u16,
 }
 
 pub(super) struct ActiveTerminalOutput {
@@ -202,6 +212,7 @@ impl SharedActiveTerminal {
         config: &Config,
         pty: Rc<OwnedPty>,
         mode: &TerminalMode,
+        direct_cli: bool,
     ) -> Result<Rc<Self>, String> {
         let input = Rc::new(OnceCell::new());
         let resize_error = Rc::new(Cell::new(None));
@@ -253,7 +264,9 @@ impl SharedActiveTerminal {
             transcript,
             output_start: Cell::new(None),
             widget,
+            direct_cli,
             space_layout,
+            fullscreen_fit: Cell::new(None),
             input,
             resize_error,
             mode: mode.clone(),
@@ -431,17 +444,68 @@ impl SharedActiveTerminal {
         self.terminal.pane().grid_size()
     }
 
-    pub(super) fn fit_grid(&self, width: i32, height: i32) -> (u16, u16) {
-        let (columns, rows) = self.terminal.fit_grid(width, height);
-        let (_, _, cell_width, _) = self.cell_metrics();
+    pub(super) fn fit_grid(&self, width: i32, height: i32, fullscreen: bool) -> (u16, u16) {
+        // Keep the renderer's grid limits. In Block, measure the text itself:
+        // rounding each cell up can lose several columns across a wide pane.
+        let block = self.mode == TerminalMode::Block;
+        let (columns, rows) = self.terminal.fit_grid(
+            if block { i32::MAX } else { width },
+            if fullscreen { i32::MAX } else { height },
+        );
         let screen = self.screen();
-        // The embedded grid uses integer cell metrics, while GTK advances
-        // through a rendered row using Pango's fractional font width. GTK
-        // also leaves a pixel for the native caret after the last glyph.
+        let (space_width, space_height) = self.space_layout.size();
+        let scale = f64::from(gtk4::pango::SCALE);
+        // GTK leaves one pixel for the native caret after the last glyph.
         let available = (width - screen.left_margin() - screen.right_margin() - 1).max(0);
-        let advance = f64::from(self.space_layout.size().0) / f64::from(gtk4::pango::SCALE);
-        let painted_columns = (f64::from(available) / advance.max(f64::from(cell_width))) as u16;
-        (columns.min(painted_columns.max(1)), rows)
+        let advance = f64::from(space_width) / scale;
+        let advance = if block && advance > 0.0 {
+            advance
+        } else {
+            advance.max(f64::from(self.cell_metrics().2))
+        };
+        let cols = (f64::from(available) / advance) as u16;
+        let rows = if fullscreen {
+            // GTK rounds each paragraph to the nearest pixel.
+            let stride = (f64::from(space_height) / scale).round() as i32
+                + screen.pixels_above_lines()
+                + screen.pixels_below_lines();
+            self.fullscreen_rows(width, height, stride.max(1), rows)
+        } else {
+            self.fullscreen_fit.set(None);
+            rows
+        };
+        (cols.clamp(1, columns), rows)
+    }
+
+    fn fullscreen_rows(&self, width: i32, height: i32, stride: i32, limit: u16) -> u16 {
+        let screen = self.screen();
+        let margins = screen.top_margin() + screen.bottom_margin();
+        let available = (height - margins).max(1);
+        let mut rows = (available / stride).clamp(1, i32::from(limit)) as u16;
+        // Fallback fonts can make whole paragraphs taller. Only tighten the
+        // fit for a fully rendered grid at the same size. Growing again on
+        // the resulting redraw would cause a SIGWINCH loop.
+        if let Some(previous) = self
+            .fullscreen_fit
+            .get()
+            .filter(|old| (old.width, old.height, old.stride) == (width, height, stride))
+        {
+            rows = previous.rows;
+            if self.grid_size().1 == rows && screen.buffer().line_count() == i32::from(rows) {
+                let measured = self.rendered_rows_height(i64::from(rows)) - margins;
+                if measured > available {
+                    rows = (i64::from(rows) * i64::from(available) / i64::from(measured)).max(1)
+                        as u16;
+                }
+            }
+        }
+        self.fullscreen_fit.set(Some(FullscreenFit {
+            width,
+            height,
+            stride,
+            rows,
+        }));
+        rows
     }
 
     pub(super) fn cell_metrics(&self) -> (i32, i32, i32, i32) {
@@ -476,6 +540,7 @@ impl SharedActiveTerminal {
 
     pub(super) fn update_theme(&self, config: &Config, scale: f64) {
         let theme = SharedPane::theme(config, scale);
+        self.fullscreen_fit.set(None);
         self.space_layout.set_font_description(Some(&theme.font));
         self.terminal.pane().set_theme(theme);
         self.set_history_row_limit(config.terminal_scrollback_lines as usize);
@@ -487,6 +552,7 @@ impl SharedActiveTerminal {
 
     pub(super) fn update_font(&self, config: &Config) {
         let font = SharedPane::scaled_font(config, config.default_font_scale);
+        self.fullscreen_fit.set(None);
         self.space_layout.set_font_description(Some(&font));
         self.terminal.pane().set_font(&font);
     }

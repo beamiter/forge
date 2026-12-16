@@ -16219,7 +16219,9 @@ impl TermView {
         #[cfg(forge_shared_terminal)]
         let shared_active = pty
             .uses_shared_session()
-            .then(|| shared_active::SharedActiveTerminal::new(config, pty.clone(), mode))
+            .then(|| {
+                shared_active::SharedActiveTerminal::new(config, pty.clone(), mode, direct_cli)
+            })
             .transpose()
             .map_err(io::Error::other)?;
         #[cfg(forge_shared_terminal)]
@@ -17356,7 +17358,9 @@ impl TermView {
                 terminal.screen().buffer().connect_changed(move |_| {
                     if matches!(
                         state.get(),
-                        BlockState::CollectingOutput | BlockState::PostCommand
+                        BlockState::CollectingOutput
+                            | BlockState::PostCommand
+                            | BlockState::AltScreen
                     ) {
                         // Output arrives before GTK publishes its new rows.
                         request_layout();

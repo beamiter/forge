@@ -12,10 +12,9 @@ pub(super) fn for_block(
     let terminal = active.focus_widget();
     terminal.add_css_class("docked-live-terminal");
     terminal.add_css_class("developer-live-terminal");
-    // The one clip has the same available width in its prompt and running
-    // seats. Keep padding on the moved clip rather than on either parent.
-    active.live_clip().set_margin_start(16);
-    active.live_clip().set_margin_end(16);
+    // The shared screen already has text margins and a dedicated scrollbar
+    // gutter. Keep just the leading inset on the clip in both seats.
+    active.live_clip().set_margin_start(6);
     // ChatPresentation contains the proven clip-seat, generation-bound Send /
     // Stop and IME boundaries. Its root's semantic Chat class is never added;
     // message cards/fixture/font rules remain selected only by chat_mode.
