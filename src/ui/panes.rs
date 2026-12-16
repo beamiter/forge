@@ -280,7 +280,8 @@ impl UiState {
             TermView::arm_shell_integration_notice(&view, shell_argv.as_slice());
         }
         drop(shell_argv);
-        view.set_menu_keybindings(self.keybinding_map.clone());
+        self.startup_welcome_pending.set(false);
+        view.set_menu_keybindings(self.keybinding_map.clone(), false, false, |_| {});
         view.start_history_load();
         view.arm_completed_history_checkpoint();
 

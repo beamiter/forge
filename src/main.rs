@@ -1645,6 +1645,10 @@ pub fn run() -> glib::ExitCode {
             block_history_notice: gtk4::Box::new(Orientation::Horizontal, 8),
             block_history_notice_label: gtk4::Label::new(None),
             config_dirty: ui::ConfigDirtyEpoch::default(),
+            startup_welcome_pending: Rc::new(Cell::new(
+                std::env::var_os("FORGE_SAFE_MODE").is_none()
+                    && config.borrow().show_welcome_on_startup,
+            )),
             keybinding_map: Rc::new(RefCell::new(keybinding_map)),
             zoom_state: Rc::new(RefCell::new(None)),
             scrollbar_css: CssProvider::new(),

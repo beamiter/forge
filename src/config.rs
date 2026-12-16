@@ -946,6 +946,8 @@ pub struct Config {
     pub(crate) block_history_compress: bool,
     /// Use anvil/Warp-style denser block spacing.
     pub(crate) block_compact: bool,
+    /// Show the startup welcome screen when opening the application.
+    pub(crate) show_welcome_on_startup: bool,
     /// Saved SSH targets selectable from the context menu.
     pub(crate) remote_hosts: Vec<RemoteHost>,
     /// Forward mouse button events (CSI ?1000/?1002/?1003/?1006 etc.) to apps.
@@ -1123,6 +1125,7 @@ impl Config {
             block_history_path: None,
             block_history_compress: true,
             block_compact: false,
+            show_welcome_on_startup: true,
             remote_hosts: Vec::new(),
             mouse_reporting_enabled: true,
             scroll_reporting_enabled: true,
@@ -1595,6 +1598,7 @@ const KNOWN_CONFIG_KEYS: &[&str] = &[
     "block_history_path",
     "block_history_compress",
     "block_compact",
+    "show_welcome_on_startup",
     "remote_hosts",
     "mouse_reporting_enabled",
     "scroll_reporting_enabled",
@@ -1741,6 +1745,7 @@ fn validate_value_types(table: &toml::Table, issues: &mut Vec<ConfigIssue>) {
     let booleans = [
         "block_history_compress",
         "block_compact",
+        "show_welcome_on_startup",
         "command_history_enabled",
         "mouse_reporting_enabled",
         "scroll_reporting_enabled",
@@ -2422,6 +2427,7 @@ struct FileConfig {
     block_history_path: Option<String>,
     block_history_compress: Option<bool>,
     block_compact: Option<bool>,
+    show_welcome_on_startup: Option<bool>,
     remote_hosts: Vec<RemoteHost>,
     mouse_reporting_enabled: Option<bool>,
     scroll_reporting_enabled: Option<bool>,
@@ -2673,6 +2679,9 @@ fn load_file_config() -> (FileConfig, Option<crate::config_store::ConfigRevision
             .get("block_history_compress")
             .and_then(|v| v.as_bool()),
         block_compact: table.get("block_compact").and_then(|v| v.as_bool()),
+        show_welcome_on_startup: table
+            .get("show_welcome_on_startup")
+            .and_then(|v| v.as_bool()),
         remote_hosts,
         mouse_reporting_enabled: table
             .get("mouse_reporting_enabled")
@@ -3051,6 +3060,14 @@ fn resolve_file_config(
     }
     .or(fc.block_compact)
     .unwrap_or(false);
+    let show_welcome_on_startup =
+        match std::env::var("FORGE_SHOW_WELCOME_ON_STARTUP").ok().as_deref() {
+            Some("1") | Some("true") => Some(true),
+            Some("0") | Some("false") => Some(false),
+            _ => None,
+        }
+        .or(fc.show_welcome_on_startup)
+        .unwrap_or(true);
     let shell = resolve_setting_text(env_string("FORGE_SHELL"), fc.shell, MAX_CONFIG_PATH_BYTES);
     let startup_commands = fc
         .startup_commands
@@ -3200,6 +3217,7 @@ fn resolve_file_config(
         block_history_path,
         block_history_compress,
         block_compact,
+        show_welcome_on_startup,
         remote_hosts: fc.remote_hosts,
         mouse_reporting_enabled: fc.mouse_reporting_enabled.unwrap_or(true),
         scroll_reporting_enabled: fc.scroll_reporting_enabled.unwrap_or(true),

@@ -4617,6 +4617,14 @@ impl UiState {
         block_compact_row.set_sensitive(!safe_mode);
         terminal_group.add(&block_compact_row);
 
+        let show_welcome_row = adw::SwitchRow::builder()
+            .title("Welcome Page on Startup")
+            .subtitle("Show the startup welcome page once when opening Forge")
+            .active(config.show_welcome_on_startup)
+            .build();
+        show_welcome_row.set_sensitive(!safe_mode);
+        terminal_group.add(&show_welcome_row);
+
         let command_history_row = adw::SwitchRow::builder()
             .title("Command History Index")
             .subtitle("Store commands, cwd and status; never terminal output")
@@ -4913,6 +4921,12 @@ impl UiState {
         block_compact_row.connect_active_notify(move |row| {
             ui.config.borrow_mut().block_compact = row.is_active();
             ui.sync_block_configs();
+            ui.persist_config();
+        });
+
+        let ui = self.clone();
+        show_welcome_row.connect_active_notify(move |row| {
+            ui.config.borrow_mut().show_welcome_on_startup = row.is_active();
             ui.persist_config();
         });
 

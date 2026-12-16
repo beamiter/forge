@@ -542,6 +542,7 @@ pub(crate) struct UiState {
     /// Consulted before a reload replaces it, so an edit still inside its
     /// persist debounce is never discarded without the user being asked.
     pub(crate) config_dirty: ConfigDirtyEpoch,
+    pub(crate) startup_welcome_pending: Rc<Cell<bool>>,
     pub(crate) keybinding_map: Rc<RefCell<KeybindingMap>>,
     pub(crate) zoom_state: Rc<RefCell<Option<ZoomState>>>,
     pub(crate) scrollbar_css: CssProvider,

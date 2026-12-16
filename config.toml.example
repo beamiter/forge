@@ -67,6 +67,8 @@ finished_block_max_expanded_rows = 5000
 max_collapsed_output_lines = 25
 virtual_scroll_margin = 1
 block_compact = false
+# 打开应用时是否默认显示开始欢迎页面（仅启动时生效，新建标签页或分屏不显示）
+show_welcome_on_startup = true
 
 # 默认开启、完全本地且无 LLM 的 ASCII organism。
 # Settings 或 Reload Config 可立即应用。临时关闭：FORGE_ASCII_ORGANISM_ENABLED=0。

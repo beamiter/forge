@@ -2091,6 +2091,17 @@ impl UiState {
             .and_then(|page| custom_tab_title(&self.notebook, page))
             .or(tab_name);
 
+        let allow_startup_welcome = {
+            let pending = self.startup_welcome_pending.replace(false);
+            pending
+                && !hosted_attachment
+                && session_id.is_none()
+                && initial_commands.as_slice().is_empty()
+                && argv_override.is_none()
+                && remote.is_none()
+                && task.is_none()
+        };
+
         // Generate or reuse session ID for jsh session persistence
         let sid = session_id
             .filter(|sid| jterm_core::execution_journal::is_valid_jsh_session_id(sid))
@@ -2201,7 +2212,18 @@ impl UiState {
                             ) {
                                 TermView::arm_shell_integration_notice(&term_view, shell_argv);
                             }
-                            term_view.set_menu_keybindings(self.keybinding_map.clone());
+                            let show_welcome_default = self.config.borrow().show_welcome_on_startup;
+                            let ui_for_welcome = UiState::clone(self);
+                            term_view.set_menu_keybindings(
+                                self.keybinding_map.clone(),
+                                allow_startup_welcome,
+                                show_welcome_default,
+                                move |enabled| {
+                                    ui_for_welcome.config.borrow_mut().show_welcome_on_startup =
+                                        enabled;
+                                    ui_for_welcome.persist_config();
+                                },
+                            );
                             term_view.start_history_load();
                             term_view.arm_completed_history_checkpoint();
                             PaneLeaf::Block(term_view)
