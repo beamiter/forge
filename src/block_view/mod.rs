@@ -54,6 +54,9 @@ mod chat;
 #[cfg(test)]
 mod chat_layout_tests;
 mod click_cursor;
+#[cfg(forge_shared_terminal)]
+mod codex_compact;
+mod codex_ide_ui;
 mod command_row;
 mod cross_block_matches;
 mod cross_selection;
@@ -16253,6 +16256,9 @@ impl TermView {
         let chat_mode = matches!(mode, crate::config::TerminalMode::Chat);
         let block_mode = matches!(mode, crate::config::TerminalMode::Block);
         let docked_input = chat_mode || block_mode;
+        if docked_input {
+            codex_ide_ui::install(&root, cwd);
+        }
         if matches!(mode, crate::config::TerminalMode::Block) {
             root.add_css_class("developer-block-canvas");
         }
@@ -17250,6 +17256,43 @@ impl TermView {
                 }
             })
         };
+        // Present activity over the transcript while the native dock retains input.
+        #[cfg(forge_shared_terminal)]
+        if docked_input {
+            if let Some(terminal) = shared_active.as_ref() {
+                let terminal = Rc::downgrade(terminal);
+                let focus = active.borrow().focus_widget().downgrade();
+                let pty = Rc::downgrade(&pty);
+                let state = bstate.clone();
+                codex_compact::install(
+                    &scroll_overlay,
+                    move || {
+                        let pty = pty.upgrade()?;
+                        if !pty.foreground_is_codex() || state.get() == BlockState::AltScreen {
+                            return None;
+                        }
+                        let terminal = terminal.upgrade()?;
+                        let (_, row) = terminal.cursor()?;
+                        let columns = i64::from(terminal.grid_size().0.min(2048));
+                        if row <= 0 || columns == 0 {
+                            return None;
+                        }
+                        let text = terminal.capture(
+                            (0, crate::codex_presentation::capture_start(row)),
+                            (columns, row),
+                        )?;
+                        let lines = codex_compact::bounded_lines(&text);
+                        Some(crate::codex_presentation::split_input(lines))
+                    },
+                    move || {
+                        if let Some(focus) = focus.upgrade() {
+                            focus.grab_focus();
+                        }
+                    },
+                );
+            }
+        }
+
         // Every later user of the layout hook — the contents-changed pass, the
         // viewport-resize triggers, `sync_active_to_pty` — is mode-agnostic and
         // takes whichever closure this pane was built with.

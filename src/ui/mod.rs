@@ -30,7 +30,7 @@ mod file_tree;
 pub(crate) mod history_notice;
 mod jsh;
 mod layout;
-mod local_preview;
+pub(crate) mod local_preview;
 mod local_preview_file;
 mod local_preview_image;
 mod local_preview_tokens;

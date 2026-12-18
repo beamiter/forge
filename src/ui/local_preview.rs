@@ -21,6 +21,42 @@ use std::time::Duration;
 #[cfg(any(test, forge_legacy_renderer))]
 use vte4::{prelude::TerminalExtManual, TerminalExt};
 
+thread_local! {
+    static CONVERSATION_PREVIEWS: RefCell<Vec<std::rc::Weak<UiState>>> = const { RefCell::new(Vec::new()) };
+}
+
+type ConversationPreview = Rc<dyn Fn(&gtk4::Widget, &str)>;
+
+pub(crate) fn native_conversation_preview(stack: &gtk4::Stack) -> ConversationPreview {
+    let state = Rc::new(PreviewState::default());
+    state.observe_stack(stack);
+    let stack = stack.downgrade();
+    Rc::new(move |origin, raw| {
+        let (Some(stack), Some(path)) = (stack.upgrade(), candidate(raw, true)) else {
+            return;
+        };
+        let panel = state.present(&stack, ReadTarget::terminal(path, None), None);
+        panel.focus_origin.set(Some(origin));
+    })
+}
+
+/// The existing terminal preview keeps its path checks and explicit confirmation.
+pub(crate) fn preview_conversation_reference(origin: &gtk4::Widget, raw: &str) {
+    let Some(path) = candidate(raw, true) else {
+        return;
+    };
+    CONVERSATION_PREVIEWS.with(|owners| {
+        let owner = owners
+            .borrow()
+            .iter()
+            .filter_map(std::rc::Weak::upgrade)
+            .find(|ui| ui.window.root() == origin.root());
+        if let Some(ui) = owner {
+            ui.show_terminal_file_preview(origin, ReadTarget::terminal(path, None));
+        }
+    });
+}
+
 static READER_BUSY: AtomicBool = AtomicBool::new(false);
 const PAGE: &str = "local-source-preview";
 #[derive(Default)]
@@ -2165,6 +2201,11 @@ impl UiState {
     }
 
     pub(crate) fn install_local_source_preview(self: &Rc<Self>) {
+        CONVERSATION_PREVIEWS.with(|owners| {
+            let mut owners = owners.borrow_mut();
+            owners.retain(|owner| owner.strong_count() > 0);
+            owners.push(Rc::downgrade(self));
+        });
         self.local_preview.observe_stack(&self.side_stack);
         let weak_ui = Rc::downgrade(self);
         let weak_owner = weak_ui.clone();
@@ -2192,6 +2233,20 @@ impl UiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn conversation_links_keep_terminal_confirmation_and_path_guards() {
+        let path = candidate("/tmp/report.png", true).expect("explicit local reference");
+        assert!(ReadTarget::terminal(path, None).is_terminal_reference());
+        for raw in [
+            "../secret.png",
+            "$HOME/key.txt",
+            "https://example.test/a.png",
+            "a\nb.png",
+        ] {
+            assert!(candidate(raw, true).is_none(), "{raw:?}");
+        }
+    }
+
     #[test]
     fn candidates_are_not_remote_uris_or_relative_cwd_guesses() {
         let candidate = |raw| super::candidate(raw, false);

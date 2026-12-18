@@ -5,8 +5,10 @@
 #[cfg(all(not(target_os = "linux"), not(forge_vte_oracle)))]
 compile_error!("Forge's shared GTK terminal requires the Linux PTY runtime");
 
+use jterm_core::codex_conversation;
 mod agent_cli;
 mod child_pipe;
+mod codex_presentation;
 mod composer_geometry;
 #[cfg(test)]
 mod delimited_reference;
