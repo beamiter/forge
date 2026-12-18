@@ -280,8 +280,8 @@ impl UiState {
     }
 }
 
-/// Startup owns only the initial keyboard destination. User input and any
-/// later nonempty focus owner supersede it; no preedit/IM state is touched.
+/// Startup owns only the initial keyboard destination. User input and a
+/// newer focused control supersede it; no preedit/IM state is touched.
 struct StartupFocusGuard {
     window: glib::WeakRef<gtk4::Window>,
     click: gtk4::GestureClick,
@@ -299,6 +299,16 @@ impl Drop for StartupFocusGuard {
             }
         }
     }
+}
+
+/// GTK can temporarily move focus to the passive Chat or Block pane root
+/// while remapping its dock. A startup request may reconcile that same pane again.
+/// Explicit controls and roots of other panes remain newer focus owners.
+fn startup_focus_is_transient_pane_root(target: &gtk4::Widget, owner: &gtk4::Widget) -> bool {
+    owner.is::<gtk4::Box>()
+        && owner.has_css_class("term-view-root")
+        && (owner.has_css_class("term-chat-root") || owner.has_css_class("developer-block-canvas"))
+        && target.is_ancestor(owner)
 }
 
 pub(crate) fn queue_startup_terminal_focus(
@@ -340,6 +350,13 @@ pub(crate) fn queue_startup_terminal_focus(
         if let Some(owner) = gtk4::prelude::GtkWindowExt::focus(window) {
             if target.upgrade().as_ref() == Some(&owner) {
                 acquired.set(true);
+            } else if target
+                .upgrade()
+                .is_some_and(|target| startup_focus_is_transient_pane_root(&target, &owner))
+            {
+                // The click/key guards still retire this request before an
+                // intentional user selection, including a click on this root.
+                // Keep waiting for mapped native input and two stable frames.
             } else if acquired.get()
                 || initial_owner
                     .as_ref()
@@ -3281,6 +3298,194 @@ mod tests {
         let owner = gtk4::prelude::GtkWindowExt::focus(&replacement).expect("replacement owner");
         assert!(owner == chrome.clone().upcast::<gtk4::Widget>() || owner.is_ancestor(&chrome));
         replacement.close();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn startup_chat_focus_recovers_a_passive_root_without_stealing_user_focus() {
+        assert_startup_focus_recovers_passive_root("term-chat-root");
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn startup_block_focus_recovers_a_passive_root_without_stealing_user_focus() {
+        assert_startup_focus_recovers_passive_root("developer-block-canvas");
+    }
+
+    fn assert_startup_focus_recovers_passive_root(mode_class: &str) {
+        use gtk4::prelude::*;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::{Duration, Instant};
+
+        gtk4::init().expect("GTK display");
+        let context = gtk4::glib::MainContext::default();
+        let notebook = gtk4::Notebook::new();
+        let terminal = gtk4::TextView::new();
+        let pane = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        pane.add_css_class("term-view-root");
+        pane.add_css_class(mode_class);
+        pane.set_focusable(true);
+        pane.append(&terminal);
+        notebook.append_page(&pane, None::<&gtk4::Widget>);
+        let chrome = gtk4::Entry::new();
+        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        root.append(&chrome);
+        root.append(&notebook);
+        let window = gtk4::Window::builder().child(&root).build();
+        let generation = Rc::new(Cell::new(1));
+        let controllers = window.observe_controllers();
+        let original_controllers = controllers.n_items();
+        super::queue_startup_terminal_focus(
+            &notebook,
+            &window,
+            generation.clone(),
+            1,
+            terminal.clone(),
+            0,
+            gtk4::SearchBar::new(),
+        );
+        let displaced = Rc::new(Cell::new(false));
+        let displaced_tick = displaced.clone();
+        let terminal_tick = terminal.clone();
+        let pane_tick = pane.clone();
+        notebook.add_tick_callback(move |_, _| {
+            if terminal_tick.has_focus() {
+                // Model the mapped Chat dock's automatic focus fallback.
+                assert!(pane_tick.grab_focus());
+                displaced_tick.set(true);
+                gtk4::glib::ControlFlow::Break
+            } else {
+                gtk4::glib::ControlFlow::Continue
+            }
+        });
+        window.present();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !displaced.get()
+            || !terminal.has_focus()
+            || controllers.n_items() != original_controllers
+        {
+            while context.iteration(false) {}
+            assert!(Instant::now() < deadline, "Chat input did not recover");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            generation.get(),
+            1,
+            "passive layout must retain startup intent"
+        );
+        assert!(chrome.grab_focus());
+        let settle = Instant::now() + Duration::from_millis(150);
+        while Instant::now() < settle {
+            while context.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            !terminal.has_focus(),
+            "completed startup must respect user controls"
+        );
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn startup_chat_click_retires_even_a_same_pane_recovery() {
+        use gtk4::prelude::*;
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::{Duration, Instant};
+        gtk4::init().expect("GTK display");
+        let context = gtk4::glib::MainContext::default();
+        let notebook = gtk4::Notebook::new();
+        let terminal = gtk4::TextView::new();
+        let pane = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        pane.add_css_class("term-view-root");
+        pane.add_css_class("term-chat-root");
+        pane.set_focusable(true);
+        pane.append(&terminal);
+        notebook.append_page(&pane, None::<&gtk4::Widget>);
+        let window = gtk4::Window::builder().child(&notebook).build();
+        let generation = Rc::new(Cell::new(1));
+        super::queue_startup_terminal_focus(
+            &notebook,
+            &window,
+            generation.clone(),
+            1,
+            terminal.clone(),
+            0,
+            gtk4::SearchBar::new(),
+        );
+        let controllers = window.observe_controllers();
+        let click = (0..controllers.n_items())
+            .filter_map(|index| controllers.item(index))
+            .filter_map(|controller| controller.downcast::<gtk4::GestureClick>().ok())
+            .find(|gesture| gesture.propagation_phase() == gtk4::PropagationPhase::Capture)
+            .expect("startup click guard");
+        click.emit_by_name::<()>("pressed", &[&1i32, &100.0f64, &100.0f64]);
+        assert_ne!(
+            generation.get(),
+            1,
+            "explicit pointer input cancels startup intent"
+        );
+        window.present();
+        assert!(pane.grab_focus());
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline {
+            while context.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            pane.has_focus(),
+            "startup must not override the selected pane root"
+        );
+        assert!(!terminal.has_focus());
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn startup_chat_transient_owner_is_scoped_to_its_native_pane() {
+        use gtk4::prelude::*;
+        gtk4::init().expect("GTK display");
+        let terminal = gtk4::TextView::new();
+        let pane = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        pane.add_css_class("term-view-root");
+        pane.add_css_class("term-chat-root");
+        pane.append(&terminal);
+        let target: gtk4::Widget = terminal.upcast();
+        assert!(super::startup_focus_is_transient_pane_root(
+            &target,
+            pane.upcast_ref()
+        ));
+        let other = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        other.add_css_class("term-view-root");
+        other.add_css_class("term-chat-root");
+        assert!(!super::startup_focus_is_transient_pane_root(
+            &target,
+            other.upcast_ref()
+        ));
+        let entry = gtk4::Entry::new();
+        pane.append(&entry);
+        assert!(!super::startup_focus_is_transient_pane_root(
+            &target,
+            entry.upcast_ref()
+        ));
+        pane.remove_css_class("term-chat-root");
+        assert!(!super::startup_focus_is_transient_pane_root(
+            &target,
+            pane.upcast_ref()
+        ));
+        pane.add_css_class("developer-block-canvas");
+        assert!(super::startup_focus_is_transient_pane_root(
+            &target,
+            pane.upcast_ref()
+        ));
+        other.remove_css_class("term-chat-root");
+        other.add_css_class("developer-block-canvas");
+        assert!(!super::startup_focus_is_transient_pane_root(
+            &target,
+            other.upcast_ref()
+        ));
     }
 
     #[test]

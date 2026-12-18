@@ -66,6 +66,10 @@ tests=(
     vte_reference::tests::mapped_vte_blocks_ambiguous_paths_and_preserves_native_selection
     app::tests::startup_terminal_focus_survives_delayed_window_mapping
     app::tests::startup_focus_completion_releases_ownership_and_closed_requests
+    app::tests::startup_chat_focus_recovers_a_passive_root_without_stealing_user_focus
+    app::tests::startup_block_focus_recovers_a_passive_root_without_stealing_user_focus
+    app::tests::startup_chat_transient_owner_is_scoped_to_its_native_pane
+    app::tests::startup_chat_click_retires_even_a_same_pane_recovery
     ui::search_native_tests::native_entry_navigation_and_close_reopen_retire_stale_queries
     eva_companion::tests::protections_clip_overflow_and_deduplicate_cards_and_buttons
     eva_companion::tests::navigation_background_hosts_body_without_covering_controls
