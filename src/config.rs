@@ -3060,14 +3060,16 @@ fn resolve_file_config(
     }
     .or(fc.block_compact)
     .unwrap_or(false);
-    let show_welcome_on_startup =
-        match std::env::var("FORGE_SHOW_WELCOME_ON_STARTUP").ok().as_deref() {
-            Some("1") | Some("true") => Some(true),
-            Some("0") | Some("false") => Some(false),
-            _ => None,
-        }
-        .or(fc.show_welcome_on_startup)
-        .unwrap_or(true);
+    let show_welcome_on_startup = match std::env::var("FORGE_SHOW_WELCOME_ON_STARTUP")
+        .ok()
+        .as_deref()
+    {
+        Some("1") | Some("true") => Some(true),
+        Some("0") | Some("false") => Some(false),
+        _ => None,
+    }
+    .or(fc.show_welcome_on_startup)
+    .unwrap_or(true);
     let shell = resolve_setting_text(env_string("FORGE_SHELL"), fc.shell, MAX_CONFIG_PATH_BYTES);
     let startup_commands = fc
         .startup_commands

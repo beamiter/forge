@@ -38904,10 +38904,7 @@ impl TermView {
                     }
                 },
                 |button, action| {
-                    crate::ui::reference_shell::trigger_existing_action(
-                        button.upcast_ref(),
-                        action,
-                    )
+                    crate::ui::reference_shell::trigger_existing_action(button.upcast_ref(), action)
                 },
             );
         } else {
