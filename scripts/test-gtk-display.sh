@@ -223,6 +223,7 @@ tests=(
     block_view::tests::alt_screen_chrome_keeps_the_running_cards_geometry
     block_view::tests::a_real_vte_focus_report_reaches_the_program_but_is_not_typing
     block_view::tests::a_finished_codex_session_keeps_its_history_in_the_card_and_block_data
+    block_view::codex_ide_ui::find::navigation::tests::question_navigation_preserves_the_reader_across_streams_and_history
     block_view::codex_ide_ui::find::tests::loaded_messages_track_streams_without_changing_manual_folds_or_drafts
     block_view::codex_ide_ui::composer_tests::approval_buttons_cannot_act_on_a_replacement_request
     block_view::tests::header_button_presses_do_not_select_and_a_hidden_readout_measures

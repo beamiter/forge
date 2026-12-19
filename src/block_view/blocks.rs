@@ -5798,9 +5798,15 @@ impl ActiveBlock {
         let scrollable =
             gutter > 0 && rail.upper() - rail.lower() > rail.page_size() + f64::EPSILON;
         set_live_scrollbar_interactive(&self.live_scrollbar, scrollable);
-        let chrome = if fullscreen {
-            // The dock may still have its old allocation during 1049h. Only
-            // subtract the card and transcript's fixed CSS from the canvas.
+        let full_grid = matches!(
+            state,
+            BlockState::Idle | BlockState::RawFallback | BlockState::AltScreen
+        );
+        let chat_grid = full_grid && terminal.screen().has_css_class("chat-live-terminal");
+        let chrome = if fullscreen || chat_grid {
+            // The full grid must fit inside the card and transcript. Otherwise
+            // following the tail scrolls the first row above the pointer's
+            // hit area. Use fixed CSS, never the dock's previous allocation.
             terminal_vertical_insets(&self.widget)
                 + self
                     .widget
@@ -5815,11 +5821,7 @@ impl ActiveBlock {
         let available = viewport_height.saturating_sub(chrome).max(1);
         let grid = terminal.fit_grid(width, available, fullscreen);
         let rows = i64::from(grid.1);
-        let visible_rows = if matches!(
-            state,
-            BlockState::Idle | BlockState::RawFallback | BlockState::AltScreen
-        ) || self.preserve_live_scrollback()
-        {
+        let visible_rows = if full_grid || self.preserve_live_scrollback() {
             rows
         } else if matches!(
             state,
