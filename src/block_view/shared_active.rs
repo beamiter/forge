@@ -8,8 +8,9 @@ use crate::{
 };
 use gtk4::prelude::*;
 use jterm_gtk_view::{
-    EmbeddedTerminal, FindFrame, FindMatch, FindRegion, FindSnapshot, KittyScreenRouting, Pty,
-    PtyExit, TerminalOutput, TerminalProfile, TranscriptAnchor, TranscriptView,
+    EmbeddedTerminal, FindFrame, FindMatch, FindRegion, FindSnapshot, HistoryAnchor,
+    KittyScreenRouting, Pty, PtyExit, TerminalOutput, TerminalProfile, TranscriptAnchor,
+    TranscriptView,
 };
 use std::{
     cell::{Cell, OnceCell},
@@ -592,7 +593,6 @@ impl SharedActiveTerminal {
     }
 
     pub(super) fn capture(&self, start: (i64, i64), end: (i64, i64)) -> Option<String> {
-        use jterm_gtk_view::HistoryAnchor;
         let point = |(column, row): (i64, i64)| {
             Some(HistoryAnchor {
                 row: row.try_into().ok()?,
