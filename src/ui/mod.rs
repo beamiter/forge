@@ -34,7 +34,7 @@ pub(crate) mod local_preview;
 mod local_preview_file;
 mod local_preview_image;
 mod local_preview_tokens;
-mod local_reference;
+pub(crate) mod local_reference;
 mod notebooks;
 mod organism;
 #[cfg(any(test, not(all(forge_shared_terminal, target_os = "linux"))))]
