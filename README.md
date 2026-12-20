@@ -924,6 +924,10 @@ Codex 的主屏兼容入口仅加入子进程 PATH。用户自己的 alias/funct
 `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=0 claude` 可显式使用 Claude 全屏模式；
 用 `JTERM_AGENT_SCROLLBACK=0` 启动 Forge 可关闭这些兼容设置。
 
+使用底部输入栏时，主屏 Codex CLI 的 **活动摘要** 可展开查看最近的命令和输出。
+多行草稿显示在 **CLI 输入** 区域，点击可继续在原会话输入。选择 **原始终端** 可查看终端保留的历史。
+输入 `/` 选择命令、按 `Ctrl+R` 搜索历史，或遇到审批和编号选项时，摘要会暂时隐藏，方便直接操作 CLI。
+
 Click the **Agent Workspace** heading in the sidebar to show or hide its conversations, filters, and tasks. The setting is saved as `agent_workspace_enabled` (default `true`); terminal navigation, active sessions, drafts, and background work stay in place.
 
 Ordinary shared terminal panes offer **Detach terminal view** and **Reattach
