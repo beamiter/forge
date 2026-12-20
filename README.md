@@ -910,8 +910,12 @@ Node installations managed by NVM when a desktop launcher supplies a minimal
 
 ### Codex CLI 侧栏与主屏滚动
 
-Codex 默认按自己的配置选择屏幕模式。在支持侧栏的 Codex 全屏会话中，点击回复里的图片链接可打开原生预览，
-调整窗口后图片会重新定位，按 `Esc` 可关闭侧栏。此功能适用于 Block、Chat、Unified 和普通终端 pane。
+Codex 默认按自己的配置选择屏幕模式。在支持侧栏的 Codex 全屏会话中，点击回复里的图片链接即可在侧栏预览。
+在 Codex CLI 0.172.0-alpha.2 中，按 `Ctrl+X` 再按 `t` 打开 **Open in sidebar**，选中代码、Markdown 或图片文件并回车。
+打开预览后，按 `Ctrl+X` 再按 `s` 聚焦侧栏，按 `Ctrl+X` 再按 `z` 可放大或还原预览。
+按 `Ctrl+X` 再按 `c` 回到主输入框。
+打开多张图片后，用 `←` 和 `→` 切换，按 `Esc` 关闭当前预览。调整窗口大小时，图片会随侧栏重新定位。
+此功能适用于 Block、Chat、Unified 和普通终端 pane。
 
 `codex --no-alt-screen` 可将会话输出保留在主屏历史中。用 `JTERM_AGENT_SCROLLBACK=1` 启动 Forge 后，
 新 Codex 会话、任务终端和恢复的会话默认使用这个模式。Claude 默认使用 classic renderer。
