@@ -581,6 +581,7 @@ impl KeybindingMap {
         bind("Ctrl+Shift+C", Action::Copy);
         bind("Ctrl+Shift+Space", Action::QuickSelect);
         bind("Ctrl+Shift+V", Action::Paste);
+        bind("Shift+Insert", Action::Paste);
         // Keep zoom on the same low-strain row in all jterm variants.
         bind("Ctrl+equal", Action::FontIncrease);
         bind("Ctrl+minus", Action::FontDecrease);
@@ -1394,6 +1395,7 @@ mod tests {
             ("Ctrl+Shift+C", Action::Copy),
             ("Ctrl+Shift+Space", Action::QuickSelect),
             ("Ctrl+Shift+V", Action::Paste),
+            ("Shift+Insert", Action::Paste),
             ("Ctrl+Shift+F", Action::ToggleSearch),
             ("Ctrl+Shift+P", Action::ToggleCommandPalette),
             ("Ctrl+Alt+I", Action::OpenVim9Ide),

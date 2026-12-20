@@ -376,6 +376,9 @@ impl SharedActiveTerminal {
         if !pane.view_is_attached() || !self.screen().has_focus() {
             return;
         }
+        if pane.paste_image_if_available() {
+            return;
+        }
         let Some(transport) = pane.pty() else {
             return;
         };
