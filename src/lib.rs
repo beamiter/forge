@@ -9,6 +9,10 @@ use jterm_core::codex_conversation;
 mod agent_cli;
 mod child_pipe;
 mod codex_presentation;
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+mod codex_preview;
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+mod codex_preview_gtk;
 mod composer_geometry;
 #[cfg(test)]
 mod delimited_reference;

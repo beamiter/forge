@@ -16253,6 +16253,10 @@ impl TermView {
         root.set_vexpand(true);
         root.set_focusable(true);
         root.add_css_class("term-view-root");
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        if let Some(terminal) = &shared_active {
+            crate::codex_preview_gtk::embedded(&root, terminal.embedded(), pty.pid_i32());
+        }
         let chat_mode = matches!(mode, crate::config::TerminalMode::Chat);
         let block_mode = matches!(mode, crate::config::TerminalMode::Block);
         let docked_input = chat_mode || block_mode;

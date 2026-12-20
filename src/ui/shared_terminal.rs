@@ -134,6 +134,8 @@ impl SharedTerminal {
         #[cfg(target_os = "linux")]
         Self::refresh_clipboard_policy(&pane, config.allow_remote_clipboard_write)
             .unwrap_or_else(|error| log::warn!("Shared clipboard authorization rejected: {error}"));
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        crate::codex_preview_gtk::runtime(&widget, &pane);
         let session = Self {
             find: pane.find_controller(),
             pane,
@@ -536,6 +538,10 @@ impl SharedPane {
                 .unwrap_or_else(|error| {
                     log::warn!("Shared clipboard authorization rejected: {error}")
                 });
+            #[cfg(forge_shared_terminal)]
+            if hosted_directory.is_none() {
+                crate::codex_preview_gtk::runtime(&widget, &pane);
+            }
             Ok::<_, String>((
                 widget,
                 SharedTerminal {
