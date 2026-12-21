@@ -2706,6 +2706,31 @@ pub(crate) fn install(
         }
         rail.append(&button);
     }
+    let ide = gtk4::Button::new();
+    ide.add_css_class("flat");
+    ide.set_size_request(
+        token::SELECTED_RAIL_SIZE as i32,
+        token::SELECTED_RAIL_SIZE as i32,
+    );
+    ide.set_focus_on_click(false);
+    ide.set_tooltip_text(Some("Codex IDE · 选择本机项目目录，打开原生 Codex 对话"));
+    ide.update_property(&[gtk4::accessible::Property::Label("Codex IDE")]);
+    ide.set_child(Some(&vector_icon(
+        jterm_core::reference_icons::Icon::Conversation,
+        18,
+    )));
+    let ide_ui = Rc::downgrade(ui);
+    ide.connect_clicked(move |button| {
+        let Some(ui) = ide_ui.upgrade() else { return };
+        let cwd = ui
+            .current_pane_leaf()
+            .filter(|leaf| !leaf.is_remote() && !private_session(&ui))
+            .and_then(|leaf| leaf.working_directory())
+            .map(std::path::PathBuf::from)
+            .filter(|path| path.is_absolute() && path.is_dir());
+        crate::block_view::open_codex_ide(button.upcast_ref(), cwd.as_deref());
+    });
+    rail.append(&ide);
     // Shell and Vim remain capabilities, with their original wired controls.
     // They are never introduced as additional presentation modes.
     let capabilities = gtk4::MenuButton::new();

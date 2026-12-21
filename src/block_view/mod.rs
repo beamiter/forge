@@ -57,6 +57,7 @@ mod click_cursor;
 #[cfg(forge_shared_terminal)]
 mod codex_compact;
 mod codex_ide_ui;
+pub(crate) use codex_ide_ui::choose_project as open_codex_ide;
 mod command_row;
 mod cross_block_matches;
 mod cross_selection;
@@ -16265,9 +16266,6 @@ impl TermView {
         let chat_mode = matches!(mode, crate::config::TerminalMode::Chat);
         let block_mode = matches!(mode, crate::config::TerminalMode::Block);
         let docked_input = chat_mode || block_mode;
-        if docked_input {
-            codex_ide_ui::install(&root, cwd);
-        }
         if matches!(mode, crate::config::TerminalMode::Block) {
             root.add_css_class("developer-block-canvas");
         }
