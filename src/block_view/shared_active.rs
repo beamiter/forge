@@ -29,7 +29,7 @@ pub(super) struct SharedActiveTerminal {
     pub(super) direct_cli: bool,
     space_layout: gtk4::pango::Layout,
     #[cfg(target_os = "linux")]
-    codex_grid: Rc<crate::codex_preview_gtk::Grid>,
+    pub(super) codex_grid: Rc<crate::codex_preview_gtk::Grid>,
     fullscreen_fit: Cell<Option<FullscreenFit>>,
     input: Rc<OnceCell<InputBinding>>,
     resize_error: Rc<Cell<Option<io::ErrorKind>>>,

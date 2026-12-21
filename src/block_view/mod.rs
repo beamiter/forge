@@ -16261,6 +16261,7 @@ impl TermView {
                 terminal.embedded(),
                 pty.pid_i32(),
                 config.codex_smooth_scroll,
+                &terminal.codex_grid,
             );
         }
         let chat_mode = matches!(mode, crate::config::TerminalMode::Chat);
