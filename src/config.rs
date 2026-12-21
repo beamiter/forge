@@ -954,6 +954,7 @@ pub struct Config {
     pub(crate) mouse_reporting_enabled: bool,
     /// Forward scroll-wheel events to alt-screen apps that requested mouse mode.
     pub(crate) scroll_reporting_enabled: bool,
+    pub(crate) codex_smooth_scroll: bool,
     /// Forward window focus in/out (CSI ?1004) events to apps.
     pub(crate) focus_reporting_enabled: bool,
     /// Block mode only: also keep completed output in the live VTE scrollback.
@@ -1129,6 +1130,7 @@ impl Config {
             remote_hosts: Vec::new(),
             mouse_reporting_enabled: true,
             scroll_reporting_enabled: true,
+            codex_smooth_scroll: true,
             focus_reporting_enabled: true,
             preserve_live_scrollback: false,
             eva_companion_enabled: false,
@@ -1602,6 +1604,7 @@ const KNOWN_CONFIG_KEYS: &[&str] = &[
     "remote_hosts",
     "mouse_reporting_enabled",
     "scroll_reporting_enabled",
+    "codex_smooth_scroll",
     "focus_reporting_enabled",
     "preserve_live_scrollback",
     "eva_companion_enabled",
@@ -1749,6 +1752,7 @@ fn validate_value_types(table: &toml::Table, issues: &mut Vec<ConfigIssue>) {
         "command_history_enabled",
         "mouse_reporting_enabled",
         "scroll_reporting_enabled",
+        "codex_smooth_scroll",
         "focus_reporting_enabled",
         "preserve_live_scrollback",
         "eva_companion_enabled",
@@ -2431,6 +2435,7 @@ struct FileConfig {
     remote_hosts: Vec<RemoteHost>,
     mouse_reporting_enabled: Option<bool>,
     scroll_reporting_enabled: Option<bool>,
+    codex_smooth_scroll: Option<bool>,
     focus_reporting_enabled: Option<bool>,
     preserve_live_scrollback: Option<bool>,
     eva_companion_enabled: Option<bool>,
@@ -2689,6 +2694,7 @@ fn load_file_config() -> (FileConfig, Option<crate::config_store::ConfigRevision
         scroll_reporting_enabled: table
             .get("scroll_reporting_enabled")
             .and_then(|v| v.as_bool()),
+        codex_smooth_scroll: table.get("codex_smooth_scroll").and_then(|v| v.as_bool()),
         focus_reporting_enabled: table
             .get("focus_reporting_enabled")
             .and_then(|v| v.as_bool()),
@@ -3223,6 +3229,7 @@ fn resolve_file_config(
         remote_hosts: fc.remote_hosts,
         mouse_reporting_enabled: fc.mouse_reporting_enabled.unwrap_or(true),
         scroll_reporting_enabled: fc.scroll_reporting_enabled.unwrap_or(true),
+        codex_smooth_scroll: fc.codex_smooth_scroll.unwrap_or(true),
         focus_reporting_enabled: fc.focus_reporting_enabled.unwrap_or(true),
         preserve_live_scrollback: fc.preserve_live_scrollback.unwrap_or(false),
         eva_companion_enabled,

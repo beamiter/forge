@@ -98,6 +98,9 @@ command_history_max_entries = 10000 # 100 .. 1000000
 
 mouse_reporting_enabled = true
 scroll_reporting_enabled = true
+
+# Animate confirmed row shifts in local fullscreen Codex CLI.
+codex_smooth_scroll = true
 focus_reporting_enabled = true
 
 # OSC 52 可让终端程序改写系统剪贴板；远程内容不可信时应保持 false。
