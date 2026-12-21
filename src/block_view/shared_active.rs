@@ -28,6 +28,8 @@ pub(super) struct SharedActiveTerminal {
     pub(super) widget: gtk4::Widget,
     pub(super) direct_cli: bool,
     space_layout: gtk4::pango::Layout,
+    #[cfg(target_os = "linux")]
+    codex_grid: Rc<crate::codex_preview_gtk::Grid>,
     fullscreen_fit: Cell<Option<FullscreenFit>>,
     input: Rc<OnceCell<InputBinding>>,
     resize_error: Rc<Cell<Option<io::ErrorKind>>>,
@@ -256,6 +258,8 @@ impl SharedActiveTerminal {
             .is_unified()
             .then(|| TranscriptView::new(terminal.clone()));
         Ok(Rc::new(Self {
+            #[cfg(target_os = "linux")]
+            codex_grid: crate::codex_preview_gtk::Grid::attach(&terminal, &space_layout),
             terminal,
             output: Rc::new(ActiveTerminalOutput {
                 runtime,
@@ -542,11 +546,19 @@ impl SharedActiveTerminal {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_codex_grid(&self, active: bool) {
+        self.codex_grid
+            .set_active(self.screen(), &self.space_layout, active);
+    }
+
     pub(super) fn update_theme(&self, config: &Config, scale: f64) {
         let theme = SharedPane::theme(config, scale);
         self.fullscreen_fit.set(None);
         self.space_layout.set_font_description(Some(&theme.font));
         self.terminal.pane().set_theme(theme);
+        #[cfg(target_os = "linux")]
+        self.codex_grid.refresh(self.screen(), &self.space_layout);
         self.set_history_row_limit(config.terminal_scrollback_lines as usize);
     }
 
@@ -559,6 +571,8 @@ impl SharedActiveTerminal {
         self.fullscreen_fit.set(None);
         self.space_layout.set_font_description(Some(&font));
         self.terminal.pane().set_font(&font);
+        #[cfg(target_os = "linux")]
+        self.codex_grid.refresh(self.screen(), &self.space_layout);
     }
 
     pub(super) fn output_colors(&self) -> DynamicColors {
