@@ -2,7 +2,7 @@
   "schema": 1,
   "status": "not_run",
   "candidate_set_frozen": false,
-  "compiled_core": "299aeb4adea5d855c1c939764f495aa745f44c59",
+  "compiled_core": "99d461ce7a0047b2a03487fea6256b4f19b4ab39",
   "scope": "Real task experiments, not substituted by CI prerequisites or protocol fixtures",
   "repetitions_per_task": 3,
   "required_metrics": [
