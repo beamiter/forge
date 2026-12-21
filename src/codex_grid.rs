@@ -87,6 +87,12 @@ impl Grid {
         text
     }
 
+    // Text changes precede the LAYOUT phase that applies fallback metrics.
+    // A fit based on that intermediate height would shrink the PTY permanently.
+    pub(crate) fn layout_pending(&self) -> bool {
+        self.active.get() && self.dirty.get()
+    }
+
     fn disconnect(&self) {
         self.snapshot.take();
         self.dirty.set(false);

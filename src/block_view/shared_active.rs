@@ -499,6 +499,12 @@ impl SharedActiveTerminal {
             .filter(|old| (old.width, old.height, old.stride) == (width, height, stride))
         {
             rows = previous.rows;
+            // During a Codex redraw, measure only once the row-height tags
+            // have settled. New geometry still uses the fresh budget above.
+            #[cfg(target_os = "linux")]
+            if self.codex_grid.layout_pending() {
+                return rows;
+            }
             if self.grid_size().1 == rows && screen.buffer().line_count() == i32::from(rows) {
                 let measured = self.rendered_rows_height(i64::from(rows)) - margins;
                 if measured > available {
