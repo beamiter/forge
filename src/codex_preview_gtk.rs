@@ -88,6 +88,15 @@ struct State {
     pending: Cell<Option<glib::SourceId>>,
     pressed: RefCell<HashSet<u32>>,
     collection: RefCell<Collection>,
+    notice: glib::WeakRef<adw::Toast>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Some(toast) = self.notice.upgrade() {
+            toast.dismiss();
+        }
+    }
 }
 
 fn install<P: Pty>(
@@ -214,7 +223,12 @@ fn install<P: Pty>(
     screen.add_controller(events);
 }
 
-fn notice(root: &gtk::Box, message: &str) {
+fn notice(root: &gtk::Box, state: &State, message: &str) {
+    // Each pane replaces only its own Codex feedback, including queued toasts.
+    if let Some(previous) = state.notice.upgrade() {
+        previous.dismiss();
+    }
+    state.notice.set(None);
     if let Some(overlay) = root
         .ancestor(adw::ToastOverlay::static_type())
         .and_downcast::<adw::ToastOverlay>()
@@ -226,6 +240,7 @@ fn notice(root: &gtk::Box, message: &str) {
         label.set_max_width_chars(46);
         toast.set_custom_title(Some(&label));
         toast.set_timeout(if message.len() > 80 { 8 } else { 3 });
+        state.notice.set(Some(&toast));
         overlay.add_toast(toast);
     }
 }
@@ -311,7 +326,7 @@ fn start<P: Pty>(
                             message
                         }
                     };
-                    notice(&root, message);
+                    notice(&root, &owner, message);
                     return None;
                 }
                 pane.write_input(vec![b'p']).ok()?;
@@ -323,7 +338,7 @@ fn start<P: Pty>(
             Poll::Restore(target) if requested => {
                 pane.write_input(vec![b'p']).ok()?;
                 let Some(target) = target else {
-                    notice(&root, "Could not read the full Codex file path");
+                    notice(&root, &owner, "Could not read the full Codex file path");
                     return None;
                 };
                 match target {
@@ -332,13 +347,13 @@ fn start<P: Pty>(
                     }
                     Target::Copy { text, message } => {
                         pane.screen().clipboard().set_text(&text);
-                        notice(&root, message);
+                        notice(&root, &owner, message);
                     }
                     Target::Collect(excerpt) => {
                         let message = owner.collection.borrow_mut().add(excerpt);
-                        notice(&root, message);
+                        notice(&root, &owner, message);
                     }
-                    Target::Notice(message) => notice(&root, message),
+                    Target::Notice(message) => notice(&root, &owner, message),
                     Target::System(path) => {
                         if let Err(error) = open_system(&path) {
                             log::warn!("Failed to launch the desktop file viewer: {error}");
