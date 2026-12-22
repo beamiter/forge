@@ -790,7 +790,9 @@ pub fn run() -> glib::ExitCode {
         }));
         if !launch.safe_mode {
             config.prepare_workspace_terminal(&shell_argv.borrow());
-            if let Some(mode) = launch.mode {
+            if launch.terminal {
+                config.apply_terminal_launch();
+            } else if let Some(mode) = launch.mode {
                 use crate::config::TerminalMode;
                 // Keep the window override out of Settings and child environments.
                 config.terminal_mode_preference = Some(config.terminal_mode_for_save().clone());
@@ -1749,7 +1751,9 @@ pub fn run() -> glib::ExitCode {
             });
         }
 
-        crate::vim9_ide::install_shell_host(&window);
+        if !launch.terminal {
+            crate::vim9_ide::install_shell_host(&window);
+        }
 
         // Background persistence failures arrive from a Send-only worker.
         // Polling a bounded queue keeps GTK objects on the main thread and
@@ -1982,10 +1986,10 @@ pub fn run() -> glib::ExitCode {
             && !launch.no_restore
             && launch.working_directory.is_none()
             && launch.execute.is_none();
-        // One-shot `--execute` windows and safe mode must not overwrite the
+        // One-shot launches and safe mode must not overwrite the
         // user's interactive workspace. `--no-restore` still starts a new
         // persistable workspace, matching anvil.
-        let session_persistence = launch.execute.is_none() && !launch.safe_mode;
+        let session_persistence = launch.execute.is_none() && !launch.safe_mode && !launch.terminal;
 
         // Atomically claim one ready window snapshot only when this launch did
         // not explicitly request a fresh cwd/command/workspace.

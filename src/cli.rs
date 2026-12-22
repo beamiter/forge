@@ -37,6 +37,8 @@ pub(crate) struct LaunchOptions {
     pub(crate) mode: Option<Mode>,
     /// Open the native Vim9 workbench instead of restoring terminal tabs.
     pub(crate) ide: bool,
+    /// Launch a fresh Shell window with ordinary in-terminal Vim.
+    pub(crate) terminal: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +80,8 @@ pub(crate) const HELP: &str = r#"forge — a session-aware GTK4 terminal workspa
 
 Usage:
   forge [OPTIONS] [DIRECTORY]
-  forge --ide [DIRECTORY|FILE]
+  forge --ide [--] [DIRECTORY|FILE]
+  forge --terminal [--] [DIRECTORY]
   forge [OPTIONS] --execute COMMAND [ARG...]
 
 Launch options:
@@ -87,6 +90,7 @@ Launch options:
                               Start in PATH (directory, or file with --ide)
   -e, --execute COMMAND ...   Run a command instead of the configured shell
       --ide                  Open the native Vim9 IDE for a directory or file
+      --terminal             Start a fresh Shell with Vim in the terminal
       --mode shell|block|unified|chat
                               Override the terminal backend for this window
       --no-restore            Start a fresh workspace
@@ -109,6 +113,7 @@ Utilities:
 Examples:
   forge ~/project
   forge --ide ~/project
+  forge --terminal ~/project
   forge --ide ~/project/src/main.rs
   forge --mode block --no-restore
   forge --safe-mode
@@ -161,6 +166,28 @@ fn os_to_string(value: OsString, what: &str) -> Result<String, String> {
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, String> {
     let args: Vec<OsString> = args.into_iter().collect();
     let mut parsed = ParsedArgs::default();
+    // Only standalone --ide and --terminal launches can quote a literal
+    // path with --. Elsewhere -- still starts the child command.
+    if let [flag, separator, path] = args.as_slice() {
+        if flag == "--ide" && separator == "--" && !path.is_empty() {
+            parsed.launch.ide = true;
+            parsed.launch.working_directory = Some(path.into());
+            return Ok(parsed);
+        }
+    }
+    if args.first().is_some_and(|flag| flag == "--terminal") {
+        let directory = match &args[1..] {
+            [] => PathBuf::from("."),
+            [path] if !path.is_empty() && !path.as_encoded_bytes().starts_with(b"-") => path.into(),
+            [separator, path] if separator == "--" && !path.is_empty() => path.into(),
+            _ => return Err("Use --terminal [--] [DIRECTORY] without other options.".into()),
+        };
+        parsed.launch.working_directory = Some(directory);
+        parsed.launch.terminal = true;
+        parsed.launch.mode = Some(Mode::Vte);
+        parsed.launch.no_restore = true;
+        return Ok(parsed);
+    }
     let mut report_json = false;
     let mut index = 0;
 
@@ -1341,6 +1368,48 @@ mod tests {
     }
 
     #[test]
+    fn terminal_launch_is_fresh_and_treats_the_target_as_a_directory() {
+        for (args, directory) in [
+            (vec!["--terminal"], Some(".")),
+            (vec!["--terminal", "my project"], Some("my project")),
+            (vec!["--terminal", "--", "-mydir"], Some("-mydir")),
+        ] {
+            let launch = parse(&args).unwrap().launch;
+            assert!(launch.terminal && launch.no_restore);
+            assert!(!launch.ide && !launch.safe_mode && launch.execute.is_none());
+            assert_eq!(launch.mode, Some(Mode::Vte));
+            assert_eq!(launch.working_directory, directory.map(PathBuf::from));
+        }
+        for args in [
+            vec!["--terminal", "--ide"],
+            vec!["--terminal", "--no-restore"],
+            vec!["--terminal", "--terminal"],
+            vec!["--terminal", ""],
+            vec!["--mode=shell", "--terminal"],
+            vec!["--terminal", "--safe-mode"],
+            vec!["--terminal", "--doctor"],
+            vec!["--terminal", "-e", "bash"],
+            vec!["--terminal", "one", "two"],
+            vec!["--terminal", "--"],
+            vec!["--terminal", "--", "one", "two"],
+        ] {
+            assert!(parse(&args).is_err(), "accepted {args:?}");
+        }
+        // The ordinary command boundary still passes subsequent flags through.
+        let launch = parse(&["--", "echo", "--terminal"]).unwrap().launch;
+        assert!(!launch.terminal);
+        assert_eq!(launch.execute.unwrap(), ["echo", "--terminal"]);
+    }
+
+    #[test]
+    fn ide_can_open_a_filename_that_matches_a_launch_flag() {
+        let launch = parse(&["--ide", "--", "--terminal"]).unwrap().launch;
+        assert!(launch.ide && !launch.terminal);
+        assert_eq!(launch.working_directory, Some("--terminal".into()));
+        assert!(launch.execute.is_none());
+    }
+
+    #[test]
     fn vim9_ide_launch_preserves_project_path_and_rejects_shell_modes() {
         let parsed = parse(&["--ide", "project with spaces"]).unwrap();
         assert!(parsed.launch.ide);
@@ -1350,6 +1419,8 @@ mod tests {
         );
         assert!(parsed.launch.execute.is_none());
         for args in [
+            vec!["--ide", "--"],
+            vec!["--ide", "--", "a", "b"],
             vec!["--ide", "--execute", "bash"],
             vec!["--ide", "--mode", "unified"],
             vec!["--ide", "--safe-mode"],
@@ -1377,6 +1448,7 @@ mod tests {
                 safe_mode: false,
                 mode: Some(Mode::Block),
                 ide: false,
+                terminal: false,
             }
         );
     }
@@ -1578,6 +1650,7 @@ mod tests {
             assert!(script.contains(registration));
             assert!(script.contains("doctor"));
             assert!(script.contains("generate-completion"));
+            assert!(script.contains("--terminal") || script.contains("-l terminal"));
             assert!(script.ends_with('\n'));
         }
     }

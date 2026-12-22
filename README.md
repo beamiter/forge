@@ -295,6 +295,10 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 配置快捷键，默认均未绑定。安全模式禁用这些请求。
 `terminal_mode` 和 `--mode` 支持 `shell`、`block`、`unified`、`chat`，也兼容旧写法 `vte`。
 
+用 `forge --terminal ~/project` 单独打开 Shell 窗口。在里面运行 `vim` 会留在终端，
+仍加载你的 vimrc 和 Simple 插件。这个窗口不恢复或保存会话快照，原有偏好和
+`forge --ide` 入口保持不变。若想默认这样打开 Vim，见[纯终端配置](docs/VIM9_IDE.md#terminal-vim)。
+
 恢复会话时，各本地窗格保留关闭前的模式，包括分屏中的每一侧。修改新标签的默认模式后，
 已有窗格仍按原模式恢复。启动时指定 `forge --mode shell` 可覆盖本窗口的模式，包括恢复的
 本地窗格，已保存的默认设置保持不变。加上 `--no-restore` 可启动空白会话。

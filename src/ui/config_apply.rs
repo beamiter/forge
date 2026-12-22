@@ -1138,6 +1138,9 @@ impl UiState {
         // replaced as one coherent snapshot instead of retaining stale fields.
         let shell = choose_shell_argv(new_config.shell.as_deref());
         new_config.prepare_workspace_terminal(&shell);
+        if crate::cli::launch_options().terminal {
+            new_config.apply_terminal_launch();
+        }
         *self.shell_argv.borrow_mut() = shell;
         *self.config.borrow_mut() = new_config;
 
