@@ -740,9 +740,17 @@ impl UiState {
                 log::debug!("Ask AI about selected block");
                 self.ask_ai_about_selected_block();
             }
-            Action::OpenAgentSessions => {
-                self.sidebar.set_visible(true);
+            Action::OpenAgentSessions | Action::OpenCodexSessions => {
                 self.apply_sidebar_view(crate::config::SidebarView::Tabs, false);
+                self.agent_workspace_expander.set_expanded(true);
+                if !self.sidebar.get_visible()
+                    && !super::reference_shell::toggle_navigation_drawer_if_compact(self, None)
+                {
+                    self.set_sidebar_visible(true, true);
+                }
+                if action == Action::OpenCodexSessions {
+                    self.session_sidebar.show_codex_sessions();
+                }
                 self.session_sidebar.focus_search();
             }
             Action::OpenAgent => self.toggle_agent_panel(),

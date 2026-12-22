@@ -152,6 +152,8 @@ pub(crate) enum Action {
     OpenAgent,
     /// Browse and resume provider-owned Codex and Claude conversations.
     OpenAgentSessions,
+    /// Focus the Codex CLI conversation list without resuming a session.
+    OpenCodexSessions,
     /// Show or hide the native Codex agent Tasks panel (isolated-worktree
     /// tasks). Ctrl+Alt+Shift+T by default; requires `agent_tasks_enabled`.
     ToggleTasksPanel,
@@ -291,6 +293,7 @@ impl Action {
             Action::OpenAiPanel => "Open AI panel",
             Action::AskAiAboutSelectedBlock => "Ask AI about selected block",
             Action::OpenAgentSessions => "Agent Sessions: browse and resume Codex / Claude",
+            Action::OpenCodexSessions => "Show Codex CLI conversations",
             Action::OpenAgent => "Open shell Agent",
             Action::ToggleTasksPanel => "Toggle agent Tasks panel",
             Action::HistoryPalette => "Command history palette",
@@ -409,6 +412,7 @@ impl Action {
             Action::OpenAiPanel => None,
             Action::AskAiAboutSelectedBlock => Some("ask_ai_about_selected_block"),
             Action::OpenAgentSessions => Some("open_agent_sessions"),
+            Action::OpenCodexSessions => Some("open_codex_sessions"),
             Action::OpenAgent => Some("open_agent"),
             Action::ToggleTasksPanel => Some("toggle_tasks_panel"),
             Action::HistoryPalette => Some("history_palette"),
@@ -523,6 +527,7 @@ impl Action {
             Action::ToggleAiPanel,
             Action::AskAiAboutSelectedBlock,
             Action::OpenAgent,
+            Action::OpenCodexSessions,
             Action::OpenAgentSessions,
             Action::ToggleTasksPanel,
             Action::HistoryPalette,
@@ -1128,6 +1133,8 @@ mod tests {
             Action::ToggleTabMarked,
             Action::ToggleTabPinned,
             Action::OpenWelcome,
+            // Keep terminal chords available unless the user binds this search.
+            Action::OpenCodexSessions,
             Action::FilterSlowBlocks,
             Action::FilterPinnedBlocks,
             Action::JumpToPrevPinned,
