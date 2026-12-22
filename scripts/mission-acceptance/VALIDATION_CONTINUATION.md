@@ -18,7 +18,7 @@ ID/revision and existing host state path. Then explicitly set `frozen: true`.
 Never put private runtime identities or paths in a repository commit.
 
 The schema accepts exactly the five beamiter repositories, unique paths, full
-lowercase 40-character commits, compiled core `b3c5fc668261345a52f63626534fb6978b169581`,
+lowercase 40-character commits, compiled core `c0a38469a519fb4d11fd28e66373c2ae95b42b8a`,
 and no unknown keys. Input must be a regular file at most 64 KiB. Symlinks and
 FIFOs are rejected using a no-follow, nonblocking open and descriptor metadata.
 The saved Mission must match every candidate, path, baseline, canonical repository
