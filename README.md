@@ -137,12 +137,29 @@ Unified 在一个持续运行的共享终端中保留命令、输出和 shell �
 
 ## 构建与运行
 
-推荐使用仓库提供的 Nix 开发环境：
+当前分支通过 Cargo 直接使用同级目录 `../jterm_core` 中的共享终端组件。
+请将 Forge 与配套版本的 jterm_core 放在同一个父目录下。进入 Forge 目录并准备好下方开发依赖后运行
 
 ```bash
-nix develop
-cargo run
+cargo build --locked --bin forge
+cargo run --locked --bin forge
 ```
+
+实时 GTK 终端支持 Kitty 图形、SIXEL 和 OSC 1337 内联文件。内联文件在 Base64
+编码前最大为 4 MiB。GIF 与短视频在终端无新输出时也会继续播放。彩色 Emoji
+需要系统安装 Noto Color Emoji 等彩色字体。
+
+播放 H.264、AV1、VP9 视频需要支持 `fd` 协议的 FFmpeg，例如 Debian 13
+提供的 FFmpeg 7.1。请确保 `/usr/bin/ffmpeg` 和 `/usr/bin/ffprobe` 可用。
+声音默认关闭。安装 `/usr/bin/ffplay` 并在启动 Forge 前设置 `JTERM_MEDIA_AUDIO=1`
+即可启用音频。实时主窗格播放一次，历史记录和只读视图保持静音。
+`JTERM_MEDIA_HWACCEL` 默认为 `auto`，可设为 `vaapi`、`cuda` 或 `qsv` 指定加速方式，
+也可以设为 `off` 使用软件解码。硬件解码不可用时会回退到软件解码。
+
+当前 Nix 与 Flatpak 打包配置仍指向上一个发布版本。下文独立安装和分发流程
+需要先将所有共享终端依赖固定到同一个已发布的 Git 提交，更新 Cargo.lock、
+Nix 源码哈希及 Flatpak 源码清单，再运行 `python3 scripts/check-shared-core-pin.py`。
+日常开发可通过 `nix develop` 进入开发环境。
 
 Linux 上也可以在安装 GTK4、libadwaita、PCRE2 与 `pkg-config` 开发包后直接使用 Cargo。
 
@@ -869,10 +886,6 @@ anyway** before a second process is started. Background refreshes never move
 your selection, and **Copy command** copies the exact resume command. In the
 Tasks panel, **Hide** keeps the worktree and **Hidden tasks (N)** restores a task
 to its previous state; the top-bar Tasks button shows how many tasks need you.
-
-Cargo, Nix and Flatpak use the exact `jterm_core` Git revision recorded in
-`Cargo.lock`. After repinning, run `python3 scripts/check-shared-core-pin.py`
-to check the production source metadata.
 
 Resume resolves the CLI executable and its runtime when activated, including
 Node installations managed by NVM when a desktop launcher supplies a minimal
