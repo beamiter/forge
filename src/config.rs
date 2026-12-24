@@ -3112,10 +3112,9 @@ fn resolve_file_config(
         .startup_commands
         .filter(|commands| setting_text_is_safe(commands, MAX_STARTUP_COMMANDS_BYTES));
 
-    // Block-first like anvil; VTE remains available for compatibility and
-    // safe mode.
+    // Unified-first for normal local panes; explicit modes and safe mode remain.
     let terminal_mode_str = resolve_setting_text(env_string("FORGE_MODE"), fc.terminal_mode, 64)
-        .unwrap_or_else(|| "block".to_string());
+        .unwrap_or_else(|| "unified".to_string());
     let terminal_mode = TerminalMode::parse(&terminal_mode_str).unwrap_or_else(|| {
         log::warn!("Unknown terminal_mode '{terminal_mode_str}', using block");
         TerminalMode::Block
@@ -4034,6 +4033,29 @@ unknown_action = "F8"
         assert!(TerminalMode::Chat.uses_term_view());
         assert!(!TerminalMode::Chat.is_unified());
         assert!(!TerminalMode::Vte.uses_term_view());
+    }
+
+    #[test]
+    fn normal_terminal_mode_defaults_to_unified_and_keeps_explicit_preferences() {
+        let (config, _, _) = resolve_file_config(FileConfig::default(), None);
+        assert_eq!(config.terminal_mode, TerminalMode::Unified);
+        for (value, mode) in [
+            ("shell", TerminalMode::Vte),
+            ("vte", TerminalMode::Vte),
+            ("block", TerminalMode::Block),
+            ("unified", TerminalMode::Unified),
+            ("chat", TerminalMode::Chat),
+        ] {
+            let (config, _, _) = resolve_file_config(
+                FileConfig {
+                    terminal_mode: Some(value.into()),
+                    ..Default::default()
+                },
+                None,
+            );
+            assert_eq!(config.terminal_mode, mode);
+        }
+        assert_eq!(Config::safe_defaults().terminal_mode, TerminalMode::Vte);
     }
 
     #[test]
