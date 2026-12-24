@@ -159,8 +159,9 @@ cargo run --locked --bin forge
 在 Forge 中进入本仓库目录，运行 `python3 ../jterm_core/scripts/stream_media.py movie.mp4`
 即可通过 PTY 分段传输长视频。对于可信的终端输出，还可使用
 `cargo build --locked --features gstreamer` 构建原生 GTK 播放路径。启动前设置
-`JTERM_MEDIA_GTK=dmabuf` 可使用 VA 硬解和 DMA-BUF 直接导入，设置
-`JTERM_MEDIA_GTK=gl` 则在软件解码和上传后共享 GL 纹理。硬件要求与实测方法见
+`JTERM_MEDIA_GTK=auto`，Forge 会依次尝试 VA 和无状态 V4L2 硬解，并通过
+DMA-BUF 直接导入画面。若无法建立兼容的播放管线，Forge 会改用 FFmpeg。
+设置 `JTERM_MEDIA_GTK=gl` 可在软件解码和上传后共享 GL 纹理。硬件要求与实测方法见
 `../jterm_core/crates/jterm_gtk_view/README.md`。
 
 当前 Nix 与 Flatpak 打包配置仍指向上一个发布版本。下文独立安装和分发流程
