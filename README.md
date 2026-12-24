@@ -156,6 +156,13 @@ cargo run --locked --bin forge
 `JTERM_MEDIA_HWACCEL` 默认为 `auto`，可设为 `vaapi`、`cuda` 或 `qsv` 指定加速方式，
 也可以设为 `off` 使用软件解码。硬件解码不可用时会回退到软件解码。
 
+在 Forge 中进入本仓库目录，运行 `python3 ../jterm_core/scripts/stream_media.py movie.mp4`
+即可通过 PTY 分段传输长视频。对于可信的终端输出，还可使用
+`cargo build --locked --features gstreamer` 构建原生 GTK 播放路径。启动前设置
+`JTERM_MEDIA_GTK=dmabuf` 可使用 VA 硬解和 DMA-BUF 直接导入，设置
+`JTERM_MEDIA_GTK=gl` 则在软件解码和上传后共享 GL 纹理。硬件要求与实测方法见
+`../jterm_core/crates/jterm_gtk_view/README.md`。
+
 当前 Nix 与 Flatpak 打包配置仍指向上一个发布版本。下文独立安装和分发流程
 需要先将所有共享终端依赖固定到同一个已发布的 Git 提交，更新 Cargo.lock、
 Nix 源码哈希及 Flatpak 源码清单，再运行 `python3 scripts/check-shared-core-pin.py`。

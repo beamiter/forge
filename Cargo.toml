@@ -23,6 +23,7 @@ test = false
 bench = false
 
 [features]
+gstreamer = ["jterm_gtk_view/gstreamer"]
 eva-handoff-recovery = []
 default = ["shared-terminal", "eva-handoff-recovery"]
 shared-terminal = []
