@@ -143,6 +143,33 @@ Unified 在一个持续运行的共享终端中保留命令、输出和 shell �
 源 pane 与记录身份在打开时绑定。记录被淘汰后会保留一个明确的不可用选择项，取消它才能继续；
 导出与比较都不会把邻近的新记录当作原选择。普通 Shell 视图不保留此类结构化记录，因此没有该能力。
 
+## 终端多媒体
+
+实时 GTK 终端支持 Kitty 图形、SIXEL 和 OSC 1337 内联文件。内联文件在 Base64
+编码前最大为 4 MiB。GIF 与短视频在终端无新输出时也会继续播放。彩色 Emoji
+需要系统安装 Noto Color Emoji 等彩色字体。
+
+播放 H.264、AV1、VP9 视频需要支持 `fd` 协议的 FFmpeg，例如 Debian 13
+提供的 FFmpeg 7.1。请确保 `/usr/bin/ffmpeg` 和 `/usr/bin/ffprobe` 可用。
+声音默认关闭。安装 `/usr/bin/ffplay` 并在启动 Forge 前设置 `JTERM_MEDIA_AUDIO=1`
+即可启用音频。实时主窗格播放一次，历史记录和只读视图保持静音。
+`JTERM_MEDIA_HWACCEL` 默认为 `auto`，可设为 `vaapi`、`cuda` 或 `qsv` 指定加速方式，
+也可以设为 `off` 使用软件解码。硬件解码不可用时会回退到软件解码。
+
+长视频发送脚本位于 [jterm_core](https://github.com/beamiter/jterm_core) 仓库。
+在 Forge 中进入该仓库目录，运行 `python3 scripts/stream_media.py movie.mp4`
+即可通过 PTY 分段传输长视频。
+
+对于可信的终端输出，还可在 Forge 仓库中使用
+`cargo build --locked --features gstreamer` 构建原生 GTK 播放路径。启动前设置
+`JTERM_MEDIA_GTK=auto`，Forge 会依次尝试 VA 和无状态 V4L2 硬解，并通过
+DMA-BUF 直接导入画面。若无法建立兼容的播放管线，Forge 会改用 FFmpeg。
+设置 `JTERM_MEDIA_GTK=gl` 可在软件解码和上传后共享 GL 纹理。硬件要求与实测方法见
+[GTK 播放指南](https://github.com/beamiter/jterm_core/blob/master/crates/jterm_gtk_view/README.md)。
+
+在没有可见 GPU 的本地 Linux X11 环境中，Forge 优先使用 GTK 的 Cairo
+渲染器，避免启动时在 CPU 上编译着色器。手动设置的 `GSK_RENDERER` 优先。
+
 ## 构建与运行
 
 推荐使用仓库提供的 Nix 开发环境：
