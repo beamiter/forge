@@ -71,6 +71,8 @@ block_compact = false
 show_welcome_on_startup = true
 # 欢迎页动态壁纸可选 "winter"（飘雪）、"christmas"（驯鹿）或 "aura"（光晕）。
 welcome_theme = "winter"
+# 把同一张壁纸淡化后用作 Block、Chat、Unified 和 Shell 的背景。
+workspace_wallpaper = true
 
 # 默认开启、完全本地且无 LLM 的 ASCII organism。
 # Settings 或 Reload Config 可立即应用。临时关闭：FORGE_ASCII_ORGANISM_ENABLED=0。

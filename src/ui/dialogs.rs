@@ -4625,6 +4625,30 @@ impl UiState {
         show_welcome_row.set_sensitive(!safe_mode);
         terminal_group.add(&show_welcome_row);
 
+        use crate::welcome_scene::WelcomeTheme;
+        let wallpaper_row = adw::ComboRow::builder()
+            .title("Wallpaper")
+            .subtitle("Theme for the welcome page and terminal background")
+            .model(&gtk4::StringList::new(
+                &WelcomeTheme::ALL.map(WelcomeTheme::label),
+            ))
+            .selected(
+                WelcomeTheme::ALL
+                    .iter()
+                    .position(|&theme| theme == config.welcome_theme)
+                    .unwrap_or_default() as u32,
+            )
+            .build();
+        wallpaper_row.set_sensitive(!safe_mode);
+        terminal_group.add(&wallpaper_row);
+        let workspace_wallpaper_row = adw::SwitchRow::builder()
+            .title("Keep Background")
+            .subtitle("Show a dimmer wallpaper behind Block, Chat, Unified and Shell")
+            .active(config.workspace_wallpaper)
+            .build();
+        workspace_wallpaper_row.set_sensitive(!safe_mode);
+        terminal_group.add(&workspace_wallpaper_row);
+
         let command_history_row = adw::SwitchRow::builder()
             .title("Command History Index")
             .subtitle("Store commands, cwd and status; never terminal output")
@@ -4927,6 +4951,22 @@ impl UiState {
         let ui = self.clone();
         show_welcome_row.connect_active_notify(move |row| {
             ui.config.borrow_mut().show_welcome_on_startup = row.is_active();
+            ui.persist_config();
+        });
+
+        let ui = self.clone();
+        wallpaper_row.connect_selected_notify(move |row| {
+            if let Some(&theme) = WelcomeTheme::ALL.get(row.selected() as usize) {
+                ui.config.borrow_mut().welcome_theme = theme;
+                ui.sync_block_configs();
+                ui.persist_config();
+            }
+        });
+
+        let ui = self.clone();
+        workspace_wallpaper_row.connect_active_notify(move |row| {
+            ui.config.borrow_mut().workspace_wallpaper = row.is_active();
+            ui.sync_block_configs();
             ui.persist_config();
         });
 

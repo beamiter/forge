@@ -12,6 +12,7 @@ const PAGE_DATA: &str = "forge-shared-terminal";
 
 pub(crate) struct SharedTerminal {
     pane: Rc<TerminalPane<OwnedPty>>,
+    wallpaper: Option<Rc<crate::block_view::WallpaperLayer>>,
     find: Rc<jterm_gtk_view::TerminalFind<OwnedPty>>,
     #[cfg(target_os = "linux")]
     runtime_guard: Option<std::sync::Arc<crate::gtk_process::Guard>>,
@@ -137,6 +138,11 @@ impl SharedTerminal {
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
         crate::codex_preview_gtk::runtime(&widget, &pane);
         let session = Self {
+            wallpaper: crate::block_view::WallpaperLayer::for_screen(
+                pane.screen(),
+                config.welcome_theme,
+                config.workspace_wallpaper,
+            ),
             find: pane.find_controller(),
             pane,
             #[cfg(target_os = "linux")]
@@ -164,7 +170,10 @@ impl SharedTerminal {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn sync_clipboard_policy(&self, config: &Config) {
+    pub(crate) fn sync_config(&self, config: &Config) {
+        if let Some(layer) = &self.wallpaper {
+            layer.configure(config.welcome_theme, config.workspace_wallpaper);
+        }
         if let Err(error) =
             Self::refresh_clipboard_policy(&self.pane, config.allow_remote_clipboard_write)
         {
@@ -545,6 +554,11 @@ impl SharedPane {
             Ok::<_, String>((
                 widget,
                 SharedTerminal {
+                    wallpaper: crate::block_view::WallpaperLayer::for_screen(
+                        pane.screen(),
+                        config.welcome_theme,
+                        config.workspace_wallpaper,
+                    ),
                     find: pane.find_controller(),
                     pane,
                     runtime_guard: Some(guard),
@@ -785,11 +799,11 @@ impl SharedPane {
         ));
     }
 
-    pub(crate) fn sync_clipboard_policy(&self, config: &Config) {
+    pub(crate) fn sync_config(&self, config: &Config) {
         self.clipboard_allowed
             .set(config.allow_remote_clipboard_write);
         if let Some(live) = &self.live {
-            live.sync_clipboard_policy(config);
+            live.sync_config(config);
         }
     }
 

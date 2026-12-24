@@ -42,3 +42,17 @@
   background: alpha(@INK@, 0.07);
   border-color: alpha(@INK@, 0.18);
 }
+
+/* Keep the palette beneath the dim scene. Only default paper is transparent.
+   GTK text tags still own ANSI backgrounds, selections and search matches. */
+.workspace-wallpaper { background: @PAPER@; }
+.workspace-wallpaper .block-scroll,
+.workspace-wallpaper .block-scroll > viewport,
+.workspace-wallpaper .block-list,
+.workspace-wallpaper .block-active,
+.workspace-wallpaper #shared-terminal-screen,
+.workspace-wallpaper #shared-terminal-screen text,
+.workspace-wallpaper #shared-finished-output,
+.workspace-wallpaper #shared-finished-output text,
+.workspace-wallpaper .developer-command-output { background: transparent; }
+.workspace-wallpaper .developer-card-body { background: alpha(@PAPER@, 0.32); }

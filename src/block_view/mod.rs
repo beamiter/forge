@@ -126,7 +126,7 @@ pub(crate) use find::*;
 pub(crate) use history::archive as history_archive;
 pub(crate) use history::BLOCK_HISTORY_PERSIST_OPERATION;
 use onboarding::BlockOnboarding;
-pub(crate) use onboarding::WelcomeChange;
+pub(crate) use onboarding::{WallpaperLayer, WelcomeChange};
 pub(crate) use scroll::*;
 pub(crate) use selection_hold::*;
 
@@ -16056,6 +16056,8 @@ impl TermView {
     /// events. Parser flags (mouse/focus reporting) are snapshotted into
     /// ParserConfig at pane construction and are NOT affected.
     pub(crate) fn reload_config(&self, config: &Config) {
+        self.block_onboarding
+            .sync_workspace(config.welcome_theme, config.workspace_wallpaper);
         let density_changed = self.config.borrow().block_compact != config.block_compact;
         let pane_mode = self.config.borrow().terminal_mode.clone();
         *self.config.borrow_mut() = config.clone();
@@ -16559,6 +16561,11 @@ impl TermView {
             matches!(mode, crate::config::TerminalMode::Block)
                 && !direct_cli
                 && initial_commands.is_empty(),
+        );
+        block_onboarding.install_workspace(
+            &scroll_overlay,
+            config.welcome_theme,
+            config.workspace_wallpaper,
         );
         let chat_presentation = if chat_mode {
             Some(Rc::new(chat::ChatPresentation::new(

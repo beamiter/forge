@@ -1099,6 +1099,10 @@ fn apply_config_to_table(config: &Config, table: &mut toml::Table) {
         toml::Value::Boolean(config.show_welcome_on_startup),
     );
     table.insert(
+        "workspace_wallpaper".into(),
+        toml::Value::Boolean(config.workspace_wallpaper),
+    );
+    table.insert(
         "welcome_theme".into(),
         toml::Value::String(config.welcome_theme.as_str().to_string()),
     );
@@ -1963,15 +1967,28 @@ mod tests {
 
         let mut config = config::load_safe_config().0;
         assert_eq!(config.welcome_theme, WelcomeTheme::Winter);
+        assert!(config.workspace_wallpaper);
         let mut table = toml::Table::new();
         for theme in WelcomeTheme::ALL {
             config.welcome_theme = theme;
+            config.workspace_wallpaper = theme != WelcomeTheme::Aura;
             apply_config_to_table(&config, &mut table);
             assert_eq!(table["welcome_theme"].as_str(), Some(theme.as_str()));
+            assert_eq!(
+                table["workspace_wallpaper"].as_bool(),
+                Some(config.workspace_wallpaper)
+            );
             assert_eq!(table["theme"].as_str(), Some(config.theme_name.as_str()));
             let issues = config::validate_config_contents(&table.to_string()).unwrap();
-            assert!(issues.iter().all(|issue| issue.path != "welcome_theme"));
+            assert!(issues.iter().all(|issue| !matches!(
+                issue.path.as_str(),
+                "welcome_theme" | "workspace_wallpaper"
+            )));
         }
+        assert!(config::validate_config_contents("workspace_wallpaper = 1")
+            .unwrap()
+            .iter()
+            .any(|issue| issue.path == "workspace_wallpaper" && issue.is_error()));
         for source in ["welcome_theme = 'fog'", "welcome_theme = 0"] {
             let issues = config::validate_config_contents(source).unwrap();
             assert!(issues

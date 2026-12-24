@@ -2223,8 +2223,12 @@ impl UiState {
                                             config.show_welcome_on_startup = enabled;
                                         }
                                         WelcomeChange::Theme(theme) => config.welcome_theme = theme,
+                                        WelcomeChange::WorkspaceWallpaper(enabled) => {
+                                            config.workspace_wallpaper = enabled
+                                        }
                                     }
                                     drop(config);
+                                    ui_for_welcome.sync_block_configs();
                                     ui_for_welcome.persist_config();
                                 },
                             );

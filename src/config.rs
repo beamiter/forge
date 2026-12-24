@@ -950,6 +950,7 @@ pub struct Config {
     /// Show the startup welcome screen when opening the application.
     pub(crate) show_welcome_on_startup: bool,
     pub(crate) welcome_theme: WelcomeTheme,
+    pub(crate) workspace_wallpaper: bool,
     /// Saved SSH targets selectable from the context menu.
     pub(crate) remote_hosts: Vec<RemoteHost>,
     /// Forward mouse button events (CSI ?1000/?1002/?1003/?1006 etc.) to apps.
@@ -1138,6 +1139,7 @@ impl Config {
             block_compact: false,
             show_welcome_on_startup: true,
             welcome_theme: WelcomeTheme::default(),
+            workspace_wallpaper: true,
             remote_hosts: Vec::new(),
             mouse_reporting_enabled: true,
             scroll_reporting_enabled: true,
@@ -1612,6 +1614,7 @@ const KNOWN_CONFIG_KEYS: &[&str] = &[
     "block_history_compress",
     "block_compact",
     "show_welcome_on_startup",
+    "workspace_wallpaper",
     "welcome_theme",
     "remote_hosts",
     "mouse_reporting_enabled",
@@ -1762,6 +1765,7 @@ fn validate_value_types(table: &toml::Table, issues: &mut Vec<ConfigIssue>) {
         "block_history_compress",
         "block_compact",
         "show_welcome_on_startup",
+        "workspace_wallpaper",
         "command_history_enabled",
         "mouse_reporting_enabled",
         "scroll_reporting_enabled",
@@ -2459,6 +2463,7 @@ struct FileConfig {
     block_compact: Option<bool>,
     show_welcome_on_startup: Option<bool>,
     welcome_theme: Option<WelcomeTheme>,
+    workspace_wallpaper: Option<bool>,
     remote_hosts: Vec<RemoteHost>,
     mouse_reporting_enabled: Option<bool>,
     scroll_reporting_enabled: Option<bool>,
@@ -2711,6 +2716,9 @@ fn load_file_config() -> (FileConfig, Option<crate::config_store::ConfigRevision
             .get("block_history_compress")
             .and_then(|v| v.as_bool()),
         block_compact: table.get("block_compact").and_then(|v| v.as_bool()),
+        workspace_wallpaper: table
+            .get("workspace_wallpaper")
+            .and_then(toml::Value::as_bool),
         welcome_theme: table
             .get("welcome_theme")
             .and_then(toml::Value::as_str)
@@ -3257,6 +3265,7 @@ fn resolve_file_config(
         block_compact,
         show_welcome_on_startup,
         welcome_theme: fc.welcome_theme.unwrap_or_default(),
+        workspace_wallpaper: fc.workspace_wallpaper.unwrap_or(true),
         remote_hosts: fc.remote_hosts,
         mouse_reporting_enabled: fc.mouse_reporting_enabled.unwrap_or(true),
         scroll_reporting_enabled: fc.scroll_reporting_enabled.unwrap_or(true),
