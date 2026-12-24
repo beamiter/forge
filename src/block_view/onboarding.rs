@@ -363,31 +363,39 @@ impl WallpaperLayer {
 
     // Preserve the RGB for OSC replies and enough opacity for reverse video.
     // Explicit OSC 11 colors are always opaque in the terminal renderer.
-    pub(crate) fn shell_background(config: &crate::config::Config) -> gtk4::gdk::RGBA {
-        let mut paper = config.background;
-        if config.workspace_wallpaper {
+    pub(crate) fn shell_background(mut paper: gtk4::gdk::RGBA, enabled: bool) -> gtk4::gdk::RGBA {
+        if enabled {
             paper.set_alpha(0.72);
         }
         paper
     }
 
-    pub(crate) fn configure_shell(self: &Rc<Self>, config: &crate::config::Config) -> bool {
-        let paper = Some(Self::shell_background(config));
+    pub(crate) fn configure_shell(
+        self: &Rc<Self>,
+        theme: WelcomeTheme,
+        enabled: bool,
+        background: gtk4::gdk::RGBA,
+    ) -> bool {
+        let paper = Some(Self::shell_background(background, enabled));
         let changed = self.shell_paper.replace(paper) != paper;
-        self.configure(config.welcome_theme, config.workspace_wallpaper) || changed
+        self.configure(theme, enabled) || changed
     }
 
     /// Shared shell views expose the terminal screen. Use its existing image
     /// overlay so detach, reattach and split operations preserve the same root.
     pub(crate) fn for_screen(
         screen: &gtk4::TextView,
-        config: &crate::config::Config,
+        theme: WelcomeTheme,
+        enabled: bool,
+        background: gtk4::gdk::RGBA,
     ) -> Option<Rc<Self>> {
         let overlay = screen
             .ancestor(gtk4::Overlay::static_type())
             .and_downcast::<gtk4::Overlay>()?;
-        let layer = Self::install(&overlay, config.welcome_theme, config.workspace_wallpaper);
-        layer.shell_paper.set(Some(Self::shell_background(config)));
+        let layer = Self::install(&overlay, theme, enabled);
+        layer
+            .shell_paper
+            .set(Some(Self::shell_background(background, enabled)));
         // The terminal's margins are palette paper, outside the cell grid.
         // Inset only the non-measuring decoration, never the PTY surface.
         layer.area.set_margin_start(screen.left_margin());
@@ -1405,10 +1413,9 @@ mod tests {
         screen.set_bottom_margin(5);
         let scroll = gtk4::ScrolledWindow::builder().child(&screen).build();
         let overlay = gtk4::Overlay::builder().child(&scroll).build();
-        let mut config = crate::config::Config::safe_defaults();
-        config.welcome_theme = WelcomeTheme::Winter;
-        config.workspace_wallpaper = true;
-        let layer = WallpaperLayer::for_screen(&screen, &config).unwrap();
+        let theme = WelcomeTheme::Winter;
+        let background = gtk4::gdk::RGBA::new(0.1, 0.2, 0.3, 1.0);
+        let layer = WallpaperLayer::for_screen(&screen, theme, true, background).unwrap();
         assert_eq!(layer.area.margin_start(), screen.left_margin());
         assert_eq!(layer.area.margin_end(), screen.right_margin());
         assert_eq!(layer.area.margin_top(), screen.top_margin());
@@ -1420,21 +1427,19 @@ mod tests {
             assert!(table.add(&tag));
             tag.is_background_set()
         };
-        let paper = WallpaperLayer::shell_background(&config);
+        let paper = WallpaperLayer::shell_background(background, true);
         assert!(!keeps_background(None, paper));
-        assert!(keeps_background(None, config.background));
+        assert!(keeps_background(None, background));
         assert!(keeps_background(Some("search"), paper));
-        config.background = gtk4::gdk::RGBA::new(0.7, 0.2, 0.4, 1.0);
-        assert!(layer.configure_shell(&config));
+        let background = gtk4::gdk::RGBA::new(0.7, 0.2, 0.4, 1.0);
+        assert!(layer.configure_shell(theme, true, background));
         assert!(keeps_background(None, paper));
-        let updated = WallpaperLayer::shell_background(&config);
+        let updated = WallpaperLayer::shell_background(background, true);
         assert!(!keeps_background(None, updated));
-        config.workspace_wallpaper = false;
-        assert!(layer.configure_shell(&config));
+        assert!(layer.configure_shell(theme, false, background));
         assert!(keeps_background(None, updated));
-        assert!(keeps_background(None, config.background));
-        config.workspace_wallpaper = true;
-        assert!(layer.configure_shell(&config));
+        assert!(keeps_background(None, background));
+        assert!(layer.configure_shell(theme, true, background));
         assert!(!keeps_background(None, updated));
 
         let before = glib::monotonic_time();

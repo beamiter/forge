@@ -44,7 +44,10 @@ impl SharedTerminal {
         let theme = Theme {
             font: crate::font::terminal_font_description(&config.font_desc, config),
             foreground: config.foreground,
-            background: crate::block_view::WallpaperLayer::shell_background(config),
+            background: crate::block_view::WallpaperLayer::shell_background(
+                config.background,
+                config.workspace_wallpaper,
+            ),
             palette: config.palette,
             cursor: Some(CursorColors {
                 foreground: config.cursor_foreground,
@@ -138,7 +141,12 @@ impl SharedTerminal {
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
         crate::codex_preview_gtk::runtime(&widget, &pane);
         let session = Self {
-            wallpaper: crate::block_view::WallpaperLayer::for_screen(pane.screen(), config),
+            wallpaper: crate::block_view::WallpaperLayer::for_screen(
+                pane.screen(),
+                config.welcome_theme,
+                config.workspace_wallpaper,
+                config.background,
+            ),
             find: pane.find_controller(),
             pane,
             #[cfg(target_os = "linux")]
@@ -168,7 +176,11 @@ impl SharedTerminal {
     #[cfg(target_os = "linux")]
     pub(crate) fn sync_config(&self, config: &Config) {
         if let Some(layer) = &self.wallpaper {
-            if layer.configure_shell(config) {
+            if layer.configure_shell(
+                config.welcome_theme,
+                config.workspace_wallpaper,
+                config.background,
+            ) {
                 self.pane
                     .set_theme(SharedPane::shell_theme(config, config.default_font_scale));
             }
@@ -553,7 +565,12 @@ impl SharedPane {
             Ok::<_, String>((
                 widget,
                 SharedTerminal {
-                    wallpaper: crate::block_view::WallpaperLayer::for_screen(pane.screen(), config),
+                    wallpaper: crate::block_view::WallpaperLayer::for_screen(
+                        pane.screen(),
+                        config.welcome_theme,
+                        config.workspace_wallpaper,
+                        config.background,
+                    ),
                     find: pane.find_controller(),
                     pane,
                     runtime_guard: Some(guard),
@@ -708,7 +725,10 @@ impl SharedPane {
 
     fn shell_theme(config: &Config, scale: f64) -> Theme {
         Theme {
-            background: crate::block_view::WallpaperLayer::shell_background(config),
+            background: crate::block_view::WallpaperLayer::shell_background(
+                config.background,
+                config.workspace_wallpaper,
+            ),
             ..Self::theme(config, scale)
         }
     }
@@ -815,7 +835,11 @@ impl SharedPane {
         }
         if let Some(live) = &self.live {
             if let Some(layer) = &live.wallpaper {
-                layer.configure_shell(config);
+                layer.configure_shell(
+                    config.welcome_theme,
+                    config.workspace_wallpaper,
+                    config.background,
+                );
             }
             live.pane.set_theme(Self::shell_theme(config, scale));
         }
