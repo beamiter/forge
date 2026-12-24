@@ -35,6 +35,17 @@ impl SharedTerminal {
         }
     }
 
+    // Keep the configured RGB for terminal queries and enough opacity for
+    // reverse video, where the paper becomes the ink. OSC 11 overrides this
+    // default with an opaque color in the shared terminal renderer.
+    fn shell_background(config: &Config) -> gtk4::gdk::RGBA {
+        let mut paper = config.background;
+        if config.workspace_wallpaper {
+            paper.set_alpha(0.72);
+        }
+        paper
+    }
+
     pub(crate) fn open(
         config: &Config,
         argv: &[String],
@@ -44,7 +55,7 @@ impl SharedTerminal {
         let theme = Theme {
             font: crate::font::terminal_font_description(&config.font_desc, config),
             foreground: config.foreground,
-            background: config.background,
+            background: Self::shell_background(config),
             palette: config.palette,
             cursor: Some(CursorColors {
                 foreground: config.cursor_foreground,
@@ -172,7 +183,10 @@ impl SharedTerminal {
     #[cfg(target_os = "linux")]
     pub(crate) fn sync_config(&self, config: &Config) {
         if let Some(layer) = &self.wallpaper {
-            layer.configure(config.welcome_theme, config.workspace_wallpaper);
+            if layer.configure(config.welcome_theme, config.workspace_wallpaper) {
+                self.pane
+                    .set_theme(SharedPane::shell_theme(config, config.default_font_scale));
+            }
         }
         if let Err(error) =
             Self::refresh_clipboard_policy(&self.pane, config.allow_remote_clipboard_write)
@@ -538,7 +552,7 @@ impl SharedPane {
             };
             let (widget, pane) = mount(
                 runtime,
-                Self::theme(config, config.default_font_scale),
+                Self::shell_theme(config, config.default_font_scale),
                 jterm_core::review_input::safe_inline_display,
                 SharedTerminal::links(),
             )?;
@@ -711,6 +725,13 @@ impl SharedPane {
         font
     }
 
+    fn shell_theme(config: &Config, scale: f64) -> Theme {
+        Theme {
+            background: SharedTerminal::shell_background(config),
+            ..Self::theme(config, scale)
+        }
+    }
+
     pub(crate) fn theme(config: &Config, scale: f64) -> Theme {
         Theme {
             font: Self::scaled_font(config, scale),
@@ -812,7 +833,7 @@ impl SharedPane {
             Self::style_detached_view(style, config);
         }
         if let Some(live) = &self.live {
-            live.pane.set_theme(Self::theme(config, scale));
+            live.pane.set_theme(Self::shell_theme(config, scale));
         }
     }
 
