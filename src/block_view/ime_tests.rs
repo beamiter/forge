@@ -380,7 +380,20 @@ fn native_ime_notebook_startup_and_return_use_production_focus_queues() {
         .build();
     let generation = Rc::new(Cell::new(1u64));
     let search = gtk4::SearchBar::new();
-    let baseline_controllers = window.observe_controllers().n_items();
+    // Mapping an animated wallpaper adds its own input observer to the
+    // window. Track controller identities so it cannot mask a leaked guard.
+    let controllers = || {
+        window
+            .observe_controllers()
+            .iter::<gtk4::glib::Object>()
+            .map(|item| {
+                item.expect("window controller list changed")
+                    .downcast::<gtk4::EventController>()
+                    .expect("window input controller")
+            })
+            .collect::<std::collections::HashSet<_>>()
+    };
+    let baseline = controllers();
     crate::app::queue_startup_terminal_focus(
         &notebook,
         &window,
@@ -390,10 +403,14 @@ fn native_ime_notebook_startup_and_return_use_production_focus_queues() {
         first_page,
         search.clone(),
     );
-    assert_eq!(
-        window.observe_controllers().n_items(),
-        baseline_controllers + 2
-    );
+    let guarded = controllers();
+    assert!(baseline.is_subset(&guarded));
+    let guards: Vec<_> = guarded.difference(&baseline).collect();
+    assert_eq!(guards.len(), 2);
+    assert!(guards.iter().any(|guard| guard.is::<gtk4::GestureClick>()));
+    assert!(guards
+        .iter()
+        .any(|guard| guard.is::<gtk4::EventControllerKey>()));
 
     let first_terminal = first.vte().clone();
     let second_terminal = second.vte().clone();
@@ -441,16 +458,23 @@ fn native_ime_notebook_startup_and_return_use_production_focus_queues() {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             while context.iteration(false) && Instant::now() < deadline {}
+            let mut expected = baseline.clone();
+            expected.extend(owner.block_onboarding.active_wallpaper_input());
             if window.is_active()
                 && notebook.current_page() == Some(page)
                 && owner.vte().is_mapped()
                 && owner.vte().has_focus()
                 && !other.vte().is_mapped()
-                && window.observe_controllers().n_items() == baseline_controllers
+                && guards.iter().all(|guard| guard.widget().is_none())
+                && controllers() == expected
             {
                 break;
             }
-            assert!(Instant::now() < deadline, "{stage}: focus did not settle");
+            assert!(
+                Instant::now() < deadline,
+                "{stage}: focus did not settle, active={}, focused={}, controllers={:?}, expected={expected:?}",
+                window.is_active(), owner.vte().has_focus(), controllers()
+            );
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(generation.get(), request, "{stage}: exact Notebook request");

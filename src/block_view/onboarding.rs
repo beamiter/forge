@@ -1266,6 +1266,13 @@ impl BlockOnboarding {
     }
 
     #[cfg(test)]
+    pub(super) fn active_wallpaper_input(&self) -> Option<gtk4::EventController> {
+        let layer = self.inner.workspace.get()?;
+        (layer.area.is_mapped() && layer.tick.borrow().is_some())
+            .then(|| layer.input.clone().upcast())
+    }
+
+    #[cfg(test)]
     fn widget(&self) -> &gtk4::Widget {
         self.inner.card.upcast_ref()
     }
