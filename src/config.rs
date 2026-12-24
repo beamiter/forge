@@ -15,6 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
 use crate::keybindings::KeybindingMap;
+use crate::welcome_scene::WelcomeTheme;
 
 // ---------------------------------------------------------------------------
 // Terminal Mode
@@ -948,6 +949,7 @@ pub struct Config {
     pub(crate) block_compact: bool,
     /// Show the startup welcome screen when opening the application.
     pub(crate) show_welcome_on_startup: bool,
+    pub(crate) welcome_theme: WelcomeTheme,
     /// Saved SSH targets selectable from the context menu.
     pub(crate) remote_hosts: Vec<RemoteHost>,
     /// Forward mouse button events (CSI ?1000/?1002/?1003/?1006 etc.) to apps.
@@ -1135,6 +1137,7 @@ impl Config {
             block_history_compress: true,
             block_compact: false,
             show_welcome_on_startup: true,
+            welcome_theme: WelcomeTheme::default(),
             remote_hosts: Vec::new(),
             mouse_reporting_enabled: true,
             scroll_reporting_enabled: true,
@@ -1609,6 +1612,7 @@ const KNOWN_CONFIG_KEYS: &[&str] = &[
     "block_history_compress",
     "block_compact",
     "show_welcome_on_startup",
+    "welcome_theme",
     "remote_hosts",
     "mouse_reporting_enabled",
     "scroll_reporting_enabled",
@@ -1727,6 +1731,7 @@ fn validate_value_types(table: &toml::Table, issues: &mut Vec<ConfigIssue>) {
         "terminal_mode",
         "tab_placement",
         "sidebar_view",
+        "welcome_theme",
         "ascii_organism_motion",
         "jsh_update_check",
         "command_history_path",
@@ -2046,6 +2051,19 @@ fn validate_config_table(table: &toml::Table) -> Vec<ConfigIssue> {
                 Error,
                 "ascii_organism_motion",
                 "expected 'full', 'calm', or 'static'",
+            );
+        }
+    }
+    if let Some(value) = table.get("welcome_theme").and_then(toml::Value::as_str) {
+        if !WelcomeTheme::ALL
+            .iter()
+            .any(|theme| theme.as_str().eq_ignore_ascii_case(value))
+        {
+            config_issue(
+                &mut issues,
+                Error,
+                "welcome_theme",
+                "expected 'aura', 'winter' or 'christmas'",
             );
         }
     }
@@ -2440,6 +2458,7 @@ struct FileConfig {
     block_history_compress: Option<bool>,
     block_compact: Option<bool>,
     show_welcome_on_startup: Option<bool>,
+    welcome_theme: Option<WelcomeTheme>,
     remote_hosts: Vec<RemoteHost>,
     mouse_reporting_enabled: Option<bool>,
     scroll_reporting_enabled: Option<bool>,
@@ -2692,6 +2711,10 @@ fn load_file_config() -> (FileConfig, Option<crate::config_store::ConfigRevision
             .get("block_history_compress")
             .and_then(|v| v.as_bool()),
         block_compact: table.get("block_compact").and_then(|v| v.as_bool()),
+        welcome_theme: table
+            .get("welcome_theme")
+            .and_then(toml::Value::as_str)
+            .map(|id| WelcomeTheme::from_id(&id.to_ascii_lowercase())),
         show_welcome_on_startup: table
             .get("show_welcome_on_startup")
             .and_then(|v| v.as_bool()),
@@ -3234,6 +3257,7 @@ fn resolve_file_config(
         block_history_compress,
         block_compact,
         show_welcome_on_startup,
+        welcome_theme: fc.welcome_theme.unwrap_or_default(),
         remote_hosts: fc.remote_hosts,
         mouse_reporting_enabled: fc.mouse_reporting_enabled.unwrap_or(true),
         scroll_reporting_enabled: fc.scroll_reporting_enabled.unwrap_or(true),

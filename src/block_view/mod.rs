@@ -126,6 +126,7 @@ pub(crate) use find::*;
 pub(crate) use history::archive as history_archive;
 pub(crate) use history::BLOCK_HISTORY_PERSIST_OPERATION;
 use onboarding::BlockOnboarding;
+pub(crate) use onboarding::WelcomeChange;
 pub(crate) use scroll::*;
 pub(crate) use selection_hold::*;
 
@@ -38947,16 +38948,16 @@ impl TermView {
     pub(crate) fn set_menu_keybindings(
         self: &Rc<Self>,
         map: Rc<RefCell<crate::keybindings::KeybindingMap>>,
-        allow_startup_welcome: bool,
-        show_welcome_by_default: bool,
-        on_toggle_welcome: impl Fn(bool) + 'static,
+        startup_welcome: Option<&Config>,
+        on_welcome_change: impl Fn(WelcomeChange) + 'static,
     ) {
-        if allow_startup_welcome {
+        if let Some(config) = startup_welcome {
             let weak = Rc::downgrade(self);
-            self.block_onboarding.install_welcome_with_startup_toggle(
+            self.block_onboarding.install_welcome(
                 &map.borrow(),
-                show_welcome_by_default,
-                Some(on_toggle_welcome),
+                config.show_welcome_on_startup,
+                config.welcome_theme,
+                on_welcome_change,
                 move || {
                     if let Some(view) = weak.upgrade() {
                         view.grab_focus();

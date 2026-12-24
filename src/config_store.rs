@@ -1099,6 +1099,10 @@ fn apply_config_to_table(config: &Config, table: &mut toml::Table) {
         toml::Value::Boolean(config.show_welcome_on_startup),
     );
     table.insert(
+        "welcome_theme".into(),
+        toml::Value::String(config.welcome_theme.as_str().to_string()),
+    );
+    table.insert(
         "eva_companion_enabled".into(),
         toml::Value::Boolean(config.eva_companion_enabled),
     );
@@ -1951,6 +1955,29 @@ mod tests {
             Some(1_234)
         );
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn welcome_themes_persist_independently_of_the_terminal_palette() {
+        use crate::welcome_scene::WelcomeTheme;
+
+        let mut config = config::load_safe_config().0;
+        assert_eq!(config.welcome_theme, WelcomeTheme::Winter);
+        let mut table = toml::Table::new();
+        for theme in WelcomeTheme::ALL {
+            config.welcome_theme = theme;
+            apply_config_to_table(&config, &mut table);
+            assert_eq!(table["welcome_theme"].as_str(), Some(theme.as_str()));
+            assert_eq!(table["theme"].as_str(), Some(config.theme_name.as_str()));
+            let issues = config::validate_config_contents(&table.to_string()).unwrap();
+            assert!(issues.iter().all(|issue| issue.path != "welcome_theme"));
+        }
+        for source in ["welcome_theme = 'fog'", "welcome_theme = 0"] {
+            let issues = config::validate_config_contents(source).unwrap();
+            assert!(issues
+                .iter()
+                .any(|issue| issue.path == "welcome_theme" && issue.is_error()));
+        }
     }
 
     #[test]

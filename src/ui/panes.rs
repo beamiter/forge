@@ -281,7 +281,7 @@ impl UiState {
         }
         drop(shell_argv);
         self.startup_welcome_pending.set(false);
-        view.set_menu_keybindings(self.keybinding_map.clone(), false, false, |_| {});
+        view.set_menu_keybindings(self.keybinding_map.clone(), None, |_| {});
         view.start_history_load();
         view.arm_completed_history_checkpoint();
 

@@ -13,7 +13,7 @@ use std::rc::Rc;
 use vte4::TerminalExt;
 
 use super::*;
-use crate::block_view::TermView;
+use crate::block_view::{TermView, WelcomeChange};
 use crate::keybindings::Action;
 #[cfg(any(test, forge_legacy_renderer))]
 use crate::state::kill_terminal_child;
@@ -2212,15 +2212,19 @@ impl UiState {
                             ) {
                                 TermView::arm_shell_integration_notice(&term_view, shell_argv);
                             }
-                            let show_welcome_default = self.config.borrow().show_welcome_on_startup;
                             let ui_for_welcome = UiState::clone(self);
                             term_view.set_menu_keybindings(
                                 self.keybinding_map.clone(),
-                                allow_startup_welcome,
-                                show_welcome_default,
-                                move |enabled| {
-                                    ui_for_welcome.config.borrow_mut().show_welcome_on_startup =
-                                        enabled;
+                                allow_startup_welcome.then_some(&self.config.borrow()),
+                                move |change| {
+                                    let mut config = ui_for_welcome.config.borrow_mut();
+                                    match change {
+                                        WelcomeChange::ShowOnStartup(enabled) => {
+                                            config.show_welcome_on_startup = enabled;
+                                        }
+                                        WelcomeChange::Theme(theme) => config.welcome_theme = theme,
+                                    }
+                                    drop(config);
                                     ui_for_welcome.persist_config();
                                 },
                             );

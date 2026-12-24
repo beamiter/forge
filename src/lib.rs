@@ -23,6 +23,8 @@ mod gtk_spawn;
 mod immersive_command;
 mod link_gesture;
 mod pane_restore;
+#[path = "../vendor/welcome_scene.rs"]
+mod welcome_scene;
 
 pub mod agent;
 pub(crate) mod agent_task;
