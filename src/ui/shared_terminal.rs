@@ -35,17 +35,6 @@ impl SharedTerminal {
         }
     }
 
-    // Keep the configured RGB for terminal queries and enough opacity for
-    // reverse video, where the paper becomes the ink. OSC 11 overrides this
-    // default with an opaque color in the shared terminal renderer.
-    fn shell_background(config: &Config) -> gtk4::gdk::RGBA {
-        let mut paper = config.background;
-        if config.workspace_wallpaper {
-            paper.set_alpha(0.72);
-        }
-        paper
-    }
-
     pub(crate) fn open(
         config: &Config,
         argv: &[String],
@@ -55,7 +44,7 @@ impl SharedTerminal {
         let theme = Theme {
             font: crate::font::terminal_font_description(&config.font_desc, config),
             foreground: config.foreground,
-            background: Self::shell_background(config),
+            background: crate::block_view::WallpaperLayer::shell_background(config),
             palette: config.palette,
             cursor: Some(CursorColors {
                 foreground: config.cursor_foreground,
@@ -149,11 +138,7 @@ impl SharedTerminal {
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
         crate::codex_preview_gtk::runtime(&widget, &pane);
         let session = Self {
-            wallpaper: crate::block_view::WallpaperLayer::for_screen(
-                pane.screen(),
-                config.welcome_theme,
-                config.workspace_wallpaper,
-            ),
+            wallpaper: crate::block_view::WallpaperLayer::for_screen(pane.screen(), config),
             find: pane.find_controller(),
             pane,
             #[cfg(target_os = "linux")]
@@ -183,7 +168,7 @@ impl SharedTerminal {
     #[cfg(target_os = "linux")]
     pub(crate) fn sync_config(&self, config: &Config) {
         if let Some(layer) = &self.wallpaper {
-            if layer.configure(config.welcome_theme, config.workspace_wallpaper) {
+            if layer.configure_shell(config) {
                 self.pane
                     .set_theme(SharedPane::shell_theme(config, config.default_font_scale));
             }
@@ -568,11 +553,7 @@ impl SharedPane {
             Ok::<_, String>((
                 widget,
                 SharedTerminal {
-                    wallpaper: crate::block_view::WallpaperLayer::for_screen(
-                        pane.screen(),
-                        config.welcome_theme,
-                        config.workspace_wallpaper,
-                    ),
+                    wallpaper: crate::block_view::WallpaperLayer::for_screen(pane.screen(), config),
                     find: pane.find_controller(),
                     pane,
                     runtime_guard: Some(guard),
@@ -727,7 +708,7 @@ impl SharedPane {
 
     fn shell_theme(config: &Config, scale: f64) -> Theme {
         Theme {
-            background: SharedTerminal::shell_background(config),
+            background: crate::block_view::WallpaperLayer::shell_background(config),
             ..Self::theme(config, scale)
         }
     }
@@ -833,6 +814,9 @@ impl SharedPane {
             Self::style_detached_view(style, config);
         }
         if let Some(live) = &self.live {
+            if let Some(layer) = &live.wallpaper {
+                layer.configure_shell(config);
+            }
             live.pane.set_theme(Self::shell_theme(config, scale));
         }
     }
