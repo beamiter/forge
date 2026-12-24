@@ -4628,7 +4628,7 @@ impl UiState {
         use crate::welcome_scene::WelcomeTheme;
         let wallpaper_row = adw::ComboRow::builder()
             .title("Wallpaper")
-            .subtitle("Theme for the welcome page and terminal background")
+            .subtitle("Welcome page and terminal background. Daylight follows local time.")
             .model(&gtk4::StringList::new(
                 &WelcomeTheme::ALL.map(WelcomeTheme::label),
             ))

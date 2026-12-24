@@ -2067,7 +2067,10 @@ fn validate_config_table(table: &toml::Table) -> Vec<ConfigIssue> {
                 &mut issues,
                 Error,
                 "welcome_theme",
-                "expected 'aura', 'winter' or 'christmas'",
+                format!(
+                    "expected one of {}",
+                    WelcomeTheme::ALL.map(WelcomeTheme::as_str).join(", ")
+                ),
             );
         }
     }
