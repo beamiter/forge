@@ -698,6 +698,12 @@ pub fn run() -> glib::ExitCode {
         eprintln!("forge: failed to capture the inherited environment: {err}");
         return glib::ExitCode::FAILURE;
     }
+    #[cfg(target_os = "linux")]
+    if jterm_gtk_view::prefer_cairo_renderer() {
+        // SAFETY: the child environment is frozen and GTK and workers have
+        // not started. The renderer default applies only to this frontend.
+        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
+    }
     jterm_core::identity::init(jterm_core::identity::AppIdentity {
         app_name: "forge",
         app_id: crate::host::APP_ID,

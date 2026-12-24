@@ -164,6 +164,9 @@ DMA-BUF 直接导入画面。若无法建立兼容的播放管线，Forge 会改
 设置 `JTERM_MEDIA_GTK=gl` 可在软件解码和上传后共享 GL 纹理。硬件要求与实测方法见
 `../jterm_core/crates/jterm_gtk_view/README.md`。
 
+在没有可见 GPU 的本地 Linux X11 环境中，Forge 优先使用 GTK 的 Cairo
+渲染器，避免启动时在 CPU 上编译着色器。手动设置的 `GSK_RENDERER` 优先。
+
 当前 Nix 与 Flatpak 打包配置仍指向上一个发布版本。下文独立安装和分发流程
 需要先将所有共享终端依赖固定到同一个已发布的 Git 提交，更新 Cargo.lock、
 Nix 源码哈希及 Flatpak 源码清单，再运行 `python3 scripts/check-shared-core-pin.py`。
