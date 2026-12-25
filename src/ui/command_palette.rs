@@ -1351,11 +1351,28 @@ fn apply_opening_edit(
     let ctrl = ModifierType::CONTROL_MASK;
     let shift = ModifierType::SHIFT_MASK;
     let extend = modifiers.contains(shift);
+    // Keypad navigation uses separate GDK keyvals when Num Lock is off.
+    // Leave keypad digits and all composition to the editor's IM context.
+    let key = match key {
+        Key::KP_Left => Key::Left,
+        Key::KP_Right => Key::Right,
+        Key::KP_Home => Key::Home,
+        Key::KP_End => Key::End,
+        Key::KP_Delete => Key::Delete,
+        Key::KP_Insert => Key::Insert,
+        key => key,
+    };
     match key {
         Key::a | Key::A if modifiers == ctrl => text.select_region(0, -1),
-        Key::c | Key::C if modifiers == ctrl => text.emit_copy_clipboard(),
+        Key::c | Key::C | Key::Insert if modifiers == ctrl => text.emit_copy_clipboard(),
         Key::x | Key::X if modifiers == ctrl => text.emit_cut_clipboard(),
         Key::v | Key::V if modifiers == ctrl => text.emit_paste_clipboard(),
+        Key::Insert if modifiers == shift => text.emit_paste_clipboard(),
+        Key::Delete if modifiers == shift => text.emit_cut_clipboard(),
+        Key::z | Key::Z if modifiers == ctrl || modifiers == (ctrl | shift) => {
+            let action = if extend { "text.redo" } else { "text.undo" };
+            return text.activate_action(action, None).is_ok();
+        }
         Key::BackSpace if modifiers.is_empty() || modifiers == shift => text.emit_backspace(),
         Key::Delete if modifiers.is_empty() => text.emit_delete_from_cursor(DeleteType::Chars, 1),
         Key::BackSpace | Key::Delete if modifiers == ctrl => {
@@ -1431,14 +1448,14 @@ pub(super) fn palette_controller(
                 ModifierType::SHIFT_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK,
             );
         let step_delta = match key {
-            Key::Down => Some(1),
-            Key::Up => Some(-1),
-            Key::Page_Down => Some(8),
-            Key::Page_Up => Some(-8),
+            Key::Down | Key::KP_Down => Some(1),
+            Key::Up | Key::KP_Up => Some(-1),
+            Key::Page_Down | Key::KP_Page_Down => Some(8),
+            Key::Page_Up | Key::KP_Page_Up => Some(-8),
             Key::n | Key::N if ctrl_only => Some(1),
             Key::p | Key::P if ctrl_only => Some(-1),
-            Key::Home if ctrl_only => Some(i32::MIN),
-            Key::End if ctrl_only => Some(i32::MAX),
+            Key::Home | Key::KP_Home if ctrl_only => Some(i32::MIN),
+            Key::End | Key::KP_End if ctrl_only => Some(i32::MAX),
             _ => None,
         };
         if let Some(delta) = step_delta {
@@ -1487,6 +1504,30 @@ mod tests {
             assert_eq!(entry.selection_bounds(), Some(bounds));
             assert!(!edit(key, ctrl));
         }
+        let plain = ModifierType::empty();
+        entry.set_text("中 codex");
+        entry.set_position(-1);
+        assert!(edit(Key::KP_Left, plain));
+        assert_eq!(entry.position(), 6);
+        assert!(edit(Key::KP_Right, plain));
+        assert_eq!(entry.position(), 7);
+        assert!(edit(Key::KP_Left, ctrl | shift));
+        assert_eq!(entry.selection_bounds(), Some((2, 7)));
+        assert!(edit(Key::KP_Home, plain));
+        assert_eq!(entry.position(), 0);
+        assert!(edit(Key::KP_Delete, plain));
+        assert_eq!(entry.text().as_str(), " codex");
+        assert!(edit(Key::KP_End, plain));
+        assert_eq!(entry.position(), 6);
+        assert!(!edit(Key::KP_4, plain));
+        assert!(!edit(Key::KP_Left, ModifierType::ALT_MASK));
+        assert!(!edit(Key::KP_Home, ctrl));
+        assert!(!edit(Key::KP_Insert, plain));
+        assert!(!edit(Key::z, plain));
+        assert!(edit(Key::z, ctrl));
+        assert_eq!(entry.text().as_str(), "中 codex");
+        assert!(edit(Key::Z, ctrl | shift));
+        assert_eq!(entry.text().as_str(), " codex");
         // Observe the native actions without reading or writing the clipboard.
         for (key, signal) in [
             (Key::c, "copy-clipboard"),
@@ -1507,6 +1548,15 @@ mod tests {
             assert!(!edit(key, ModifierType::ALT_MASK));
             assert!(edit(key, ctrl));
             assert_eq!(calls.get(), 1);
+            let (modifier, keys) = match key {
+                Key::c => (ctrl, [Key::Insert, Key::KP_Insert]),
+                Key::x => (shift, [Key::Delete, Key::KP_Delete]),
+                _ => (shift, [Key::Insert, Key::KP_Insert]),
+            };
+            for shortcut in keys {
+                assert!(edit(shortcut, modifier));
+            }
+            assert_eq!(calls.get(), 3);
         }
     }
 
