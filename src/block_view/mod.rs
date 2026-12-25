@@ -16610,6 +16610,14 @@ impl TermView {
             config.welcome_theme,
             config.workspace_wallpaper,
         );
+        // Unified uses translucent shell paper. Keep its wallpaper off the
+        // margins so resetting OSC 11 restores the exact palette there.
+        #[cfg(forge_shared_terminal)]
+        if unified {
+            if let Some(terminal) = &shared_active {
+                block_onboarding.inset_workspace_to_grid(terminal.screen());
+            }
+        }
         let chat_presentation = if chat_mode {
             Some(Rc::new(chat::ChatPresentation::new(
                 &root,
