@@ -130,10 +130,106 @@ pub(super) fn copyable_command(command: &str) -> bool {
             == command
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LiveButtonState {
+    AtLive,
+    Away,
+    Unread(u32),
+}
+
+pub(super) fn live_button_state(
+    ready: bool,
+    reading: bool,
+    has_cursor: bool,
+    unread: u32,
+) -> LiveButtonState {
+    if !ready {
+        return LiveButtonState::AtLive;
+    }
+    if unread > 0 {
+        LiveButtonState::Unread(unread)
+    } else if reading || has_cursor {
+        LiveButtonState::Away
+    } else {
+        LiveButtonState::AtLive
+    }
+}
+
+pub(super) fn live_button_label(state: &LiveButtonState) -> Option<String> {
+    match state {
+        LiveButtonState::AtLive => None,
+        LiveButtonState::Away => Some("Live".to_owned()),
+        LiveButtonState::Unread(count) => Some(format!("Live · {count} new")),
+    }
+}
+
+pub(super) fn format_record_summary(
+    record: &super::CompletedCommandRecord,
+    position: Option<(usize, usize)>,
+) -> String {
+    let mut parts = Vec::with_capacity(4);
+    if let Some((index, total)) = position {
+        if total > 0 {
+            parts.push(format!("{index}/{total}"));
+        }
+    }
+    let outcome = if record.is_background {
+        "bg".to_owned()
+    } else {
+        match record.exit_code {
+            Some(0) => "✓".to_owned(),
+            Some(code) => format!("exit {code}"),
+            None => "exit ?".to_owned(),
+        }
+    };
+    parts.push(outcome);
+    if let Some(duration_ms) = record.duration_ms {
+        parts.push(super::blocks::format_block_duration(duration_ms));
+    }
+    let preview = jterm_core::review_input::safe_inline_display(&record.cmd, 180);
+    if !preview.trim().is_empty() {
+        parts.push(preview);
+    }
+    parts.join(" · ")
+}
+
+pub(super) fn format_navigation_status(
+    ready: bool,
+    reading: bool,
+    unread: u32,
+    count: usize,
+    has_cursor: bool,
+    summary: Option<&str>,
+) -> String {
+    let mut label = if !ready {
+        "Preparing terminal".to_string()
+    } else if reading {
+        "Reading history".to_string()
+    } else {
+        "Live".to_string()
+    };
+    if unread > 0 {
+        label.push_str(&format!(" · {unread} unread"));
+    }
+    if let Some(summary) = summary {
+        label.push_str(" · ");
+        label.push_str(summary);
+    } else if has_cursor {
+        label.push_str(" · command no longer retained");
+    } else {
+        label.push_str(&format!(
+            " · {count} command{}",
+            if count == 1 { "" } else { "s" }
+        ));
+    }
+    label
+}
+
 /// Rc data contains no strong VTE, backend or TermView reference. Native
 /// signals schedule one idle refresh through a Weak navigation strip.
 pub(super) struct NavigationBindings {
     pub(super) terminal: gtk4::Widget,
+    pub(super) chrome_surface: gtk4::DrawingArea,
     pub(super) adjustment: Option<gtk4::Adjustment>,
     pub(super) fullscreen: Rc<Cell<bool>>,
     pub(super) reading: Rc<Cell<bool>>,
@@ -160,22 +256,23 @@ pub(super) struct NavigationBar {
     pub(super) browse: gtk4::Button,
     pub(super) review: gtk4::Button,
     pub(super) live: gtk4::Button,
+    live_label: gtk4::Label,
     pub(super) status: gtk4::Label,
     refresh_pending: Cell<bool>,
     suspended: Cell<bool>,
     refresh: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
     metadata_key: Cell<Option<MetadataKey>>,
     command_count: Cell<usize>,
-    current_description: std::cell::RefCell<Option<String>>,
+    current_summary: std::cell::RefCell<Option<String>>,
 }
 
-fn control(icon: &str, label: &str) -> gtk4::Button {
+fn control(icon: &str, tooltip: &str, accessible: &str) -> gtk4::Button {
     let button = gtk4::Button::from_icon_name(icon);
     button.add_css_class("flat");
     button.set_focus_on_click(false);
     button.set_focusable(true);
-    button.set_tooltip_text(Some(label));
-    button.update_property(&[gtk4::accessible::Property::Label(label)]);
+    button.set_tooltip_text(Some(tooltip));
+    button.update_property(&[gtk4::accessible::Property::Label(accessible)]);
     button
 }
 
@@ -188,32 +285,62 @@ impl NavigationBar {
         root.update_property(&[gtk4::accessible::Property::Label(
             "Unified command navigation",
         )]);
-        let previous = control("go-up-symbolic", "Previous command");
+        let previous = control(
+            "go-up-symbolic",
+            "Previous command (step backward in history)",
+            "Previous command",
+        );
         let next = control(
             "go-down-symbolic",
             "Next command; return to live after the newest command",
+            "Next command",
         );
-        let copy = control("edit-copy-symbolic", "Copy current command");
-        let find = control("edit-find-symbolic", "Find in this terminal");
+        let copy = control(
+            "edit-copy-symbolic",
+            "Copy current command",
+            "Copy current command",
+        );
+        let find = control(
+            "edit-find-symbolic",
+            "Find in this terminal (Ctrl+Shift+F)",
+            "Find in this terminal",
+        );
         let browse = control(
             "view-list-symbolic",
+            "Browse completed commands in this pane (Ctrl+Shift+G)",
             "Browse completed commands in this pane",
-        );
-        let live = control(
-            "go-bottom-symbolic",
-            "Return to live output and focus the terminal",
         );
         let review = control(
             "document-open-recent-symbolic",
             "Review, compare, or export selected command output",
+            "Review, compare, or export selected command output",
         );
+        let live = gtk4::Button::new();
+        live.add_css_class("flat");
+        live.add_css_class("unified-live-button");
+        live.set_focus_on_click(false);
+        live.set_focusable(true);
+        live.set_tooltip_text(Some("Return to live output and focus the terminal"));
+        live.update_property(&[gtk4::accessible::Property::Label(
+            "Return to live output and focus the terminal",
+        )]);
+        let live_content = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let live_icon = gtk4::Image::from_icon_name("go-bottom-symbolic");
+        let live_label = gtk4::Label::new(None);
+        live_label.add_css_class("unified-live-label");
+        live_label.set_visible(false);
+        live_content.append(&live_icon);
+        live_content.append(&live_label);
+        live.set_child(Some(&live_content));
+
         let status = gtk4::Label::new(Some("Live"));
+        status.add_css_class("unified-navigation-status");
         status.set_xalign(0.0);
         status.set_hexpand(true);
         status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         status.set_width_chars(1);
-        status.set_margin_start(4);
-        status.set_margin_end(4);
+        status.set_margin_start(6);
+        status.set_margin_end(6);
         previous.set_sensitive(false);
         next.set_sensitive(false);
         copy.set_sensitive(false);
@@ -233,13 +360,14 @@ impl NavigationBar {
             browse,
             review,
             live,
+            live_label,
             status,
             refresh_pending: Cell::new(false),
             suspended: Cell::new(false),
             refresh: std::cell::RefCell::new(None),
             metadata_key: Cell::new(None),
             command_count: Cell::new(0),
-            current_description: std::cell::RefCell::new(None),
+            current_summary: std::cell::RefCell::new(None),
         })
     }
 
@@ -271,6 +399,7 @@ impl NavigationBar {
     pub(super) fn observe(self: &Rc<Self>, bindings: NavigationBindings) {
         let NavigationBindings {
             terminal,
+            chrome_surface,
             adjustment,
             fullscreen,
             reading,
@@ -320,44 +449,50 @@ impl NavigationBar {
                 bar.command_count.set(count);
                 let current_record =
                     current.and_then(|id| records.records.iter().find(|record| record.id == id));
-                let description = current_record
+                let position = current_record.and_then(|record| {
+                    if record.is_background {
+                        let total = records.records.len();
+                        records
+                            .records
+                            .iter()
+                            .position(|item| item.id == record.id)
+                            .map(|idx| (idx + 1, total))
+                    } else {
+                        records
+                            .records
+                            .iter()
+                            .filter(|item| !item.is_background)
+                            .position(|item| item.id == record.id)
+                            .map(|idx| (idx + 1, count))
+                    }
+                });
+                let command_preview = current_record
                     .map(|record| jterm_core::review_input::safe_inline_display(&record.cmd, 180));
+                let summary =
+                    current_record.map(|record| format_record_summary(record, position));
                 bar.copy.set_sensitive(current_record.is_some_and(|record| {
                     !record.is_background
                         && record.command_source != super::CommandTextSource::ScreenAfterTruncation
                         && copyable_command(&record.cmd)
                 }));
                 bar.copy
-                    .set_tooltip_text(Some(&description.as_ref().map_or_else(
+                    .set_tooltip_text(Some(&command_preview.as_ref().map_or_else(
                         || "Navigate to a retained command before copying it".to_string(),
                         |command| format!("Copy current command: {command}"),
                     )));
-                *bar.current_description.borrow_mut() = description;
+                *bar.current_summary.borrow_mut() = summary;
             }
             let reading = reading_for_refresh.get();
             let unread = unread_for_refresh.get();
             let count = bar.command_count.get();
-            let mut label = if !ready {
-                "Preparing terminal".to_string()
-            } else if reading {
-                "Reading history".to_string()
-            } else {
-                "Live".to_string()
-            };
-            if unread > 0 {
-                label.push_str(&format!(" · {unread} unread"));
-            }
-            if let Some(command) = bar.current_description.borrow().as_deref() {
-                label.push_str(" · ");
-                label.push_str(command);
-            } else if current.is_some() {
-                label.push_str(" · command no longer retained");
-            } else {
-                label.push_str(&format!(
-                    " · {count} command{}",
-                    if count == 1 { "" } else { "s" }
-                ));
-            }
+            let label = format_navigation_status(
+                ready,
+                reading,
+                unread,
+                count,
+                current.is_some(),
+                bar.current_summary.borrow().as_deref(),
+            );
             if bar.status.text().as_str() != label {
                 bar.status.set_text(&label);
                 bar.status.set_tooltip_text(Some(&label));
@@ -368,8 +503,52 @@ impl NavigationBar {
                 .set_sensitive(ready && (count > 0 || current.is_some()));
             bar.next
                 .set_sensitive(ready && (reading || current.is_some()));
+            let live_state = live_button_state(ready, reading, current.is_some(), unread);
             bar.live
-                .set_sensitive(ready && (reading || current.is_some() || unread > 0));
+                .set_sensitive(live_state != LiveButtonState::AtLive);
+            match live_button_label(&live_state) {
+                Some(text) => {
+                    if bar.live_label.text().as_str() != text {
+                        bar.live_label.set_text(&text);
+                    }
+                    bar.live_label.set_visible(true);
+                }
+                None => {
+                    bar.live_label.set_visible(false);
+                }
+            }
+            match live_state {
+                LiveButtonState::AtLive => {
+                    bar.live.remove_css_class("unified-live-away");
+                    bar.live.remove_css_class("unified-live-unread");
+                    bar.live
+                        .set_tooltip_text(Some("Return to live output and focus the terminal"));
+                    bar.live.update_property(&[gtk4::accessible::Property::Label(
+                        "Return to live output and focus the terminal",
+                    )]);
+                }
+                LiveButtonState::Away => {
+                    bar.live.add_css_class("unified-live-away");
+                    bar.live.remove_css_class("unified-live-unread");
+                    bar.live
+                        .set_tooltip_text(Some("Return to live output and focus the terminal"));
+                    bar.live.update_property(&[gtk4::accessible::Property::Label(
+                        "Return to live output and focus the terminal",
+                    )]);
+                }
+                LiveButtonState::Unread(count) => {
+                    bar.live.remove_css_class("unified-live-away");
+                    bar.live.add_css_class("unified-live-unread");
+                    let tip = format!(
+                        "Return to live output ({count} new) and focus the terminal"
+                    );
+                    bar.live.set_tooltip_text(Some(&tip));
+                    bar.live
+                        .update_property(&[gtk4::accessible::Property::Label(&format!(
+                            "Return to live output ({count} new)"
+                        ))]);
+                }
+            }
         }));
         if let Some(adjustment) = adjustment {
             let fullscreen_for_range = fullscreen.clone();
@@ -377,6 +556,7 @@ impl NavigationBar {
             let unread_for_range = unread.clone();
             let last_value = Cell::new(adjustment.value());
             let weak = Rc::downgrade(self);
+            let weak_chrome = chrome_surface.downgrade();
             adjustment.connect_value_changed(move |adjustment| {
                 let Some(bar) = weak.upgrade() else { return };
                 let value = adjustment.value();
@@ -385,8 +565,11 @@ impl NavigationBar {
                     if value.is_finite()
                         && (value - previous).abs() > NAVIGATION_EPSILON
                         && !programmatic.get()
+                        && cursor.replace(None).is_some()
                     {
-                        cursor.set(None);
+                        if let Some(surface) = weak_chrome.upgrade() {
+                            surface.queue_draw();
+                        }
                     }
                     sync_reading(adjustment, &reading, &unread);
                 }
@@ -418,7 +601,9 @@ impl NavigationBar {
 impl super::TermView {
     pub(super) fn release_unified_navigation_cursor(&self) {
         if let Some(bar) = &self.unified_navigation {
-            self.navigated_record_id.set(None);
+            if self.navigated_record_id.replace(None).is_some() {
+                self.active.borrow().unified_chrome_surface.queue_draw();
+            }
             bar.schedule_refresh();
         }
     }
@@ -494,6 +679,7 @@ impl super::TermView {
             CommandStep::Oldest => Err("This is the oldest retained command."),
             CommandStep::Retired => {
                 self.navigated_record_id.set(None);
+                self.active.borrow().unified_chrome_surface.queue_draw();
                 Err("The current command is no longer retained. Browse the remaining commands.")
             }
             CommandStep::Unavailable => Err("No exact command location in that direction. Use Browse to inspect retained commands."),
@@ -530,6 +716,7 @@ impl super::TermView {
                 .set_value((adjustment.upper() - adjustment.page_size()).max(adjustment.lower()));
         }
         self.programmatic_scroll.set(previous);
+        self.active.borrow().unified_chrome_surface.queue_draw();
         if let Some(bar) = &self.unified_navigation {
             bar.schedule_refresh();
         } else {

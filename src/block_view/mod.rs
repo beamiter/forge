@@ -108,7 +108,6 @@ pub(crate) mod shortcut_hints;
 pub(crate) mod watch_batch;
 pub(crate) mod watch_reader;
 use watch_reader::WatchReader;
-#[cfg(any(test, forge_legacy_renderer))]
 mod unified_chrome;
 #[cfg(any(test, forge_legacy_renderer))]
 mod unified_images;
@@ -7718,6 +7717,12 @@ trait RenderBackend {
     fn record_scroll_value(&self, _block_id: u64) -> Option<f64> {
         None
     }
+    /// Reveal the start of the currently running command on the live surface.
+    /// Unified overrides this so sticky-header clicks jump to the running
+    /// command's prompt rather than the top of the entire session scrollback.
+    fn reveal_running_command_start(&self) -> bool {
+        false
+    }
     /// Resolve every currently reachable cross-block-search target in one
     /// pass. The default preserves the per-target proof used by backends with
     /// indexed lookup; widget-backed implementations should override this to
@@ -11976,6 +11981,11 @@ struct UnifiedBackend {
     /// Pane-local runtime bookmark state shared with TermView and the picker.
     /// Only record-table retirement prunes ids; snapshot/chrome eviction does not.
     bookmarks: SharedBookmarks,
+    /// In-surface chrome authority & drawing surface shared by both Shared
+    /// (`TranscriptView`) and Legacy (`vte4::Terminal`) Unified backends.
+    chrome: unified_chrome::UnifiedChrome,
+    /// Currently open prompt/running command zone id for sticky jump-to-start.
+    active_zone_id: Cell<Option<u64>>,
     kitty_assembler: RefCell<kitty_graphics::Assembler>,
     /// Decoded result parked until the engine has written the protocol reply.
     kitty_pending_admission: RefCell<Option<PendingUnifiedImage>>,
@@ -11994,10 +12004,6 @@ struct LegacyUnifiedSurface {
     /// Per-pane, fail-closed marker state. Its bytes are fed directly to VTE
     /// inside this backend, so they never enter prompt/command/output capture.
     zone_marker: Rc<RefCell<ZoneMarkerInjector>>,
-    /// Probe/paint half of Unified zone chrome. Its authority table is
-    /// deliberately separate from `zones`, so later marker eviction cannot
-    /// delete search/export metadata or let an evicted URI revive itself.
-    chrome: unified_chrome::UnifiedChrome,
     /// Probe-addressed images layered between VTE and the organism surface.
     image_layer: unified_images::UnifiedImageLayer,
     /// Keeps the observer rendezvous alive without making Terminal's chrome
@@ -12097,6 +12103,7 @@ impl UnifiedBackend {
                 let [prompt, input, output] =
                     zone_history::replay_sections(record, text, truncated);
                 transcript.begin_restored_prompt(record.id);
+                self.chrome.begin_shared_zone(record.id, _max_zones);
                 self.apply_terminal_effect(&prompt);
                 transcript.end_prompt();
                 self.apply_terminal_effect(&input);
@@ -12106,7 +12113,7 @@ impl UnifiedBackend {
             }
             #[cfg(any(test, forge_legacy_renderer))]
             UnifiedSurface::Legacy(legacy) => {
-                legacy.chrome.begin_zone(record.id, &legacy.vte);
+                self.chrome.begin_zone(record.id, &legacy.vte);
                 legacy.zone_marker.borrow_mut().begin_zone(record.id);
                 self.feed_legacy(&zone_history::replay_bytes(record, text, truncated));
                 legacy.zone_marker.borrow_mut().close_zone(Some(record.id));
@@ -12124,20 +12131,25 @@ impl RenderBackend for UnifiedBackend {
     }
 
     fn begin_prompt_zone(&self, zone_id: u64) {
+        self.active_zone_id.set(Some(zone_id));
         match &self.surface {
             #[cfg(forge_shared_terminal)]
             UnifiedSurface::Shared(terminal) => {
                 let transcript = terminal.transcript().expect("Unified transcript");
+                terminal.begin_pending_prompt();
                 transcript.begin_prompt(zone_id);
+                self.chrome.begin_shared_zone(
+                    zone_id,
+                    self.config_for_cb.borrow().max_visible_blocks as usize,
+                );
             }
             #[cfg(any(test, forge_legacy_renderer))]
             UnifiedSurface::Legacy(legacy) => {
                 // Capture the pre-marker cursor row. Chrome does not infer a mapping
                 // from cursor-to-grid slack; a later visible canonical marker proves
                 // the exact adjustment→ring projection or drawing remains hidden.
-                legacy.chrome.begin_zone(zone_id, &legacy.vte);
-                legacy
-                    .chrome
+                self.chrome.begin_zone(zone_id, &legacy.vte);
+                self.chrome
                     .enforce_limit(self.config_for_cb.borrow().max_visible_blocks as usize);
                 let open = {
                     let mut marker = legacy.zone_marker.borrow_mut();
@@ -12166,12 +12178,16 @@ impl RenderBackend for UnifiedBackend {
     }
 
     fn end_command_zone(&self, _zone_id: Option<u64>) {
+        self.active_zone_id.set(None);
         #[cfg(forge_shared_terminal)]
-        if let Some(transcript) = self.transcript() {
-            transcript.end_output(
-                _zone_id,
-                self.config_for_cb.borrow().max_visible_blocks as usize,
-            );
+        if let Some(terminal) = self.shared_surface() {
+            terminal.clear_pending_prompt();
+            if let Some(transcript) = terminal.transcript() {
+                transcript.end_output(
+                    _zone_id,
+                    self.config_for_cb.borrow().max_visible_blocks as usize,
+                );
+            }
         }
     }
 
@@ -12196,19 +12212,19 @@ impl RenderBackend for UnifiedBackend {
     #[cfg(any(test, forge_legacy_renderer))]
     fn erase_scrollback(&self) {
         if let Some(legacy) = self.legacy_surface() {
-            legacy.chrome.erase_scrollback(&legacy.vte);
-            legacy.image_layer.set_row_epoch(legacy.chrome.row_epoch());
+            self.chrome.erase_scrollback(&legacy.vte);
+            legacy.image_layer.set_row_epoch(self.chrome.row_epoch());
         }
     }
 
     fn erase_display(&self) {
         self.kitty_assembler.borrow_mut().reset();
         self.kitty_pending_admission.borrow_mut().take();
+        self.chrome.erase_display();
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(legacy) = self.legacy_surface() {
-            legacy.chrome.erase_display();
             legacy.image_layer.hard_reset();
-            legacy.image_layer.set_row_epoch(legacy.chrome.row_epoch());
+            legacy.image_layer.set_row_epoch(self.chrome.row_epoch());
         }
     }
 
@@ -12220,14 +12236,19 @@ impl RenderBackend for UnifiedBackend {
         // history palettes: snapshots come from the byte stream, not the
         // ring, so a reset cannot resurrect anything through them.
         self.invalidate_find();
+        self.active_zone_id.set(None);
+        #[cfg(forge_shared_terminal)]
+        if let Some(terminal) = self.shared_surface() {
+            terminal.clear_pending_prompt();
+        }
         self.kitty_assembler.borrow_mut().reset();
         self.kitty_pending_admission.borrow_mut().take();
+        self.chrome.clear_authority();
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(legacy) = self.legacy_surface() {
             legacy.zone_marker.borrow_mut().close_zone(None);
-            legacy.chrome.clear_authority();
             legacy.image_layer.hard_reset();
-            legacy.image_layer.set_row_epoch(legacy.chrome.row_epoch());
+            legacy.image_layer.set_row_epoch(self.chrome.row_epoch());
         }
     }
 
@@ -12305,7 +12326,7 @@ impl RenderBackend for UnifiedBackend {
             UnifiedSurface::Legacy(legacy) => {
                 // Chrome only answers with a row it proved at the current epoch; any
                 // doubt is `None` and this jump honestly fails.
-                let Some(value) = legacy
+                let Some(value) = self
                     .chrome
                     .proven_zone_scroll_value(&legacy.vte, block_id)
                 else {
@@ -12332,8 +12353,7 @@ impl RenderBackend for UnifiedBackend {
             UnifiedSurface::Legacy(legacy) => {
                 // The same proof, read only: a search hit is labelled reachable
                 // exactly when chrome can already name the row it would scroll to.
-                legacy
-                    .chrome
+                self.chrome
                     .proven_zone_scroll_value(&legacy.vte, block_id)
                     .is_some()
             }
@@ -12348,9 +12368,33 @@ impl RenderBackend for UnifiedBackend {
                 transcript.zone_scroll_row(block_id).map(|row| row as f64)
             }
             #[cfg(any(test, forge_legacy_renderer))]
-            UnifiedSurface::Legacy(legacy) => legacy
+            UnifiedSurface::Legacy(legacy) => self
                 .chrome
                 .proven_zone_scroll_value(&legacy.vte, block_id),
+        }
+    }
+
+    fn reveal_running_command_start(&self) -> bool {
+        match &self.surface {
+            #[cfg(forge_shared_terminal)]
+            UnifiedSurface::Shared(terminal) => terminal.reveal_running_command_start(),
+            #[cfg(any(test, forge_legacy_renderer))]
+            UnifiedSurface::Legacy(legacy) => {
+                let Some(zone_id) = self.active_zone_id.get() else {
+                    return false;
+                };
+                let Some(value) = self
+                    .chrome
+                    .proven_zone_scroll_value(&legacy.vte, zone_id)
+                else {
+                    return false;
+                };
+                let Some(adjustment) = legacy.vte.vadjustment() else {
+                    return false;
+                };
+                adjustment.set_value(value);
+                true
+            }
         }
     }
 
@@ -12388,7 +12432,7 @@ impl RenderBackend for UnifiedBackend {
                 // chrome proved at a coherent bottom-boundary epoch; reset, rewrap or
                 // natural eviction clears it first. Treat unknown bounds as a partial
                 // scan instead of asking VTE for a reused/stale row number.
-                let Some(bounds) = legacy.chrome.trusted_ring_bounds(&legacy.vte) else {
+                let Some(bounds) = self.chrome.trusted_ring_bounds(&legacy.vte) else {
                     return BackendSearchBatch {
                         surfaces: Vec::new(),
                         incomplete: true,
@@ -12508,18 +12552,14 @@ impl RenderBackend for UnifiedBackend {
             let id = next_block_id();
             let (record, snapshot) = zone.into_live(id);
             self.replay_zone_contents(&record, snapshot.as_ref(), max_zones);
-            #[cfg(any(test, forge_legacy_renderer))]
-            if let Some(legacy) = self.legacy_surface() {
-                legacy
-                    .chrome
-                    .record_completed(unified_chrome::ZoneChromeRecord {
-                        id: record.id,
-                        exit_code: record.exit_code,
-                        duration_ms: record.duration_ms,
-                        is_background: record.is_background,
-                        lifecycle_health: record.lifecycle_health(),
-                    });
-            }
+            self.chrome
+                .record_completed(unified_chrome::ZoneChromeRecord {
+                    id: record.id,
+                    exit_code: record.exit_code,
+                    duration_ms: record.duration_ms,
+                    is_background: record.is_background,
+                    lifecycle_health: record.lifecycle_health(),
+                });
             {
                 let mut store = self.zones.borrow_mut();
                 let retired = record_unified_zone(&mut store, record, max_zones);
@@ -12533,17 +12573,11 @@ impl RenderBackend for UnifiedBackend {
                 if let Some(transcript) = self.transcript() {
                     transcript.retire(&retired);
                 }
-                #[cfg(any(test, forge_legacy_renderer))]
-                if let Some(legacy) = self.legacy_surface() {
-                    legacy.chrome.retire_ids(&retired);
-                }
+                self.chrome.retire_ids(&retired);
             }
             restored += 1;
         }
-        #[cfg(any(test, forge_legacy_renderer))]
-        if let Some(legacy) = self.legacy_surface() {
-            legacy.chrome.enforce_limit(max_zones);
-        }
+        self.chrome.enforce_limit(max_zones);
         restored
     }
 
@@ -12621,6 +12655,7 @@ impl RenderBackend for UnifiedBackend {
         payload: &dyn BlockRenderPayloadAccessor,
     ) {
         self.invalidate_find();
+        self.active_zone_id.set(None);
         let max_zones = self.config_for_cb.borrow().max_visible_blocks as usize;
         // The engine keeps the raw ring alive through the whole finalize
         // fan-out, so this bounded read still sees the command's bytes.
@@ -12639,20 +12674,16 @@ impl RenderBackend for UnifiedBackend {
         if let Some(transcript) = self.transcript() {
             transcript.retire(&retired_record_ids);
         }
-        #[cfg(any(test, forge_legacy_renderer))]
-        if let Some(legacy) = self.legacy_surface() {
-            legacy.chrome.retire_ids(&retired_record_ids);
-            legacy.chrome.enforce_limit(max_zones);
-            legacy
-                .chrome
-                .record_completed(unified_chrome::ZoneChromeRecord {
-                    id: record.id,
-                    exit_code: record.exit_code,
-                    duration_ms: record.duration_ms,
-                    is_background: record.is_background,
-                    lifecycle_health: record.lifecycle_health(),
-                });
-        }
+        self.chrome.retire_ids(&retired_record_ids);
+        self.chrome.enforce_limit(max_zones);
+        self.chrome
+            .record_completed(unified_chrome::ZoneChromeRecord {
+                id: record.id,
+                exit_code: record.exit_code,
+                duration_ms: record.duration_ms,
+                is_background: record.is_background,
+                lifecycle_health: record.lifecycle_health(),
+            });
         if !record.is_background && self.user_scrolled_up.get() && !self.navigation.is_suspended() {
             self.unread_count
                 .set(self.unread_count.get().saturating_add(1));
@@ -12685,9 +12716,9 @@ impl RenderBackend for UnifiedBackend {
     fn enter_alt_screen_chrome(&self) {
         self.navigation.set_suspended(true);
         self.navigated_record_id.set(None);
+        self.chrome.set_alt_screen(true);
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(legacy) = self.legacy_surface() {
-            legacy.chrome.set_alt_screen(true);
             legacy.image_layer.set_alt_screen(true);
         }
         let active = self.active_rc.borrow();
@@ -12700,9 +12731,9 @@ impl RenderBackend for UnifiedBackend {
     /// restores the primary screen content itself, and the organism heartbeat
     /// decides on its own frame whether the body may show again.
     fn exit_alt_screen_chrome(&self) {
+        self.chrome.set_alt_screen(false);
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(legacy) = self.legacy_surface() {
-            legacy.chrome.set_alt_screen(false);
             legacy.image_layer.set_alt_screen(false);
         }
         self.active_rc.borrow().set_live_organism_alt_screen(false);
@@ -12724,7 +12755,7 @@ impl RenderBackend for UnifiedBackend {
             .feed_at(payload, self.kitty_cursor());
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(legacy) = self.legacy_surface() {
-            legacy.image_layer.set_row_epoch(legacy.chrome.row_epoch());
+            legacy.image_layer.set_row_epoch(self.chrome.row_epoch());
         }
         match outcome {
             kitty_graphics::Outcome::Complete {
@@ -16060,6 +16091,8 @@ impl TermView {
         self.block_onboarding
             .sync_workspace(config.welcome_theme, config.workspace_wallpaper);
         let density_changed = self.config.borrow().block_compact != config.block_compact;
+        let wallpaper_changed =
+            self.config.borrow().workspace_wallpaper != config.workspace_wallpaper;
         let pane_mode = self.config.borrow().terminal_mode.clone();
         *self.config.borrow_mut() = config.clone();
         // This configuration belongs to an already-running backend. A global
@@ -16068,12 +16101,20 @@ impl TermView {
         if density_changed {
             self.apply_block_density(config.block_compact);
         }
+        if wallpaper_changed && self.unified_navigation.is_some() {
+            #[cfg(forge_shared_terminal)]
+            if let Some(terminal) = self.active.borrow().shared_active().cloned() {
+                terminal.update_theme(config, config.default_font_scale);
+            }
+        }
         // The live-card layout reads this from the ActiveBlock rather than the
         // shared config: it runs on the reader path, where borrowing the config
         // cell across the pass would outlive that cell's borrow discipline.
-        self.active
-            .borrow()
-            .set_preserve_live_scrollback(config.preserve_live_scrollback);
+        {
+            let active = self.active.borrow();
+            active.set_preserve_live_scrollback(config.preserve_live_scrollback);
+            active.unified_chrome_surface.queue_draw();
+        }
     }
 
     /// Switch every card in this pane, and the live input cell, to the
@@ -16273,6 +16314,8 @@ impl TermView {
         let docked_input = chat_mode || block_mode;
         if matches!(mode, crate::config::TerminalMode::Block) {
             root.add_css_class("developer-block-canvas");
+        } else if mode.is_unified() {
+            root.add_css_class("unified-canvas");
         }
         if docked_input {
             // Both native docks share one nonblocking authority boundary.
@@ -16383,9 +16426,13 @@ impl TermView {
         let unified_records: Rc<RefCell<UnifiedZoneStore>> =
             Rc::new(RefCell::new(UnifiedZoneStore::new()));
         if unified {
-            let holder = active.borrow().widget().clone();
+            let active_ref = active.borrow();
+            let holder = active_ref.widget().clone();
             holder.remove_css_class("block-compact");
             holder.add_css_class("block-fullscreen");
+            active_ref
+                .live_scrollbar
+                .set_tooltip_text(Some("Scroll terminal history"));
         }
 
         if chat_mode && jterm_core::reference_conversation::fixture_enabled() {
@@ -17623,12 +17670,18 @@ impl TermView {
         // Bookmarked block ids (in-memory for the session). Toggled with Ctrl+Shift+B;
         // navigated with Ctrl+,/Ctrl+.. Not persisted (avoids an rkyv schema bump).
         let block_bookmarks: SharedBookmarks = Rc::new(RefCell::new(BookmarkState::default()));
+        // Populated once the RenderBackend is constructed below so Unified
+        // sticky clicks reveal the running command start instead of inner.lower().
+        let unified_reveal_running: Rc<RefCell<Option<Rc<dyn Fn() -> bool>>>> =
+            Rc::new(RefCell::new(None));
         {
             let target = sticky_target_id.clone();
             let finished = finished_blocks_rc.clone();
             let scroll = block_scroll.clone();
             let active_for_jump = Rc::downgrade(&active);
             let state_for_jump = bstate.clone();
+            let is_unified = unified;
+            let reveal_running = unified_reveal_running.clone();
             let click = gtk4::GestureClick::new();
             click.set_button(1);
             click.connect_released(move |_, n_press, _, _| {
@@ -17639,6 +17692,12 @@ impl TermView {
                     // The running command shares the same navigation affordance
                     // as a retained block. Bounds are relative to the viewport.
                     if state_for_jump.get() != BlockState::CollectingOutput {
+                        return;
+                    }
+                    if is_unified {
+                        if let Some(reveal) = reveal_running.borrow().as_ref() {
+                            let _ = reveal();
+                        }
                         return;
                     }
                     let Some(active) = active_for_jump.upgrade() else {
@@ -17827,7 +17886,13 @@ impl TermView {
                         .records
                         .iter()
                         .any(|record| record.id == block_id);
-                    return exists.then(|| bookmarks.borrow_mut().toggle(block_id));
+                    let toggled = exists.then(|| bookmarks.borrow_mut().toggle(block_id));
+                    if toggled.is_some() {
+                        if let Some(active) = active.upgrade() {
+                            active.borrow().unified_chrome_surface.queue_draw();
+                        }
+                    }
+                    return toggled;
                 }
                 let finished = finished.upgrade()?;
                 let finished_ref = finished.borrow();
@@ -18012,6 +18077,8 @@ impl TermView {
                         &active_rc.borrow().unified_chrome_surface,
                         chrome_authority,
                         config_for_cb.clone(),
+                        block_bookmarks.clone(),
+                        navigated_record_id.clone(),
                         Rc::new(move |proof| {
                             if let Some(slot) = image_layer_for_retention.upgrade() {
                                 if let Some(layer) = slot.borrow().as_ref() {
@@ -18028,24 +18095,50 @@ impl TermView {
                     );
                     *image_layer_slot.borrow_mut() = Some(image_layer.clone());
                     active_rc.borrow().unified_chrome_surface.set_visible(true);
-                    LegacyUnifiedSurface {
-                        vte,
-                        zone_marker,
+                    (
+                        LegacyUnifiedSurface {
+                            vte,
+                            zone_marker,
+                            image_layer,
+                            _image_layer_slot_owner: image_layer_slot,
+                        },
                         chrome,
-                        image_layer,
-                        _image_layer_slot_owner: image_layer_slot,
-                    }
+                    )
+                };
+                #[cfg(forge_shared_terminal)]
+                let build_shared = |shared: Rc<shared_active::SharedActiveTerminal>| {
+                    let chrome_authority = Rc::new(RefCell::new(
+                        unified_chrome::ZoneChromeAuthority::new(None),
+                    ));
+                    let chrome = unified_chrome::UnifiedChrome::for_shared(
+                        &active_rc.borrow().unified_chrome_surface,
+                        chrome_authority,
+                        config_for_cb.clone(),
+                        block_bookmarks.clone(),
+                        navigated_record_id.clone(),
+                        #[cfg(any(test, forge_legacy_renderer))]
+                        Rc::new(|_| {}),
+                        &shared,
+                    );
+                    active_rc.borrow().unified_chrome_surface.set_visible(true);
+                    (UnifiedSurface::Shared(shared), chrome)
                 };
                 #[cfg(not(any(test, forge_legacy_renderer)))]
-                let surface =
-                    UnifiedSurface::Shared(shared_active.clone().expect("shared Unified terminal"));
+                let (surface, chrome) =
+                    build_shared(shared_active.clone().expect("shared Unified terminal"));
                 #[cfg(all(forge_shared_terminal, any(test, forge_legacy_renderer)))]
-                let surface = match shared_active.clone() {
-                    Some(shared) => UnifiedSurface::Shared(shared),
-                    None => UnifiedSurface::Legacy(legacy()),
+                let (surface, chrome) = match shared_active.clone() {
+                    Some(shared) => build_shared(shared),
+                    None => {
+                        let (legacy_surface, chrome) = legacy();
+                        (UnifiedSurface::Legacy(legacy_surface), chrome)
+                    }
                 };
                 #[cfg(not(forge_shared_terminal))]
-                let surface = UnifiedSurface::Legacy(legacy());
+                let (surface, chrome) = {
+                    let (legacy_surface, chrome) = legacy();
+                    (UnifiedSurface::Legacy(legacy_surface), chrome)
+                };
                 Rc::new(UnifiedBackend {
                     surface,
                     active_rc,
@@ -18064,6 +18157,8 @@ impl TermView {
                     unread_count: unread_count.clone(),
                     navigated_record_id: navigated_record_id.clone(),
                     bookmarks: block_bookmarks.clone(),
+                    chrome,
+                    active_zone_id: Cell::new(None),
                     kitty_assembler: RefCell::new(kitty_graphics::Assembler::new()),
                     kitty_pending_admission: RefCell::new(None),
                 })
@@ -18351,6 +18446,7 @@ impl TermView {
             let adjustment = active.borrow().surface_adjustment();
             navigation.observe(unified_navigation::NavigationBindings {
                 terminal: active.borrow().focus_widget(),
+                chrome_surface: active.borrow().unified_chrome_surface.clone(),
                 adjustment,
                 fullscreen: fullscreen.clone(),
                 reading: user_scrolled_up.clone(),

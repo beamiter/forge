@@ -3039,6 +3039,7 @@ impl TermView {
             // record forever.
             if result != RecordNavigationResult::NoMatchingRecord {
                 self.navigated_record_id.set(Some(block_id));
+                self.active.borrow().unified_chrome_surface.queue_draw();
             }
             if let Some(bar) = &self.unified_navigation {
                 bar.schedule_refresh();

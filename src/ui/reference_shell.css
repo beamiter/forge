@@ -180,7 +180,8 @@ window.reference-shell decoration { border: 0; padding: 0; margin: 0; border-rad
 .reference-shell .reference-central notebook,
 .reference-shell .reference-central notebook > stack,
 .reference-shell .reference-central .term-view-root { background: transparent; }
-.reference-shell .term-view-root:not(.term-chat-root) .block-scroll { margin: 18px 24px 12px; border: 1px solid #d0dceb; border-radius: 10px; }
+.reference-shell .term-view-root:not(.term-chat-root):not(.unified-canvas) .block-scroll { margin: 18px 24px 12px; border: 1px solid #d0dceb; border-radius: 10px; }
+.reference-shell .term-view-root.unified-canvas .block-scroll { margin: 0; border: 0; border-radius: 0; }
 .reference-shell .term-chat-root { background: transparent; color: #26364c; }
 .reference-shell .term-chat-root .chat-canvas { background: transparent; }
 /* The Chat paper is light regardless of the terminal ANSI palette. Keep its
@@ -238,9 +239,6 @@ window.forge-window.reference-shell .chat-controls button:disabled,
 window.forge-window.reference-shell .chat-controls button:disabled label,
 window.forge-window.reference-shell .reference-block-composer button:disabled,
 window.forge-window.reference-shell .reference-block-composer button:disabled label { color: #71829a; opacity: 1; }
-window.forge-window.reference-shell .unified-navigation,
-window.forge-window.reference-shell .unified-navigation label,
-window.forge-window.reference-shell .unified-navigation button { color: #70839f; background: #f1f6ff; }
 .reference-shell .reference-rich-conversation { margin: 0; padding: 0 0 12px; }
 window.forge-window.reference-shell .reference-rich-conversation label { font-family: "DejaVu Sans", sans-serif; font-size: 12px; color: #2c3b52; }
 window.forge-window.reference-shell .reference-rich-conversation label.reference-fixture-label { color: #7b83a0; font-size: 9px; }

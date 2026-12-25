@@ -42,6 +42,42 @@
   background: alpha(@INK@, 0.07);
   border-color: alpha(@INK@, 0.18);
 }
+.reference-shell .unified-navigation {
+  background: mix(@PAPER@, @INK@, 0.05);
+  color: @INK@;
+  border-bottom-color: alpha(@INK@, 0.16);
+}
+.reference-shell .unified-navigation .unified-navigation-status {
+  color: @INK@;
+}
+.reference-shell .unified-navigation button {
+  color: @INK@;
+}
+.reference-shell .unified-navigation button:not(:disabled):hover {
+  background: alpha(@INK@, 0.12);
+}
+.reference-shell .unified-navigation button:not(:disabled):active {
+  background: alpha(@INK@, 0.20);
+}
+.reference-shell .unified-navigation button.unified-live-button.unified-live-away {
+  background: alpha(@INK@, 0.10);
+  border-color: alpha(@INK@, 0.28);
+  color: @INK@;
+}
+.reference-shell .unified-navigation button.unified-live-button.unified-live-away:hover {
+  background: alpha(@INK@, 0.18);
+}
+.reference-shell .unified-navigation button.unified-live-button.unified-live-unread,
+.reference-shell .unified-navigation button.unified-live-button.unified-live-unread label {
+  background: @INK@;
+  border-color: @INK@;
+  color: @PAPER@;
+}
+.reference-shell .unified-navigation button.unified-live-button.unified-live-unread:hover,
+.reference-shell .unified-navigation button.unified-live-button.unified-live-unread:hover label {
+  background: alpha(@INK@, 0.86);
+  color: @PAPER@;
+}
 
 /* Let the shared screen paint its own paper, including OSC 11 and resets.
    Only the surrounding canvas and completed records reveal the scene here. */

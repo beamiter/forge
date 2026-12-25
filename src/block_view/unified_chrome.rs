@@ -1,4 +1,8 @@
-//! Probe-driven block chrome for Unified's single persistent VTE.
+//! Authority-backed block chrome for Unified terminal views.
+//!
+//! Legacy OSC 8 probes calibrate row coordinates for the VTE renderer; the
+//! default Shared Unified renderer consumes verified rows directly from
+//! `jterm_gtk_view::TranscriptView`.
 //!
 //! OSC 8 is only an untrusted row locator. A URI becomes authoritative after
 //! its nonce and id match this pane's ordered active-marker table. Keeping that
@@ -9,22 +13,33 @@
 use super::blocks::lifecycle_badge;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+#[cfg(any(test, forge_legacy_renderer))]
+use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(any(test, forge_legacy_renderer))]
 use std::ops::Bound::{Excluded, Included};
 use std::rc::Rc;
+#[cfg(any(test, forge_legacy_renderer))]
 use vte4::{Terminal, TerminalExt};
 
+#[cfg(any(test, forge_legacy_renderer))]
 const URI_PREFIX: &str = "block://";
+#[cfg(any(test, forge_legacy_renderer))]
 const NONCE_HEX_LEN: usize = 32;
+#[cfg(any(test, forge_legacy_renderer))]
 const GUTTER_X: f64 = 3.0;
-const GUTTER_WIDTH: f64 = 2.0;
-const BADGE_PAD_X: f64 = 5.0;
+const GUTTER_WIDTH: f64 = 2.5;
+const SELECTED_GUTTER_WIDTH: f64 = 3.0;
+const BADGE_PAD_X: f64 = 6.0;
 const BADGE_PAD_Y: f64 = 2.0;
+const BADGE_CORNER_RADIUS: f64 = 5.0;
+#[cfg(any(test, forge_legacy_renderer))]
 const MAX_CACHED_HEADS: usize = 512;
 /// Marker-bearing zones are a short-lived addressing index, not history.
 /// Include the currently-open prompt in this hard cap so a shell that keeps
 /// opening zones cannot grow the authority table independently of records.
 const MAX_ACTIVE_ZONE_MARKERS: usize = 256;
+#[cfg(any(test, forge_legacy_renderer))]
 const DRAW_STATS_WINDOW: usize = 120;
 
 /// Opt-in draw timing, enabled by setting `FORGE_UNIFIED_CHROME_STATS`.
@@ -32,11 +47,13 @@ const DRAW_STATS_WINDOW: usize = 120;
 /// honest scroll cost is the full draw-func duration, early-out frames
 /// included. Disabled means no `DrawStats` exists and the draw path only
 /// pays one `Option` check per frame.
+#[cfg(any(test, forge_legacy_renderer))]
 struct DrawStats {
     samples_us: RefCell<Vec<u32>>,
     draws: Cell<u64>,
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 impl DrawStats {
     fn from_env() -> Option<Rc<DrawStats>> {
         std::env::var_os("FORGE_UNIFIED_CHROME_STATS").map(|_| {
@@ -69,11 +86,13 @@ impl DrawStats {
 
 /// Records on drop so every early `return` in the draw func is counted;
 /// skipping cheap frames would overstate the percentile.
+#[cfg(any(test, forge_legacy_renderer))]
 struct DrawTimerGuard {
     stats: Rc<DrawStats>,
     start: std::time::Instant,
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 impl Drop for DrawTimerGuard {
     fn drop(&mut self) {
         self.stats.record(self.start.elapsed());
@@ -81,6 +100,7 @@ impl Drop for DrawTimerGuard {
 }
 
 /// Nearest-rank percentile over an ascending-sorted, non-empty window.
+#[cfg(any(test, forge_legacy_renderer))]
 fn percentile_us(sorted: &[u32], pct: f64) -> u32 {
     if sorted.is_empty() {
         return 0;
@@ -89,6 +109,7 @@ fn percentile_us(sorted: &[u32], pct: f64) -> u32 {
     sorted[rank.clamp(1, sorted.len()) - 1]
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ZoneRowSpan {
     row_epoch: u64,
@@ -96,6 +117,7 @@ struct ZoneRowSpan {
     end_exclusive: Option<i64>,
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CalibrationAnchor {
     zone_id: u64,
@@ -113,6 +135,8 @@ pub(super) struct ZoneChromeRecord {
 }
 
 impl ZoneChromeRecord {
+    #[cfg(any(test, forge_legacy_renderer))]
+    #[allow(dead_code)]
     fn badge(&self) -> String {
         let status = if self.is_background {
             "background".to_owned()
@@ -134,11 +158,321 @@ impl ZoneChromeRecord {
             )
         })
     }
+
+    pub(super) fn pill_badge(&self, completed: bool, bookmarked: bool) -> Option<String> {
+        if !completed {
+            return bookmarked.then(|| "★".to_owned());
+        }
+        let lifecycle = (!self.is_background)
+            .then(|| lifecycle_badge(self.lifecycle_health))
+            .flatten();
+        let status = if self.is_background {
+            "bg".to_owned()
+        } else {
+            match self.exit_code {
+                Some(0) => "✓".to_owned(),
+                Some(code) if jterm_core::exit_status::interrupt_signal(code).is_some() => {
+                    super::blocks::BlockOutcome::interrupted_badge(code).0
+                }
+                Some(code) => match jterm_core::exit_status::signal_name_for_exit(code) {
+                    Some(sig) => format!("exit {code} {sig}"),
+                    None => format!("exit {code}"),
+                },
+                None => "exit ?".to_owned(),
+            }
+        };
+        let status = match lifecycle {
+            Some(badge) => format!("{status} · {badge}"),
+            None => status,
+        };
+        let text = match self.duration_ms {
+            Some(duration)
+                if !self.is_background && self.exit_code == Some(0) && lifecycle.is_none() =>
+            {
+                format!("✓ {}", super::blocks::format_block_duration(duration))
+            }
+            Some(duration) => format!(
+                "{status} · {}",
+                super::blocks::format_block_duration(duration)
+            ),
+            None => status,
+        };
+        Some(if bookmarked {
+            format!("★ {text}")
+        } else {
+            text
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ZoneChromeTone {
+    Selected,
+    Running,
+    Background,
+    Success,
+    Error,
+    Interrupted,
+    Slow,
+    Default,
+}
+
+pub(super) fn zone_rail_tone(
+    record: &ZoneChromeRecord,
+    completed: bool,
+    selected: bool,
+) -> ZoneChromeTone {
+    if selected {
+        return ZoneChromeTone::Selected;
+    }
+    if !completed {
+        return ZoneChromeTone::Running;
+    }
+    if record.is_background {
+        return ZoneChromeTone::Background;
+    }
+    match record.exit_code {
+        Some(0)
+            if record
+                .duration_ms
+                .is_some_and(|ms| ms >= super::SLOW_BLOCK_THRESHOLD_MS) =>
+        {
+            ZoneChromeTone::Slow
+        }
+        Some(0) => ZoneChromeTone::Success,
+        Some(code) if jterm_core::exit_status::interrupt_signal(code).is_some() => {
+            ZoneChromeTone::Interrupted
+        }
+        Some(_) => ZoneChromeTone::Error,
+        None => ZoneChromeTone::Default,
+    }
+}
+
+fn zone_rail_style(
+    tone: ZoneChromeTone,
+    colors: &crate::config::SemanticColors,
+) -> (gtk4::gdk::RGBA, f64, f64) {
+    match tone {
+        ZoneChromeTone::Selected => (colors.accent, 0.95, SELECTED_GUTTER_WIDTH),
+        ZoneChromeTone::Running => (colors.info, 0.72, GUTTER_WIDTH),
+        ZoneChromeTone::Background => (colors.info, 0.62, GUTTER_WIDTH),
+        ZoneChromeTone::Success => (colors.success, 0.72, GUTTER_WIDTH),
+        ZoneChromeTone::Error => (colors.error, 0.88, GUTTER_WIDTH),
+        ZoneChromeTone::Interrupted | ZoneChromeTone::Slow => (colors.warning, 0.78, GUTTER_WIDTH),
+        ZoneChromeTone::Default => (colors.muted, 0.55, GUTTER_WIDTH),
+    }
+}
+
+fn zone_divider_style(
+    tone: ZoneChromeTone,
+    colors: &crate::config::SemanticColors,
+) -> (gtk4::gdk::RGBA, f64) {
+    match tone {
+        ZoneChromeTone::Selected => (colors.accent, 0.58),
+        ZoneChromeTone::Error => (colors.error, 0.30),
+        ZoneChromeTone::Interrupted | ZoneChromeTone::Slow => (colors.warning, 0.26),
+        ZoneChromeTone::Running | ZoneChromeTone::Background => (colors.info, 0.24),
+        ZoneChromeTone::Success => (colors.success, 0.22),
+        ZoneChromeTone::Default => (colors.muted, 0.20),
+    }
+}
+
+fn zone_badge_color(
+    record: &ZoneChromeRecord,
+    completed: bool,
+    bookmarked: bool,
+    colors: &crate::config::SemanticColors,
+) -> gtk4::gdk::RGBA {
+    if !completed && bookmarked {
+        return colors.warning;
+    }
+    if record.is_background {
+        return colors.info;
+    }
+    match record.exit_code {
+        Some(0) => colors.success,
+        Some(code) if jterm_core::exit_status::interrupt_signal(code).is_some() => colors.warning,
+        Some(_) => colors.error,
+        None => colors.warning,
+    }
+}
+
+pub(super) fn badge_font_family(config: &super::Config) -> String {
+    let desc = crate::font::terminal_font_description(&config.font_desc, config);
+    desc.family()
+        .and_then(|families| {
+            families
+                .split(',')
+                .map(str::trim)
+                .find(|family| !family.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "Monospace".to_owned())
+}
+
+fn badge_blank_check_start_col(start_col: i64) -> i64 {
+    // Include the left neighbour so a wide continuation cell cannot make a
+    // badge overlap a visible glyph body.
+    start_col.saturating_sub(1).max(0)
+}
+
+fn rounded_rect_path(
+    cr: &gtk4::cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    radius: f64,
+) {
+    let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+    let pi = std::f64::consts::PI;
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -pi * 0.5, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, pi * 0.5);
+    cr.arc(x + r, y + h - r, r, pi * 0.5, pi);
+    cr.arc(x + r, y + r, r, pi, pi * 1.5);
+    cr.close_path();
+}
+
+#[derive(Clone, Copy)]
+struct BadgeLayout {
+    width: i32,
+    content_x: f64,
+    cell_width: f64,
+    cell_height: f64,
+    columns: i64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_badge(
+    cr: &gtk4::cairo::Context,
+    geometry: BadgeLayout,
+    y: f64,
+    font_family: &str,
+    colors: &crate::config::SemanticColors,
+    record: &ZoneChromeRecord,
+    completed: bool,
+    bookmarked: bool,
+    blank_from: impl FnOnce(i64) -> bool,
+) {
+    let Some(badge) = record.pill_badge(completed, bookmarked) else {
+        return;
+    };
+    let BadgeLayout {
+        width,
+        content_x,
+        cell_width,
+        cell_height,
+        columns,
+    } = geometry;
+    cr.select_font_face(
+        font_family,
+        gtk4::cairo::FontSlant::Normal,
+        gtk4::cairo::FontWeight::Bold,
+    );
+    cr.set_font_size((cell_height * 0.62).clamp(8.5, 13.0));
+    let Ok(extents) = cr.text_extents(&badge) else {
+        return;
+    };
+    let badge_width = extents.width() + BADGE_PAD_X * 2.0;
+    let badge_height = (extents.height() + BADGE_PAD_Y * 2.0).min((cell_height - 1.0).max(1.0));
+    let badge_x = (f64::from(width) - badge_width - 8.0).max(content_x + cell_width);
+    let start_col = (((badge_x - content_x) / cell_width).floor() as i64).clamp(0, columns);
+    if !blank_from(badge_blank_check_start_col(start_col)) {
+        return;
+    }
+
+    let badge_y = y + (cell_height - badge_height) / 2.0;
+    let color = zone_badge_color(record, completed, bookmarked, colors);
+    let radius = (badge_height * 0.45).min(BADGE_CORNER_RADIUS);
+
+    rounded_rect_path(
+        cr,
+        badge_x + 0.5,
+        badge_y + 0.5,
+        (badge_width - 1.0).max(1.0),
+        (badge_height - 1.0).max(1.0),
+        radius,
+    );
+    cr.set_source_rgba(
+        f64::from(color.red()),
+        f64::from(color.green()),
+        f64::from(color.blue()),
+        0.16,
+    );
+    let _ = cr.fill_preserve();
+    cr.set_source_rgba(
+        f64::from(color.red()),
+        f64::from(color.green()),
+        f64::from(color.blue()),
+        0.42,
+    );
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    cr.set_source_rgba(
+        f64::from(color.red()),
+        f64::from(color.green()),
+        f64::from(color.blue()),
+        0.96,
+    );
+    cr.move_to(
+        badge_x + BADGE_PAD_X - extents.x_bearing(),
+        badge_y + (badge_height - extents.height()) / 2.0 - extents.y_bearing(),
+    );
+    let _ = cr.show_text(&badge);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_zone_row_band(
+    cr: &gtk4::cairo::Context,
+    x_gutter: f64,
+    row_y: f64,
+    width: i32,
+    cell_height: f64,
+    is_head: bool,
+    tone: ZoneChromeTone,
+    colors: &crate::config::SemanticColors,
+) {
+    let band_width = (f64::from(width) - x_gutter).max(0.0);
+    if tone == ZoneChromeTone::Selected && band_width > 0.0 {
+        let accent = colors.accent;
+        cr.set_source_rgba(
+            f64::from(accent.red()),
+            f64::from(accent.green()),
+            f64::from(accent.blue()),
+            0.085,
+        );
+        cr.rectangle(x_gutter, row_y, band_width, cell_height + 0.5);
+        let _ = cr.fill();
+    }
+    let (rail_color, rail_alpha, rail_width) = zone_rail_style(tone, colors);
+    cr.set_source_rgba(
+        f64::from(rail_color.red()),
+        f64::from(rail_color.green()),
+        f64::from(rail_color.blue()),
+        rail_alpha,
+    );
+    cr.rectangle(x_gutter, row_y, rail_width, cell_height + 0.5);
+    let _ = cr.fill();
+
+    if is_head && band_width > 0.0 {
+        let (div_color, div_alpha) = zone_divider_style(tone, colors);
+        cr.set_source_rgba(
+            f64::from(div_color.red()),
+            f64::from(div_color.green()),
+            f64::from(div_color.blue()),
+            div_alpha,
+        );
+        cr.rectangle(x_gutter, row_y, band_width, 1.0);
+        let _ = cr.fill();
+    }
 }
 
 /// Marker authority for one pane. Records/history do not own this lifetime.
 #[derive(Debug)]
 pub(super) struct ZoneChromeAuthority {
+    #[cfg_attr(not(any(test, forge_legacy_renderer)), allow(dead_code))]
     nonce: Option<[u8; 16]>,
     active: VecDeque<ZoneChromeRecord>,
     order_by_id: HashMap<u64, usize>,
@@ -147,10 +481,12 @@ pub(super) struct ZoneChromeAuthority {
     max_seen_id: Option<u64>,
     retirement_generation: u64,
     completed: HashSet<u64>,
+    #[cfg(any(test, forge_legacy_renderer))]
     row_spans: HashMap<u64, ZoneRowSpan>,
     /// Trusted head rows ordered independently of lifecycle id. This is the
     /// bounded predecessor index used when a viewport starts in the middle of
     /// a long zone; drawing must never scan history to rediscover that head.
+    #[cfg(any(test, forge_legacy_renderer))]
     heads_by_row: BTreeMap<(u64, i64), u64>,
     /// Set when bounded-ring capacity makes row survival unknowable until the
     /// next exact marker calibration supplies the retained floor.
@@ -166,7 +502,9 @@ impl ZoneChromeAuthority {
             max_seen_id: None,
             retirement_generation: 0,
             completed: HashSet::new(),
+            #[cfg(any(test, forge_legacy_renderer))]
             row_spans: HashMap::new(),
+            #[cfg(any(test, forge_legacy_renderer))]
             heads_by_row: BTreeMap::new(),
             eviction_quarantine: false,
         }
@@ -230,6 +568,7 @@ impl ZoneChromeAuthority {
             .collect();
         for id in retired {
             self.completed.remove(id);
+            #[cfg(any(test, forge_legacy_renderer))]
             self.remove_row_span(*id);
         }
         self.retirement_generation = self.retirement_generation.wrapping_add(1);
@@ -257,28 +596,33 @@ impl ZoneChromeAuthority {
 
     #[allow(dead_code)]
     pub(super) fn clear(&mut self) {
-        let had_authority = !self.active.is_empty()
-            || !self.order_by_id.is_empty()
-            || !self.completed.is_empty()
-            || !self.row_spans.is_empty()
-            || !self.heads_by_row.is_empty();
+        let had_authority =
+            !self.active.is_empty() || !self.order_by_id.is_empty() || !self.completed.is_empty();
+        #[cfg(any(test, forge_legacy_renderer))]
+        let had_authority =
+            had_authority || !self.row_spans.is_empty() || !self.heads_by_row.is_empty();
         self.active.clear();
         self.order_by_id.clear();
         self.completed.clear();
-        self.row_spans.clear();
-        self.heads_by_row.clear();
+        #[cfg(any(test, forge_legacy_renderer))]
+        {
+            self.row_spans.clear();
+            self.heads_by_row.clear();
+        }
         self.eviction_quarantine = false;
         if had_authority {
             self.retirement_generation = self.retirement_generation.wrapping_add(1);
         }
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     fn remove_row_span(&mut self, id: u64) {
         if let Some(span) = self.row_spans.remove(&id) {
             self.heads_by_row.remove(&(span.row_epoch, span.head));
         }
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     fn head_matches(&self, id: u64, row_epoch: u64, row: i64) -> bool {
         self.order_by_id.contains_key(&id)
             && self
@@ -287,6 +631,7 @@ impl ZoneChromeAuthority {
                 .is_some_and(|span| span.row_epoch == row_epoch && span.head == row)
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     fn observe_head(&mut self, id: u64, row_epoch: u64, row: i64) {
         if !self.order_by_id.contains_key(&id) {
             return;
@@ -332,6 +677,7 @@ impl ZoneChromeAuthority {
         );
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     fn zone_containing_row(&self, row_epoch: u64, row: i64) -> Option<u64> {
         let (&(epoch, head), &id) = self.heads_by_row.range(..=(row_epoch, row)).next_back()?;
         if epoch != row_epoch || !self.order_by_id.contains_key(&id) {
@@ -348,6 +694,7 @@ impl ZoneChromeAuthority {
         }
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     fn retire_completed_before(&mut self, row_epoch: u64, cutoff: i64) -> Vec<u64> {
         let retired = self
             .active
@@ -365,10 +712,12 @@ impl ZoneChromeAuthority {
         retired
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     fn retire_heads_before(&mut self, row_epoch: u64, retained_floor: i64) -> Vec<u64> {
         self.retire_heads_before_except(row_epoch, retained_floor, None)
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     fn retire_heads_before_except(
         &mut self,
         row_epoch: u64,
@@ -398,6 +747,7 @@ impl ZoneChromeAuthority {
         self.eviction_quarantine = true;
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     fn reconcile_calibrated_floor(&mut self, row_epoch: u64, retained_floor: i64) -> Vec<u64> {
         let quarantined = self.eviction_quarantine;
         let retired = self
@@ -436,6 +786,7 @@ impl ZoneChromeAuthority {
         self.completed.contains(&id)
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     fn order(&self, id: u64) -> Option<usize> {
         self.order_by_id.get(&id).copied()
     }
@@ -443,6 +794,7 @@ impl ZoneChromeAuthority {
     /// The zone's trusted head span, only while the id itself still holds
     /// marker authority. Retirement removes both together, so a stale span
     /// can never answer for a retired id.
+    #[cfg(any(test, forge_legacy_renderer))]
     fn trusted_span(&self, id: u64) -> Option<ZoneRowSpan> {
         self.order_by_id.contains_key(&id).then_some(())?;
         self.row_spans.get(&id).copied()
@@ -452,6 +804,7 @@ impl ZoneChromeAuthority {
 /// Parse only the one canonical spelling emitted by `ZoneMarkerInjector`.
 /// Uppercase/non-hex nonces, leading-zero ids, suffixes and alternate URI
 /// spellings all fail closed before the authority lookup.
+#[cfg(any(test, forge_legacy_renderer))]
 fn parse_canonical_zone_uri(uri: &str) -> Option<([u8; 16], u64)> {
     let rest = uri.strip_prefix(URI_PREFIX)?;
     let bytes = rest.as_bytes();
@@ -475,6 +828,7 @@ fn parse_canonical_zone_uri(uri: &str) -> Option<([u8; 16], u64)> {
     Some((nonce, id_text.parse().ok()?))
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 fn lowercase_hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -483,6 +837,7 @@ fn lowercase_hex_value(byte: u8) -> Option<u8> {
     }
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ScanLayoutKey {
     columns: i64,
@@ -495,6 +850,7 @@ struct ScanLayoutKey {
 /// the adjustment can live in a different coordinate space, and a prompt
 /// cursor need not occupy the grid's physical last row. A canonical marker
 /// probe ties one visible adjustment row to its pre-feed ring-row anchor.
+#[cfg(any(test, forge_legacy_renderer))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ViewportProjection {
     /// `ring row - adjustment row`, proven by a canonical visible marker.
@@ -507,12 +863,14 @@ pub(super) struct ViewportProjection {
 /// exposes no authority mutation: a visible nonce marker plus this current
 /// epoch is the only way an image may refresh its absolute row span after
 /// rewrap/reset invalidated the old coordinates.
+#[cfg(any(test, forge_legacy_renderer))]
 #[derive(Clone)]
 pub(super) struct ImageRowProjection {
     projection: Rc<Cell<Option<ViewportProjection>>>,
     row_epoch: Rc<Cell<u64>>,
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 impl ImageRowProjection {
     pub(super) fn ring_row_at_probe_band(
         &self,
@@ -528,6 +886,7 @@ impl ImageRowProjection {
     }
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 #[allow(clippy::too_many_arguments)] // each scalar is an independently fail-closed proof input
 fn projection_from_calibration_anchor<'a>(
     anchor: CalibrationAnchor,
@@ -588,6 +947,7 @@ fn projection_from_calibration_anchor<'a>(
     })
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 #[derive(Default, Debug)]
 struct KnownHeadCache {
     layout: Option<ScanLayoutKey>,
@@ -595,6 +955,7 @@ struct KnownHeadCache {
     heads: BTreeMap<i64, u64>,
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 impl KnownHeadCache {
     fn prepare(&mut self, layout: ScanLayoutKey, authority: &ZoneChromeAuthority) {
         if self.layout != Some(layout) {
@@ -610,6 +971,7 @@ impl KnownHeadCache {
     }
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct VisibleZoneLine {
     visible_row: usize,
@@ -622,6 +984,7 @@ struct VisibleZoneLine {
 /// plus at most one bounded widening query per zone whose first row starts
 /// past column 0. No history-sized fallback or retry is permitted on the
 /// drawing path.
+#[cfg(any(test, forge_legacy_renderer))]
 fn scan_visible_rows<'a>(
     layout: ScanLayoutKey,
     top_absolute_row: i64,
@@ -644,6 +1007,7 @@ fn scan_visible_rows<'a>(
 /// for the row immediately above an observed transition, and only when that
 /// row's own column-0 probe found nothing — at most one extra query per new
 /// zone in steady state.
+#[cfg(any(test, forge_legacy_renderer))]
 fn scan_visible_rows_with<'a>(
     layout: ScanLayoutKey,
     top_absolute_row: i64,
@@ -762,25 +1126,30 @@ fn scan_visible_rows_with<'a>(
     result
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 fn badge_lands_on_blank_cells(row_tail: &str) -> bool {
     row_tail
         .chars()
         .all(|character| matches!(character, ' ' | '\t' | '\r' | '\n'))
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
+#[allow(dead_code)]
 fn badge_probe_start_col(start_col: i64) -> i64 {
     // VTE may expose the second cell of a wide glyph as an empty range when a
     // query begins on that continuation cell. Include its left neighbour and
     // accept the harmless false-negative for an adjacent narrow glyph rather
     // than painting over terminal content.
-    start_col.saturating_sub(1).max(0)
+    badge_blank_check_start_col(start_col)
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 fn finite_floor_i64(value: f64) -> Option<i64> {
     (value.is_finite() && value >= i64::MIN as f64 && value <= i64::MAX as f64)
         .then(|| value.floor() as i64)
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 fn finite_ceil_i64(value: f64) -> Option<i64> {
     (value.is_finite() && value >= i64::MIN as f64 && value <= i64::MAX as f64)
         .then(|| value.ceil() as i64)
@@ -789,6 +1158,7 @@ fn finite_ceil_i64(value: f64) -> Option<i64> {
 /// Pixel shift VTE applies for fractional fallback scrolling. Rounding at the
 /// pixel boundary mirrors VTE; flooring the row-valued adjustment directly
 /// picks the wrong cell whenever more than half a row is exposed.
+#[cfg(any(test, forge_legacy_renderer))]
 pub(super) fn scroll_shift_px(adjustment_value: f64, cell_height_px: i64) -> Option<i64> {
     if !adjustment_value.is_finite() || adjustment_value < 0.0 || cell_height_px <= 0 {
         return None;
@@ -802,6 +1172,7 @@ pub(super) fn scroll_shift_px(adjustment_value: f64, cell_height_px: i64) -> Opt
 ///
 /// The doubled integer formula retains the half-cell centre without floating
 /// drift and works for odd cell heights as well as even ones.
+#[cfg(any(test, forge_legacy_renderer))]
 pub(super) fn adjustment_row_at_probe_band(
     adjustment_value: f64,
     band: i64,
@@ -817,6 +1188,7 @@ pub(super) fn adjustment_row_at_probe_band(
     i64::try_from(row).ok()
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 pub(super) fn adjustment_row_y_px(
     adjustment_row: i64,
     adjustment_value: f64,
@@ -829,6 +1201,7 @@ pub(super) fn adjustment_row_y_px(
     i64::try_from(y).ok().map(|y| y as f64)
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 fn invalidate_row_projection(
     projection: &Cell<Option<ViewportProjection>>,
     calibration_anchor: &Cell<Option<CalibrationAnchor>>,
@@ -841,6 +1214,7 @@ fn invalidate_row_projection(
     *cache.borrow_mut() = KnownHeadCache::default();
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct TrustedRingBounds {
     pub(super) row_epoch: u64,
@@ -852,14 +1226,17 @@ pub(super) struct TrustedRingBounds {
 /// Exact retained-row floor proved by the same projection logic that owns
 /// chrome authority. Satellite layers (Kitty images) may retire only complete
 /// spans below this boundary; surface visibility is not retention evidence.
+#[cfg(any(test, forge_legacy_renderer))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RetainedFloorProof {
     pub(super) row_epoch: u64,
     pub(super) retained_floor: i64,
 }
 
-type RetainedFloorObserver = Rc<dyn Fn(RetainedFloorProof)>;
+#[cfg(any(test, forge_legacy_renderer))]
+pub(super) type RetainedFloorObserver = Rc<dyn Fn(RetainedFloorProof)>;
 
+#[cfg(any(test, forge_legacy_renderer))]
 fn trusted_ring_bounds_from(
     projection: ViewportProjection,
     lower: f64,
@@ -889,6 +1266,7 @@ fn trusted_ring_bounds_from(
 /// ring bounds derived from it, and the zone's recorded head — and the head
 /// must lie inside the retained ring. Any doubt is `None`: a record jump is
 /// exact or it does not happen.
+#[cfg(any(test, forge_legacy_renderer))]
 #[allow(clippy::too_many_arguments)] // keep every projection/bounds proof explicit at call sites
 fn proven_zone_scroll_value_from(
     projection: ViewportProjection,
@@ -916,6 +1294,7 @@ fn proven_zone_scroll_value_from(
     Some((adjustment_row as f64).clamp(lower, max_value))
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProjectionDrift {
     Stable,
@@ -932,11 +1311,13 @@ enum ProjectionDrift {
     Invalidate,
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 fn adjustment_may_be_at_scrollback_capacity(upper: f64, scrollback_lines: i64) -> Option<bool> {
     let upper = finite_ceil_i64(upper)?;
     Some(scrollback_lines >= 0 && upper >= scrollback_lines)
 }
 
+#[cfg(any(test, forge_legacy_renderer))]
 fn projection_drift_after_contents(
     projection: ViewportProjection,
     cursor_row: i64,
@@ -983,18 +1364,25 @@ fn projection_drift_after_contents(
 pub(super) struct UnifiedChrome {
     surface: gtk4::DrawingArea,
     authority: Rc<RefCell<ZoneChromeAuthority>>,
+    #[cfg(any(test, forge_legacy_renderer))]
     projection: Rc<Cell<Option<ViewportProjection>>>,
+    #[cfg(any(test, forge_legacy_renderer))]
     calibration_anchor: Rc<Cell<Option<CalibrationAnchor>>>,
+    #[cfg(any(test, forge_legacy_renderer))]
     row_epoch: Rc<Cell<u64>>,
+    #[cfg(any(test, forge_legacy_renderer))]
     cache: Rc<RefCell<KnownHeadCache>>,
+    #[cfg(any(test, forge_legacy_renderer))]
     retained_floor_observer: RetainedFloorObserver,
 }
 
 impl UnifiedChrome {
+    #[cfg(any(test, forge_legacy_renderer))]
     pub(super) fn row_epoch(&self) -> u64 {
         self.row_epoch.get()
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     pub(super) fn image_row_projection(&self) -> ImageRowProjection {
         ImageRowProjection {
             projection: self.projection.clone(),
@@ -1002,11 +1390,148 @@ impl UnifiedChrome {
         }
     }
 
+    #[cfg(forge_shared_terminal)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn for_shared(
+        surface: &gtk4::DrawingArea,
+        authority: Rc<RefCell<ZoneChromeAuthority>>,
+        config: Rc<RefCell<super::Config>>,
+        bookmarks: super::SharedBookmarks,
+        navigated_record_id: Rc<Cell<Option<u64>>>,
+        #[cfg(any(test, forge_legacy_renderer))] retained_floor_observer: RetainedFloorObserver,
+        shared: &Rc<super::shared_active::SharedActiveTerminal>,
+    ) -> Self {
+        #[cfg(any(test, forge_legacy_renderer))]
+        let cache = Rc::new(RefCell::new(KnownHeadCache::default()));
+        #[cfg(any(test, forge_legacy_renderer))]
+        let projection: Rc<Cell<Option<ViewportProjection>>> = Rc::new(Cell::new(None));
+        #[cfg(any(test, forge_legacy_renderer))]
+        let calibration_anchor: Rc<Cell<Option<CalibrationAnchor>>> = Rc::new(Cell::new(None));
+        #[cfg(any(test, forge_legacy_renderer))]
+        let row_epoch = Rc::new(Cell::new(1_u64));
+        let chrome = Self {
+            surface: surface.clone(),
+            authority,
+            #[cfg(any(test, forge_legacy_renderer))]
+            projection,
+            #[cfg(any(test, forge_legacy_renderer))]
+            calibration_anchor,
+            #[cfg(any(test, forge_legacy_renderer))]
+            row_epoch,
+            #[cfg(any(test, forge_legacy_renderer))]
+            cache,
+            #[cfg(any(test, forge_legacy_renderer))]
+            retained_floor_observer,
+        };
+        chrome.connect_shared(shared, config, bookmarks, navigated_record_id);
+        chrome
+    }
+
+    #[cfg(forge_shared_terminal)]
+    fn connect_shared(
+        &self,
+        terminal: &Rc<super::shared_active::SharedActiveTerminal>,
+        config: Rc<RefCell<super::Config>>,
+        bookmarks: super::SharedBookmarks,
+        navigated_record_id: Rc<Cell<Option<u64>>>,
+    ) {
+        let surface = self.surface.downgrade();
+        let transcript = terminal
+            .transcript()
+            .expect("Unified terminal owns the transcript");
+        assert!(transcript.on_painted(move || {
+            if let Some(surface) = surface.upgrade() {
+                surface.queue_draw();
+            }
+        }));
+        let terminal = Rc::downgrade(terminal);
+        let records = self.authority.clone();
+        self.surface
+            .set_draw_func(move |surface, cr, width, height| {
+                if width <= 0 || height <= 0 {
+                    return;
+                }
+                let Some(terminal) = terminal.upgrade() else {
+                    return;
+                };
+                let Some(origin) = terminal
+                    .screen()
+                    .compute_point(surface, &gtk4::graphene::Point::new(0.0, 0.0))
+                else {
+                    return;
+                };
+                let (left, top, cw, ch) = terminal.cell_metrics();
+                let x = f64::from(origin.x()) + f64::from(left);
+                let y = f64::from(origin.y()) + f64::from(top);
+                let ch = f64::from(ch.max(1));
+                let x_gutter = (x - SELECTED_GUTTER_WIDTH - 1.5).max(1.0);
+                let (colors, font_family) = {
+                    let cfg = config.borrow();
+                    (cfg.semantic_colors(), badge_font_family(&cfg))
+                };
+                let selected_id = navigated_record_id.get();
+                let bookmarks = bookmarks.borrow();
+                let records = records.borrow();
+                let geometry = BadgeLayout {
+                    width,
+                    content_x: x,
+                    cell_width: f64::from(cw.max(1)),
+                    cell_height: ch,
+                    columns: i64::from(terminal.grid_size().0),
+                };
+                let Some(transcript) = terminal.transcript() else {
+                    return;
+                };
+                for row in transcript.painted_zone_rows() {
+                    let row_y = y + row.row as f64 * ch;
+                    if row_y >= f64::from(height) || row_y + ch <= 0.0 {
+                        continue;
+                    }
+                    let Some(record) = records.record(row.id) else {
+                        continue;
+                    };
+                    let completed = row.completed && records.is_completed(row.id);
+                    let selected = selected_id == Some(row.id);
+                    let tone = zone_rail_tone(record, completed, selected);
+                    paint_zone_row_band(cr, x_gutter, row_y, width, ch, row.heading, tone, &colors);
+                    if !row.heading {
+                        continue;
+                    }
+                    let bookmarked = bookmarks.contains(row.id);
+                    if completed || bookmarked {
+                        paint_badge(
+                            cr,
+                            geometry,
+                            row_y,
+                            &font_family,
+                            &colors,
+                            record,
+                            completed,
+                            bookmarked,
+                            |start| row.blank_tail.is_some_and(|clear| clear as i64 <= start),
+                        );
+                    }
+                }
+            });
+    }
+
+    #[cfg(forge_shared_terminal)]
+    pub(super) fn begin_shared_zone(&self, id: u64, limit: usize) {
+        let mut authority = self.authority.borrow_mut();
+        authority.begin_zone(id);
+        authority.enforce_limit(limit);
+        self.surface.queue_draw();
+    }
+
+    #[cfg(any(test, forge_legacy_renderer))]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         terminal: &Terminal,
         surface: &gtk4::DrawingArea,
         authority: Rc<RefCell<ZoneChromeAuthority>>,
         config: Rc<RefCell<super::Config>>,
+        bookmarks: super::SharedBookmarks,
+        navigated_record_id: Rc<Cell<Option<u64>>>,
         retained_floor_observer: RetainedFloorObserver,
     ) -> Self {
         let cache = Rc::new(RefCell::new(KnownHeadCache::default()));
@@ -1016,6 +1541,8 @@ impl UnifiedChrome {
         let terminal_for_draw = terminal.clone();
         let authority_for_draw = authority.clone();
         let config_for_draw = config;
+        let bookmarks_for_draw = bookmarks;
+        let navigated_for_draw = navigated_record_id;
         let cache_for_draw = cache.clone();
         let projection_for_draw = projection.clone();
         let calibration_anchor_for_draw = calibration_anchor.clone();
@@ -1137,32 +1664,21 @@ impl UnifiedChrome {
                 return;
             }
 
-            let colors = config_for_draw.borrow().semantic_colors();
-            let accent = colors.accent;
-            cr.set_source_rgba(
-                f64::from(accent.red()),
-                f64::from(accent.green()),
-                f64::from(accent.blue()),
-                0.72,
-            );
+            let (colors, font_family) = {
+                let cfg = config_for_draw.borrow();
+                (cfg.semantic_colors(), badge_font_family(&cfg))
+            };
+            let selected_id = navigated_for_draw.get();
+            let bookmarks = bookmarks_for_draw.borrow();
+            let x_gutter = content_x + GUTTER_X;
+            let geometry = BadgeLayout {
+                width,
+                content_x,
+                cell_width,
+                cell_height,
+                columns,
+            };
             for line in &lines {
-                let Some(adjustment_row) = line.absolute_row.checked_sub(projection.row_offset)
-                else {
-                    continue;
-                };
-                let Some(row_y) = adjustment_row_y_px(
-                    adjustment_row,
-                    adjustment.value(),
-                    terminal_for_draw.char_height().max(1),
-                ) else {
-                    continue;
-                };
-                let y = content_y + row_y;
-                cr.rectangle(content_x + GUTTER_X, y, GUTTER_WIDTH, cell_height + 0.5);
-            }
-            let _ = cr.fill();
-
-            for line in lines.iter().filter(|line| line.is_head) {
                 let Some(record) = authority.record(line.zone_id) else {
                     continue;
                 };
@@ -1178,90 +1694,43 @@ impl UnifiedChrome {
                     continue;
                 };
                 let y = content_y + row_y;
-                cr.set_source_rgba(
-                    f64::from(accent.red()),
-                    f64::from(accent.green()),
-                    f64::from(accent.blue()),
-                    0.45,
-                );
-                cr.rectangle(
-                    content_x + GUTTER_X,
-                    y,
-                    (f64::from(width) - content_x).max(0.0),
-                    1.0,
-                );
-                let _ = cr.fill();
+                let completed = authority.is_completed(line.zone_id);
+                let selected = selected_id == Some(line.zone_id);
+                let tone = zone_rail_tone(record, completed, selected);
+                paint_zone_row_band(cr, x_gutter, y, width, cell_height, line.is_head, tone, &colors);
 
+                if !line.is_head {
+                    continue;
+                }
+                let bookmarked = bookmarks.contains(line.zone_id);
                 // The open prompt participates in gutter/separator geometry,
                 // but has no outcome yet and must not render a fabricated
                 // `exit:?` badge.
-                if !authority.is_completed(line.zone_id) {
+                if !completed && !bookmarked {
                     continue;
                 }
-
-                let badge = record.badge();
-                cr.select_font_face(
-                    "sans-serif",
-                    gtk4::cairo::FontSlant::Normal,
-                    gtk4::cairo::FontWeight::Bold,
+                paint_badge(
+                    cr,
+                    geometry,
+                    y,
+                    &font_family,
+                    &colors,
+                    record,
+                    completed,
+                    bookmarked,
+                    |start_col| {
+                        terminal_for_draw
+                            .text_range_format(
+                                vte4::Format::Text,
+                                line.absolute_row,
+                                start_col,
+                                line.absolute_row,
+                                columns,
+                            )
+                            .0
+                            .is_some_and(|row_tail| badge_lands_on_blank_cells(row_tail.as_str()))
+                    },
                 );
-                cr.set_font_size((cell_height * 0.62).clamp(8.0, 13.0));
-                let Ok(extents) = cr.text_extents(&badge) else {
-                    continue;
-                };
-                let badge_width = extents.width() + BADGE_PAD_X * 2.0;
-                let badge_height = (extents.height() + BADGE_PAD_Y * 2.0).min(cell_height - 1.0);
-                let badge_x = (f64::from(width) - badge_width - 6.0).max(content_x + cell_width);
-                let start_col =
-                    (((badge_x - content_x) / cell_width).floor() as i64).clamp(0, columns);
-                let probe_start_col = badge_probe_start_col(start_col);
-                let row_tail = terminal_for_draw
-                    .text_range_format(
-                        vte4::Format::Text,
-                        line.absolute_row,
-                        probe_start_col,
-                        line.absolute_row,
-                        columns,
-                    )
-                    .0;
-                let Some(row_tail) = row_tail else {
-                    // An unavailable range (including a wide-cell boundary
-                    // VTE cannot represent) is unknown, never blank.
-                    continue;
-                };
-                if !badge_lands_on_blank_cells(row_tail.as_str()) {
-                    continue;
-                }
-
-                let badge_y = y + (cell_height - badge_height) / 2.0;
-                let color = if record.is_background {
-                    colors.info
-                } else {
-                    match record.exit_code {
-                        Some(0) => colors.success,
-                        Some(_) => colors.error,
-                        None => colors.warning,
-                    }
-                };
-                cr.set_source_rgba(
-                    f64::from(color.red()),
-                    f64::from(color.green()),
-                    f64::from(color.blue()),
-                    0.20,
-                );
-                cr.rectangle(badge_x, badge_y, badge_width, badge_height);
-                let _ = cr.fill();
-                cr.set_source_rgba(
-                    f64::from(color.red()),
-                    f64::from(color.green()),
-                    f64::from(color.blue()),
-                    1.0,
-                );
-                cr.move_to(
-                    badge_x + BADGE_PAD_X - extents.x_bearing(),
-                    badge_y + (badge_height - extents.height()) / 2.0 - extents.y_bearing(),
-                );
-                let _ = cr.show_text(&badge);
             }
         });
 
@@ -1458,11 +1927,17 @@ impl UnifiedChrome {
         }
     }
 
+    #[allow(dead_code)]
+    pub(super) fn queue_draw(&self) {
+        self.surface.queue_draw();
+    }
+
     pub(super) fn record_completed(&self, record: ZoneChromeRecord) {
         self.authority.borrow_mut().record_completed(record);
         self.surface.queue_draw();
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     pub(super) fn begin_zone(&self, id: u64, terminal: &Terminal) {
         let authoritative = {
             let mut authority = self.authority.borrow_mut();
@@ -1496,6 +1971,7 @@ impl UnifiedChrome {
 
     pub(super) fn clear_authority(&self) {
         self.authority.borrow_mut().clear();
+        #[cfg(any(test, forge_legacy_renderer))]
         invalidate_row_projection(
             &self.projection,
             &self.calibration_anchor,
@@ -1505,6 +1981,7 @@ impl UnifiedChrome {
         self.surface.queue_draw();
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     pub(super) fn erase_scrollback(&self, terminal: &Terminal) {
         self.authority.borrow_mut().quarantine_eviction_drift();
         let Some(projection) = self.projection.get() else {
@@ -1563,6 +2040,7 @@ impl UnifiedChrome {
 
     pub(super) fn erase_display(&self) {
         self.authority.borrow_mut().quarantine_eviction_drift();
+        #[cfg(any(test, forge_legacy_renderer))]
         invalidate_row_projection(
             &self.projection,
             &self.calibration_anchor,
@@ -1572,6 +2050,7 @@ impl UnifiedChrome {
         self.surface.queue_draw();
     }
 
+    #[cfg(any(test, forge_legacy_renderer))]
     #[allow(dead_code)]
     pub(super) fn trusted_ring_bounds(&self, terminal: &Terminal) -> Option<TrustedRingBounds> {
         let projection = self.projection.get()?;
@@ -1590,6 +2069,7 @@ impl UnifiedChrome {
     /// when any link in the proof chain (projection epoch, ring bounds, the
     /// zone's recorded span, retention of the head row) is missing. The
     /// caller must treat `None` as "no exact location", never guess one.
+    #[cfg(any(test, forge_legacy_renderer))]
     pub(super) fn proven_zone_scroll_value(
         &self,
         terminal: &Terminal,
@@ -1613,6 +2093,7 @@ impl UnifiedChrome {
     pub(super) fn set_alt_screen(&self, alt_screen: bool) {
         self.surface.set_visible(!alt_screen);
         if alt_screen {
+            #[cfg(any(test, forge_legacy_renderer))]
             invalidate_row_projection(
                 &self.projection,
                 &self.calibration_anchor,

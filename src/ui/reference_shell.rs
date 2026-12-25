@@ -2099,7 +2099,10 @@ pub(crate) fn install(
         footer.append(&controls_frame);
         footer.set_visible(false);
         center.append(&footer);
-        if ui.config.borrow().terminal_mode == TerminalMode::Block {
+        if matches!(
+            ui.config.borrow().terminal_mode,
+            TerminalMode::Block | TerminalMode::Unified
+        ) {
             center.add_css_class("reference-developer-active");
             if let Some(header) =
                 widget_with_class_any(center.upcast_ref(), "reference-canvas-header")
@@ -3189,7 +3192,7 @@ pub(crate) fn install(
             }
         }
         if let Some(center) = ui.ai_paned.start_child() {
-            if mode == TerminalMode::Block {
+            if matches!(mode, TerminalMode::Block | TerminalMode::Unified) {
                 center.add_css_class("reference-developer-active");
             } else {
                 center.remove_css_class("reference-developer-active");

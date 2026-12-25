@@ -609,7 +609,7 @@ impl BlockOutcome {
     /// code stays in the text: a script that exits 130 on its own is
     /// classified as interrupted here, and the number is how the user tells
     /// the two apart.
-    fn interrupted_badge(code: i32) -> (String, String) {
+    pub(super) fn interrupted_badge(code: i32) -> (String, String) {
         if jterm_core::exit_status::is_job_stop(code) {
             let signal = Self::interrupt_signal(code).unwrap_or("a stop signal");
             return (
@@ -5382,7 +5382,6 @@ pub(crate) struct ActiveBlock {
     pub(crate) unified_image_surface: gtk4::Fixed,
     /// Pass-through, non-measuring chrome overlay used only by Unified mode.
     /// It exists (hidden) in Block mode so the widget tree stays mode-neutral.
-    #[cfg(any(test, forge_legacy_renderer))]
     pub(crate) unified_chrome_surface: gtk4::DrawingArea,
     /// Scrolls the live terminal's own buffer from a gutter at the card edge.
     /// The gutter is reserved before scrollback exists to keep the PTY grid stable.
@@ -5573,7 +5572,6 @@ impl ActiveBlock {
         vte_overlay.set_measure_overlay(&live_organism_surface, false);
         vte_overlay.set_clip_overlay(&live_organism_surface, true);
 
-        #[cfg(any(test, forge_legacy_renderer))]
         let unified_chrome_surface = {
             let unified_chrome_surface = gtk4::DrawingArea::new();
             unified_chrome_surface.set_hexpand(true);
@@ -5597,7 +5595,11 @@ impl ActiveBlock {
         };
         let live_scrollbar = gtk4::Scrollbar::new(Orientation::Vertical, adjustment.as_ref());
         live_scrollbar.add_css_class("block-output-scrollbar");
-        live_scrollbar.set_tooltip_text(Some("Scroll within the running output"));
+        live_scrollbar.set_tooltip_text(Some(if config.terminal_mode.is_unified() {
+            "Scroll terminal history"
+        } else {
+            "Scroll within the running output"
+        }));
         live_scrollbar.set_halign(gtk4::Align::End);
         live_scrollbar.set_visible(false);
         #[cfg(forge_shared_terminal)]
@@ -5702,7 +5704,6 @@ impl ActiveBlock {
             live_organism_surface,
             #[cfg(any(test, forge_legacy_renderer))]
             unified_image_surface,
-            #[cfg(any(test, forge_legacy_renderer))]
             unified_chrome_surface,
             live_scrollbar,
             live_organism_visible: Cell::new(false),

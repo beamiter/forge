@@ -723,7 +723,7 @@ impl SharedPane {
         font
     }
 
-    fn shell_theme(config: &Config, scale: f64) -> Theme {
+    pub(crate) fn shell_theme(config: &Config, scale: f64) -> Theme {
         Theme {
             background: crate::block_view::WallpaperLayer::shell_background(
                 config.background,

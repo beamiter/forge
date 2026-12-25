@@ -1387,17 +1387,66 @@ pub(crate) fn block_css(config: &Config) -> String {
             background-color: rgba({acc_r},{acc_g},{acc_b},0.18);
         }}
         .unified-navigation {{
-            padding: 3px 6px;
-            border-bottom: 1px solid rgba({acc_r},{acc_g},{acc_b},0.20);
-            background-color: rgba({acc_r},{acc_g},{acc_b},0.06);
+            padding: 4px 8px;
+            min-height: 30px;
+            border-bottom: 1px solid rgba({acc_r},{acc_g},{acc_b},0.22);
+            background-color: rgba({acc_r},{acc_g},{acc_b},0.07);
+            color: {fg_hex};
         }}
         .unified-navigation button {{
-            min-width: 22px;
-            min-height: 22px;
-            padding: 2px 4px;
+            min-width: 26px;
+            min-height: 26px;
+            padding: 2px 6px;
+            border-radius: 6px;
+            color: {fg_hex};
+            background-color: transparent;
+            transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
         }}
-        .unified-navigation label {{
+        .unified-navigation button:not(:disabled):hover {{
+            background-color: rgba({acc_r},{acc_g},{acc_b},0.16);
+        }}
+        .unified-navigation button:not(:disabled):active {{
+            background-color: rgba({acc_r},{acc_g},{acc_b},0.26);
+        }}
+        .unified-navigation button:disabled {{
+            opacity: 0.42;
+        }}
+        .unified-navigation button:focus-visible {{
+            outline: 2px solid {accent};
+            outline-offset: 1px;
+        }}
+        .unified-navigation .unified-navigation-status {{
+            font-family: {font_stack};
             font-size: 0.88em;
+            color: {fg_hex};
+        }}
+        .unified-navigation button.unified-live-button.unified-live-away {{
+            padding: 2px 9px;
+            border-radius: 999px;
+            background-color: rgba({acc_r},{acc_g},{acc_b},0.16);
+            border: 1px solid rgba({acc_r},{acc_g},{acc_b},0.42);
+            color: {fg_hex};
+        }}
+        .unified-navigation button.unified-live-button.unified-live-away:hover {{
+            background-color: rgba({acc_r},{acc_g},{acc_b},0.26);
+        }}
+        .unified-navigation button.unified-live-button.unified-live-unread {{
+            padding: 2px 10px;
+            border-radius: 999px;
+            background-color: {accent};
+            border: 1px solid rgba({acc_r},{acc_g},{acc_b},0.85);
+            color: {bg_hex};
+            font-weight: 600;
+        }}
+        .unified-navigation button.unified-live-button.unified-live-unread label {{
+            color: {bg_hex};
+            font-weight: 600;
+        }}
+        .unified-navigation button.unified-live-button.unified-live-unread:hover {{
+            background-color: rgba({acc_r},{acc_g},{acc_b},0.88);
+        }}
+        .unified-navigation .unified-live-label {{
+            font-size: 0.84em;
         }}
         .jump-bottom-fab {{
             color: {bg_hex};

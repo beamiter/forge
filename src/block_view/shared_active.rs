@@ -25,6 +25,8 @@ pub(super) struct SharedActiveTerminal {
     output: Rc<ActiveTerminalOutput>,
     transcript: Option<TranscriptView<Transport>>,
     output_start: Cell<Option<TranscriptAnchor>>,
+    pending_prompt_start: Cell<Option<TranscriptAnchor>>,
+    shell_paper: Rc<Cell<Option<gtk4::gdk::RGBA>>>,
     pub(super) widget: gtk4::Widget,
     pub(super) direct_cli: bool,
     space_layout: gtk4::pango::Layout,
@@ -210,6 +212,20 @@ impl Pty for Transport {
     }
 }
 
+fn active_theme(config: &Config, mode: &TerminalMode, scale: f64) -> jterm_gtk_view::Theme {
+    if mode.is_unified() {
+        SharedPane::shell_theme(config, scale)
+    } else {
+        SharedPane::theme(config, scale)
+    }
+}
+
+fn unified_shell_paper(config: &Config, mode: &TerminalMode) -> Option<gtk4::gdk::RGBA> {
+    (mode.is_unified() && config.workspace_wallpaper).then(|| {
+        crate::block_view::WallpaperLayer::shell_background(config.background, true)
+    })
+}
+
 impl SharedActiveTerminal {
     pub(super) fn new(
         config: &Config,
@@ -234,13 +250,34 @@ impl SharedActiveTerminal {
             TerminalProfile::Embedded,
             links.admit,
         )?;
-        let theme = SharedPane::theme(config, config.default_font_scale);
+        let theme = active_theme(config, mode, config.default_font_scale);
+        let shell_paper = Rc::new(Cell::new(unified_shell_paper(config, mode)));
         let (widget, terminal) = EmbeddedTerminal::attach(
             runtime.handle(),
             theme.clone(),
             |message, _| message.to_owned(),
             links,
         )?;
+        if mode.is_unified() {
+            // The view already paints the translucent shell paper; repeating it
+            // on every default cell tag dims the workspace wallpaper twice.
+            let paper = Rc::clone(&shell_paper);
+            terminal
+                .pane()
+                .screen()
+                .buffer()
+                .tag_table()
+                .connect_tag_added(move |_, tag| {
+                    if tag.name().is_some() || !tag.is_background_set() {
+                        return;
+                    }
+                    if let Some(expected) = paper.get() {
+                        if tag.background_rgba() == Some(expected) {
+                            tag.set_background_rgba(None);
+                        }
+                    }
+                });
+        }
         runtime.handle().pty().order.watch(&terminal);
         terminal
             .pane()
@@ -268,6 +305,8 @@ impl SharedActiveTerminal {
             }),
             transcript,
             output_start: Cell::new(None),
+            pending_prompt_start: Cell::new(None),
+            shell_paper,
             widget,
             direct_cli,
             space_layout,
@@ -280,6 +319,34 @@ impl SharedActiveTerminal {
 
     pub(super) fn transcript(&self) -> Option<&TranscriptView<Transport>> {
         self.transcript.as_ref()
+    }
+
+    pub(super) fn begin_pending_prompt(&self) {
+        self.pending_prompt_start.set(
+            self.terminal
+                .inspect(|terminal| terminal.transcript_cursor()),
+        );
+    }
+
+    pub(super) fn clear_pending_prompt(&self) {
+        self.pending_prompt_start.set(None);
+    }
+
+    pub(super) fn reveal_running_command_start(&self) -> bool {
+        let Some(anchor) = self.pending_prompt_start.get().or_else(|| self.output_start.get())
+        else {
+            return false;
+        };
+        let Some(row) = self.terminal.inspect(|terminal| {
+            let start = terminal.locate_transcript_source(anchor)?;
+            Some(terminal.history_layout().ok()?.row_at(start))
+        }) else {
+            return false;
+        };
+        let adj = self.scrollback();
+        let max_value = (adj.upper() - adj.page_size()).max(adj.lower());
+        adj.set_value((row as f64).clamp(adj.lower(), max_value));
+        true
     }
 
     pub(super) fn begin_output(&self) {
@@ -559,7 +626,8 @@ impl SharedActiveTerminal {
     }
 
     pub(super) fn update_theme(&self, config: &Config, scale: f64) {
-        let theme = SharedPane::theme(config, scale);
+        self.shell_paper.set(unified_shell_paper(config, &self.mode));
+        let theme = active_theme(config, &self.mode, scale);
         self.fullscreen_fit.set(None);
         self.space_layout.set_font_description(Some(&theme.font));
         self.terminal.pane().set_theme(theme);
