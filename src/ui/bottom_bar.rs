@@ -138,6 +138,20 @@ impl UiState {
         self.refresh_bottom_bar_with(&mut foreground);
     }
 
+    /// OSC title changes can arrive much faster than the status tick. Update
+    /// the compositor without probing the process, cwd or Git on each change.
+    pub(super) fn sync_window_title(&self, title: &str, private: bool) {
+        let content = jterm_core::title_bar::compose(&jterm_core::title_bar::Snapshot {
+            app: "Forge",
+            title,
+            private,
+            ..Default::default()
+        });
+        if self.window.title().as_deref() != Some(content.window_title.as_str()) {
+            self.window.set_title(Some(&content.window_title));
+        }
+    }
+
     fn refresh_bottom_bar_with(&self, foreground: &mut dyn FnMut(&PaneLeaf) -> Option<String>) {
         let selected = self.notebook.current_page();
         let index = selected.unwrap_or(0);
@@ -161,21 +175,7 @@ impl UiState {
             .as_ref()
             .and_then(|leaf| self.pane_working_directory(leaf))
             .map(PathBuf::from);
-        let home = glib::home_dir();
-        let content = jterm_core::title_bar::compose(&jterm_core::title_bar::Snapshot {
-            app: "Forge",
-            title: &title,
-            cwd: cwd.as_deref(),
-            home: Some(home.as_path()),
-            mode: self.config.borrow().terminal_mode.presentation_label(),
-            tab_index: index as usize,
-            tab_count: self.notebook.n_pages() as usize,
-            private,
-            pane_count: panes.as_ref().map_or(0, PaneNode::leaf_count),
-        });
-        if self.window.title().as_deref() != Some(content.window_title.as_str()) {
-            self.window.set_title(Some(&content.window_title));
-        }
+        self.sync_window_title(&title, private);
         if !self.bottom_bar.get_visible()
             || !super::reference_shell::workspace_window_visible(&self.window)
         {

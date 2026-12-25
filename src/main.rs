@@ -694,7 +694,12 @@ pub fn run() -> glib::ExitCode {
     // workers, the `flatpak-spawn` host bridge — still start from the live
     // environment.) A second capture would mean this ordering broke, so
     // treat it as a startup error.
-    if let Err(err) = jterm_core::child_env::capture_inherited_environment() {
+    // A nested frontend owns its own PTYs. Never inherit a parent pane's
+    // JVide capability into remote commands, native editors or task runners.
+    if let Err(err) = jterm_core::child_env::capture_inherited_environment_with_scrub(
+        &[crate::terminal_vim::CAPABILITY],
+        &[],
+    ) {
         eprintln!("forge: failed to capture the inherited environment: {err}");
         return glib::ExitCode::FAILURE;
     }

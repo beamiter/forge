@@ -404,17 +404,38 @@ impl UiState {
         let Some(page) = notebook_page_named(&self.notebook, &name) else {
             return;
         };
-        let cwd = PaneNode::from_widget(&page)
-            .and_then(|node| node.active_leaf())
-            .and_then(|leaf| leaf.working_directory());
-        let title = default_tab_title(tab_num + 1, cwd.as_deref());
-        self.set_tab_strip_label(tab_num, &title);
-        if let Some(tab_label) = self.notebook.tab_label(&page) {
-            if let Some(label) = tab_label
-                .first_child()
-                .and_then(|child| child.downcast::<Label>().ok())
-            {
-                label.set_text(&title);
+        if let Some(leaf) = PaneNode::from_widget(&page).and_then(|node| node.active_leaf()) {
+            self.show_active_leaf_title(&page, tab_num, &leaf);
+        }
+    }
+
+    fn show_active_leaf_title(&self, page: &gtk4::Widget, tab_num: u32, leaf: &PaneLeaf) {
+        if tab_custom_title_cell(page).is_some_and(|flag| flag.get()) {
+            return;
+        }
+        let Some(label) = self
+            .notebook
+            .tab_label(page)
+            .and_then(|header| header.first_child())
+            .and_downcast::<Label>()
+        else {
+            return;
+        };
+        let reported = leaf.window_title().unwrap_or_default();
+        let mut title = jterm_core::title_bar::tab_label(&reported, "");
+        if title.is_empty() {
+            let cwd = self.pane_working_directory(leaf);
+            title = jterm_core::title_bar::tab_label(
+                "",
+                &default_tab_title(tab_num + 1, cwd.as_deref()),
+            );
+        }
+        if label.text() != title {
+            label.set_text(&title);
+            self.set_tab_strip_label(tab_num, &title);
+            if self.notebook.page_num(page) == self.notebook.current_page() {
+                let private = tab_private_title_cell(page).is_some_and(|flag| flag.get());
+                self.sync_window_title(&title, private);
             }
         }
     }
@@ -3363,6 +3384,17 @@ impl UiState {
         let Some(pane) = view.terminal_pane() else {
             return;
         };
+        // A quiet editor may have published its last title before focus moved
+        // to this split. Do not wait for another byte of terminal output.
+        let ui_for_focus = self.clone();
+        let root_for_focus = view.root().downgrade();
+        view.focus_widget().connect_has_focus_notify(move |widget| {
+            if widget.has_focus() {
+                if let Some(root) = root_for_focus.upgrade() {
+                    ui_for_focus.update_shared_tab_title(&root);
+                }
+            }
+        });
         let root = view.root().downgrade();
         let ui = self.clone();
         let pending = Rc::new(Cell::new(false));
@@ -3395,34 +3427,11 @@ impl UiState {
             return;
         };
         self.refresh_pane_headers_for(&page);
-        if tab_custom_title_cell(&page).is_some_and(|flag| flag.get()) {
-            return;
-        }
         let Some(leaf) = PaneNode::from_widget(&page).and_then(|node| node.active_leaf()) else {
             return;
         };
-        if &leaf.root_widget() != root {
-            return;
-        }
-        let cwd = leaf.working_directory();
-        let reported = leaf.window_title().unwrap_or_default();
-        let title = jterm_core::title_bar::tab_label(
-            &reported,
-            &default_tab_title(tab_num + 1, cwd.as_deref()),
-        );
-        let Some(label) = self
-            .notebook
-            .tab_label(&page)
-            .and_then(|header| header.first_child())
-            .and_downcast::<Label>()
-        else {
-            return;
-        };
-        if label.text() != title {
-            label.set_text(&title);
-            if !tab_private_title_cell(&page).is_some_and(|flag| flag.get()) {
-                self.set_tab_strip_label(tab_num, &title);
-            }
+        if &leaf.root_widget() == root {
+            self.show_active_leaf_title(&page, tab_num, &leaf);
         }
     }
 }

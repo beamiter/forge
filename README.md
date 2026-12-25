@@ -340,6 +340,15 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 仍加载你的 vimrc 和 Simple 插件。这个窗口不恢复或保存会话快照，原有偏好和
 `forge --ide` 入口保持不变。若想默认这样打开 Vim，见[纯终端配置](docs/VIM9_IDE.md#terminal-vim)。
 
+在本地交互式 Shell 里运行新版 [JVide](https://github.com/beamiter/JVide)
+的 `jvide --tui src/main.rs:12`，标签和窗口标题会跟随活动窗格，显示当前
+文件名和未保存标记 `[+]`。退出 Vim 后恢复 Shell 标题。自定义标签和隐私
+设置仍然优先。Forge 通过 `JTERM_JVIDE_TUI=title-v1` 告知 JVide 支持这种
+临时标题，远程启动、脚本和 Flatpak 跨环境启动不会获得这项声明。
+如需关闭标题同步，可在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title = 0`。
+从本地代码窗口按 `Space vt` 可另开一个位于项目根目录的 Forge 窗口。
+用 `:JVideTerminal! forge` 可直接进入当前文件所在的目录。
+
 恢复会话时，各本地窗格保留关闭前的模式，包括分屏中的每一侧。修改新标签的默认模式后，
 已有窗格仍按原模式恢复。启动时指定 `forge --mode shell` 可覆盖本窗口的模式，包括恢复的
 本地窗格，已保存的默认设置保持不变。加上 `--no-restore` 可启动空白会话。
