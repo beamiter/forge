@@ -12326,9 +12326,7 @@ impl RenderBackend for UnifiedBackend {
             UnifiedSurface::Legacy(legacy) => {
                 // Chrome only answers with a row it proved at the current epoch; any
                 // doubt is `None` and this jump honestly fails.
-                let Some(value) = self
-                    .chrome
-                    .proven_zone_scroll_value(&legacy.vte, block_id)
+                let Some(value) = self.chrome.proven_zone_scroll_value(&legacy.vte, block_id)
                 else {
                     return false;
                 };
@@ -12368,9 +12366,9 @@ impl RenderBackend for UnifiedBackend {
                 transcript.zone_scroll_row(block_id).map(|row| row as f64)
             }
             #[cfg(any(test, forge_legacy_renderer))]
-            UnifiedSurface::Legacy(legacy) => self
-                .chrome
-                .proven_zone_scroll_value(&legacy.vte, block_id),
+            UnifiedSurface::Legacy(legacy) => {
+                self.chrome.proven_zone_scroll_value(&legacy.vte, block_id)
+            }
         }
     }
 
@@ -12383,10 +12381,7 @@ impl RenderBackend for UnifiedBackend {
                 let Some(zone_id) = self.active_zone_id.get() else {
                     return false;
                 };
-                let Some(value) = self
-                    .chrome
-                    .proven_zone_scroll_value(&legacy.vte, zone_id)
-                else {
+                let Some(value) = self.chrome.proven_zone_scroll_value(&legacy.vte, zone_id) else {
                     return false;
                 };
                 let Some(adjustment) = legacy.vte.vadjustment() else {
@@ -17672,8 +17667,7 @@ impl TermView {
         let block_bookmarks: SharedBookmarks = Rc::new(RefCell::new(BookmarkState::default()));
         // Populated once the RenderBackend is constructed below so Unified
         // sticky clicks reveal the running command start instead of inner.lower().
-        let unified_reveal_running: Rc<RefCell<Option<Rc<dyn Fn() -> bool>>>> =
-            Rc::new(RefCell::new(None));
+        let unified_reveal_running = Rc::new(RefCell::new(None::<Rc<dyn Fn() -> bool>>));
         {
             let target = sticky_target_id.clone();
             let finished = finished_blocks_rc.clone();
@@ -18107,9 +18101,8 @@ impl TermView {
                 };
                 #[cfg(forge_shared_terminal)]
                 let build_shared = |shared: Rc<shared_active::SharedActiveTerminal>| {
-                    let chrome_authority = Rc::new(RefCell::new(
-                        unified_chrome::ZoneChromeAuthority::new(None),
-                    ));
+                    let chrome_authority =
+                        Rc::new(RefCell::new(unified_chrome::ZoneChromeAuthority::new(None)));
                     let chrome = unified_chrome::UnifiedChrome::for_shared(
                         &active_rc.borrow().unified_chrome_surface,
                         chrome_authority,

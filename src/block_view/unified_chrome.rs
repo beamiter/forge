@@ -316,14 +316,7 @@ fn badge_blank_check_start_col(start_col: i64) -> i64 {
     start_col.saturating_sub(1).max(0)
 }
 
-fn rounded_rect_path(
-    cr: &gtk4::cairo::Context,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    radius: f64,
-) {
+fn rounded_rect_path(cr: &gtk4::cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
     let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
     let pi = std::f64::consts::PI;
     cr.new_sub_path();
@@ -1697,7 +1690,16 @@ impl UnifiedChrome {
                 let completed = authority.is_completed(line.zone_id);
                 let selected = selected_id == Some(line.zone_id);
                 let tone = zone_rail_tone(record, completed, selected);
-                paint_zone_row_band(cr, x_gutter, y, width, cell_height, line.is_head, tone, &colors);
+                paint_zone_row_band(
+                    cr,
+                    x_gutter,
+                    y,
+                    width,
+                    cell_height,
+                    line.is_head,
+                    tone,
+                    &colors,
+                );
 
                 if !line.is_head {
                     continue;

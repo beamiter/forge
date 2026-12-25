@@ -221,9 +221,8 @@ fn active_theme(config: &Config, mode: &TerminalMode, scale: f64) -> jterm_gtk_v
 }
 
 fn unified_shell_paper(config: &Config, mode: &TerminalMode) -> Option<gtk4::gdk::RGBA> {
-    (mode.is_unified() && config.workspace_wallpaper).then(|| {
-        crate::block_view::WallpaperLayer::shell_background(config.background, true)
-    })
+    (mode.is_unified() && config.workspace_wallpaper)
+        .then(|| crate::block_view::WallpaperLayer::shell_background(config.background, true))
 }
 
 impl SharedActiveTerminal {
@@ -333,7 +332,10 @@ impl SharedActiveTerminal {
     }
 
     pub(super) fn reveal_running_command_start(&self) -> bool {
-        let Some(anchor) = self.pending_prompt_start.get().or_else(|| self.output_start.get())
+        let Some(anchor) = self
+            .pending_prompt_start
+            .get()
+            .or_else(|| self.output_start.get())
         else {
             return false;
         };
@@ -626,7 +628,8 @@ impl SharedActiveTerminal {
     }
 
     pub(super) fn update_theme(&self, config: &Config, scale: f64) {
-        self.shell_paper.set(unified_shell_paper(config, &self.mode));
+        self.shell_paper
+            .set(unified_shell_paper(config, &self.mode));
         let theme = active_theme(config, &self.mode, scale);
         self.fullscreen_fit.set(None);
         self.space_layout.set_font_description(Some(&theme.font));

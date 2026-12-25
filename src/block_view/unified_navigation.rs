@@ -468,8 +468,7 @@ impl NavigationBar {
                 });
                 let command_preview = current_record
                     .map(|record| jterm_core::review_input::safe_inline_display(&record.cmd, 180));
-                let summary =
-                    current_record.map(|record| format_record_summary(record, position));
+                let summary = current_record.map(|record| format_record_summary(record, position));
                 bar.copy.set_sensitive(current_record.is_some_and(|record| {
                     !record.is_background
                         && record.command_source != super::CommandTextSource::ScreenAfterTruncation
@@ -523,25 +522,25 @@ impl NavigationBar {
                     bar.live.remove_css_class("unified-live-unread");
                     bar.live
                         .set_tooltip_text(Some("Return to live output and focus the terminal"));
-                    bar.live.update_property(&[gtk4::accessible::Property::Label(
-                        "Return to live output and focus the terminal",
-                    )]);
+                    bar.live
+                        .update_property(&[gtk4::accessible::Property::Label(
+                            "Return to live output and focus the terminal",
+                        )]);
                 }
                 LiveButtonState::Away => {
                     bar.live.add_css_class("unified-live-away");
                     bar.live.remove_css_class("unified-live-unread");
                     bar.live
                         .set_tooltip_text(Some("Return to live output and focus the terminal"));
-                    bar.live.update_property(&[gtk4::accessible::Property::Label(
-                        "Return to live output and focus the terminal",
-                    )]);
+                    bar.live
+                        .update_property(&[gtk4::accessible::Property::Label(
+                            "Return to live output and focus the terminal",
+                        )]);
                 }
                 LiveButtonState::Unread(count) => {
                     bar.live.remove_css_class("unified-live-away");
                     bar.live.add_css_class("unified-live-unread");
-                    let tip = format!(
-                        "Return to live output ({count} new) and focus the terminal"
-                    );
+                    let tip = format!("Return to live output ({count} new) and focus the terminal");
                     bar.live.set_tooltip_text(Some(&tip));
                     bar.live
                         .update_property(&[gtk4::accessible::Property::Label(&format!(
