@@ -518,6 +518,7 @@ impl NavigationBar {
             }
             match live_state {
                 LiveButtonState::AtLive => {
+                    bar.root.remove_css_class("reading");
                     bar.live.remove_css_class("unified-live-away");
                     bar.live.remove_css_class("unified-live-unread");
                     bar.live
@@ -528,6 +529,7 @@ impl NavigationBar {
                         )]);
                 }
                 LiveButtonState::Away => {
+                    bar.root.add_css_class("reading");
                     bar.live.add_css_class("unified-live-away");
                     bar.live.remove_css_class("unified-live-unread");
                     bar.live
@@ -538,6 +540,7 @@ impl NavigationBar {
                         )]);
                 }
                 LiveButtonState::Unread(count) => {
+                    bar.root.add_css_class("reading");
                     bar.live.remove_css_class("unified-live-away");
                     bar.live.add_css_class("unified-live-unread");
                     let tip = format!("Return to live output ({count} new) and focus the terminal");

@@ -1392,6 +1392,11 @@ pub(crate) fn block_css(config: &Config) -> String {
             border-bottom: 1px solid rgba({acc_r},{acc_g},{acc_b},0.22);
             background-color: rgba({acc_r},{acc_g},{acc_b},0.07);
             color: {fg_hex};
+            transition: background-color 140ms ease, border-color 140ms ease;
+        }}
+        .unified-navigation.reading {{
+            background-color: rgba({acc_r},{acc_g},{acc_b},0.13);
+            border-bottom-color: rgba({acc_r},{acc_g},{acc_b},0.46);
         }}
         .unified-navigation button {{
             min-width: 26px;

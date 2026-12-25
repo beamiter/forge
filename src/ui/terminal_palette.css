@@ -47,6 +47,10 @@
   color: @INK@;
   border-bottom-color: alpha(@INK@, 0.16);
 }
+.reference-shell .unified-navigation.reading {
+  background: mix(@PAPER@, @INK@, 0.10);
+  border-bottom-color: alpha(@INK@, 0.34);
+}
 .reference-shell .unified-navigation .unified-navigation-status {
   color: @INK@;
 }

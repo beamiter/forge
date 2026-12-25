@@ -604,6 +604,13 @@ impl UiState {
                                 "Showing {shown} of {total} blocks — \"Show all blocks\" restores the rest."
                             )));
                         }
+                        None if !term_view.supports_block_mutation() => {
+                            let label = kind.describe();
+                            self.show_cross_block_search_for(term_view);
+                            self.toast_overlay.add_toast(adw::Toast::new(&format!(
+                                "Opened Browse — use the {label} filter in Unified mode."
+                            )));
+                        }
                         None => {}
                     }
                 }
@@ -617,7 +624,13 @@ impl UiState {
             Action::SelectAllBlocks => {
                 log::info!("Select all finished blocks");
                 if let Some(term_view) = self.current_term_view() {
-                    term_view.select_all_blocks();
+                    if !term_view.supports_block_mutation() {
+                        self.toast_overlay.add_toast(adw::Toast::new(
+                            "Unified mode uses Review or Browse to select across commands.",
+                        ));
+                    } else {
+                        term_view.select_all_blocks();
+                    }
                 }
             }
             Action::ClearBlocks => {
@@ -660,12 +673,19 @@ impl UiState {
                     if collapse { "Collapse" } else { "Expand" }
                 );
                 if let Some(term_view) = self.current_term_view() {
-                    let count = term_view.set_all_blocks_collapsed(collapse);
-                    if count > 0 {
-                        let plural = if count == 1 { "" } else { "s" };
-                        let verb = if collapse { "Collapsed" } else { "Expanded" };
-                        self.toast_overlay
-                            .add_toast(adw::Toast::new(&format!("{verb} {count} block{plural}.")));
+                    if !term_view.supports_block_mutation() {
+                        self.toast_overlay.add_toast(adw::Toast::new(
+                            "Unified mode keeps a continuous stream without collapsible block cards.",
+                        ));
+                    } else {
+                        let count = term_view.set_all_blocks_collapsed(collapse);
+                        if count > 0 {
+                            let plural = if count == 1 { "" } else { "s" };
+                            let verb = if collapse { "Collapsed" } else { "Expanded" };
+                            self.toast_overlay.add_toast(adw::Toast::new(&format!(
+                                "{verb} {count} block{plural}."
+                            )));
+                        }
                     }
                 }
             }
@@ -681,7 +701,13 @@ impl UiState {
             Action::ToggleBlockCollapsed => {
                 log::info!("Toggle block output");
                 if let Some(term_view) = self.current_term_view() {
-                    term_view.toggle_selected_block_collapsed();
+                    if !term_view.supports_block_mutation() {
+                        self.toast_overlay.add_toast(adw::Toast::new(
+                            "Unified mode keeps a continuous stream without collapsible block cards.",
+                        ));
+                    } else {
+                        term_view.toggle_selected_block_collapsed();
+                    }
                 }
             }
             Action::UndoClearBlocks => {
