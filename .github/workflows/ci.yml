@@ -479,6 +479,12 @@ jobs:
       - name: Check VTE oracle wrapper arguments
         run: python3 scripts/test-vte-oracle-wrapper.py
 
+      # A cold build takes about ten minutes. Keep the Vim9 timeout for
+      # discovery and the isolated Xvfb runs, including ignored cases.
+      - name: Build GTK display tests
+        timeout-minutes: 18
+        run: python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked --no-run
+
       - name: Check native Vim9 editing and navigation
         timeout-minutes: 10
         env:
