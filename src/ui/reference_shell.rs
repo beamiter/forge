@@ -1344,7 +1344,17 @@ fn icon(name: &str, description: &str) -> gtk4::Button {
     button
 }
 
-fn private_session(ui: &UiState) -> bool {
+pub(super) fn open_codex_ide(ui: &UiState) {
+    let cwd = ui
+        .current_pane_leaf()
+        .filter(|leaf| !leaf.is_remote() && !private_session(ui))
+        .and_then(|leaf| leaf.working_directory())
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_dir());
+    crate::block_view::open_codex_ide(ui.window.upcast_ref(), cwd.as_deref());
+}
+
+pub(super) fn private_session(ui: &UiState) -> bool {
     ui.notebook
         .current_page()
         .and_then(|index| ui.notebook.nth_page(Some(index)))
@@ -2723,15 +2733,10 @@ pub(crate) fn install(
         18,
     )));
     let ide_ui = Rc::downgrade(ui);
-    ide.connect_clicked(move |button| {
-        let Some(ui) = ide_ui.upgrade() else { return };
-        let cwd = ui
-            .current_pane_leaf()
-            .filter(|leaf| !leaf.is_remote() && !private_session(&ui))
-            .and_then(|leaf| leaf.working_directory())
-            .map(std::path::PathBuf::from)
-            .filter(|path| path.is_absolute() && path.is_dir());
-        crate::block_view::open_codex_ide(button.upcast_ref(), cwd.as_deref());
+    ide.connect_clicked(move |_| {
+        if let Some(ui) = ide_ui.upgrade() {
+            ui.execute_action(crate::keybindings::Action::OpenCodexIde);
+        }
     });
     rail.append(&ide);
     // Shell and Vim remain capabilities, with their original wired controls.

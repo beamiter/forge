@@ -542,7 +542,7 @@ impl SharedPane {
                 crate::gtk_process::Guard::capture(pid, RuntimeShell::candidate_program(argv));
             let mount = if hosted_directory.is_some() {
                 TerminalPane::with_hosted_attachment
-            } else if inline_task {
+            } else if inline_task || crate::immersive_command::agy_argv(argv) {
                 TerminalPane::with_inline_task
             } else {
                 TerminalPane::with_runtime_embedded

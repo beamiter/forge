@@ -154,6 +154,13 @@ pub(crate) enum Action {
     OpenAgentSessions,
     /// Focus the Codex CLI conversation list without resuming a session.
     OpenCodexSessions,
+    /// Show the native project chooser without starting a conversation.
+    OpenCodexIde,
+    /// Start or resume an interactive CLI in a separate local terminal.
+    OpenCodexCli,
+    ResumeCodexCli,
+    OpenAgyCli,
+    ResumeAgyCli,
     /// Show or hide the native Codex agent Tasks panel (isolated-worktree
     /// tasks). Ctrl+Alt+Shift+T by default; requires `agent_tasks_enabled`.
     ToggleTasksPanel,
@@ -294,6 +301,11 @@ impl Action {
             Action::AskAiAboutSelectedBlock => "Ask AI about selected block",
             Action::OpenAgentSessions => "Agent Sessions: browse and resume Codex / Claude",
             Action::OpenCodexSessions => "Show Codex CLI conversations",
+            Action::OpenCodexIde => "Show Codex IDE",
+            Action::OpenCodexCli => "Open Codex CLI in new tab",
+            Action::ResumeCodexCli => "Resume Codex CLI in new tab",
+            Action::OpenAgyCli => "Open agy CLI in new tab",
+            Action::ResumeAgyCli => "Resume agy CLI in new tab",
             Action::OpenAgent => "Open shell Agent",
             Action::ToggleTasksPanel => "Toggle agent Tasks panel",
             Action::HistoryPalette => "Command history palette",
@@ -413,6 +425,11 @@ impl Action {
             Action::AskAiAboutSelectedBlock => Some("ask_ai_about_selected_block"),
             Action::OpenAgentSessions => Some("open_agent_sessions"),
             Action::OpenCodexSessions => Some("open_codex_sessions"),
+            Action::OpenCodexIde => Some("open_codex_ide"),
+            Action::OpenCodexCli => Some("open_codex_cli"),
+            Action::ResumeCodexCli => Some("resume_codex_cli"),
+            Action::OpenAgyCli => Some("open_agy_cli"),
+            Action::ResumeAgyCli => Some("resume_agy_cli"),
             Action::OpenAgent => Some("open_agent"),
             Action::ToggleTasksPanel => Some("toggle_tasks_panel"),
             Action::HistoryPalette => Some("history_palette"),
@@ -528,6 +545,11 @@ impl Action {
             Action::AskAiAboutSelectedBlock,
             Action::OpenAgent,
             Action::OpenCodexSessions,
+            Action::OpenCodexIde,
+            Action::OpenCodexCli,
+            Action::ResumeCodexCli,
+            Action::OpenAgyCli,
+            Action::ResumeAgyCli,
             Action::OpenAgentSessions,
             Action::ToggleTasksPanel,
             Action::HistoryPalette,
@@ -546,6 +568,10 @@ impl Action {
             return Some(Action::OpenAgentSessions);
         }
         let alias = match key {
+            "agent:launch:codex" => Some(Action::OpenCodexCli),
+            "agent:resume:codex" => Some(Action::ResumeCodexCli),
+            "agent:launch:agy" => Some(Action::OpenAgyCli),
+            "agent:resume:agy" => Some(Action::ResumeAgyCli),
             "edit:quick_select" => Some(Action::QuickSelect),
             "block:collapse_selected" => Some(Action::CollapseSelectedBlocks),
             "block:expand_selected" => Some(Action::ExpandSelectedBlocks),
@@ -1135,6 +1161,11 @@ mod tests {
             Action::OpenWelcome,
             // Keep terminal chords available unless the user binds this search.
             Action::OpenCodexSessions,
+            Action::OpenCodexIde,
+            Action::OpenCodexCli,
+            Action::ResumeCodexCli,
+            Action::OpenAgyCli,
+            Action::ResumeAgyCli,
             Action::FilterSlowBlocks,
             Action::FilterPinnedBlocks,
             Action::JumpToPrevPinned,

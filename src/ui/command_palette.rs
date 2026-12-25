@@ -404,6 +404,21 @@ struct PaletteHistoryLoad {
     failed: bool,
 }
 
+fn palette_history_result(
+    result: std::io::Result<Vec<jterm_core::command_history::CommandHistoryRecord>>,
+) -> Result<Vec<jterm_core::command_history::CommandHistoryRecord>, ()> {
+    match result {
+        Ok(records) => Ok(records),
+        // The first persisted command creates the history file. Opening
+        // the palette before then must not turn an empty history into an error.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => {
+            log::warn!("command palette history snapshot: {error}");
+            Err(())
+        }
+    }
+}
+
 fn start_palette_history_load(
     live: Vec<String>,
     load: impl FnOnce() -> Result<Vec<jterm_core::command_history::CommandHistoryRecord>, ()>
@@ -549,9 +564,7 @@ impl UiState {
         };
         let history = if let Some((path, limit)) = request {
             start_palette_history_load(live, move || {
-                jterm_core::command_history::read_recent(&path, limit).map_err(|error| {
-                    log::warn!("command palette history snapshot: {error}");
-                })
+                palette_history_result(jterm_core::command_history::read_recent(&path, limit))
             })
         } else {
             jterm_core::workflows::BackgroundRefresh::new(PaletteHistoryLoad {
@@ -638,6 +651,20 @@ impl UiState {
         target: &Option<gtk4::glib::WeakRef<gtk4::Widget>>,
     ) {
         match entry.accept {
+            Accept::Action(
+                action @ (Action::OpenCodexCli
+                | Action::OpenAgyCli
+                | Action::ResumeCodexCli
+                | Action::ResumeAgyCli),
+            ) => {
+                let Some(pane) = self.palette_input_target(target) else {
+                    self.toast_overlay.add_toast(adw::Toast::new(
+                        "The original terminal pane is no longer active. Nothing started.",
+                    ));
+                    return;
+                };
+                self.open_cli_tab(action, Some(pane));
+            }
             Accept::Action(action) => self.execute_action(action),
             Accept::Unavailable => {}
             accept => {
@@ -1271,8 +1298,77 @@ impl UiState {
         dialog.connect_closed(move |_| *slot.borrow_mut() = None);
         *self.command_palette_dialog.borrow_mut() = Some(dialog.clone());
         dialog.present(Some(&self.window));
-        filter.grab_focus();
+        if filter.grab_focus() {
+            // The sheet's later focus grab should use SearchEntry's
+            // non-selecting implementation, not the internal GtkText.
+            dialog.set_focus(Some(&filter));
+        }
     }
+}
+
+// The dialog can receive keys before the sheet maps its children. GTK
+// skips unmapped targets. Deliver the original event through the focused
+// editor's own controllers until normal propagation takes over.
+fn forward_opening_key(controller: &EventControllerKey, filter: &SearchEntry) -> bool {
+    let Some(focus) = filter.root().and_then(|root| root.focus()) else {
+        return false;
+    };
+    if focus.is_mapped() || !focus.is_ancestor(filter) {
+        return false;
+    }
+    use gtk4::gdk::{EventType, KeyEvent};
+    let Some(event) = controller.current_event() else {
+        return false;
+    };
+    // Let the editor and its IM context consume the original key first.
+    // Unmapped shortcut controllers can decline editing bindings even
+    // when plain text has already reached this same focused GtkText.
+    if controller.forward(&focus) {
+        return true;
+    }
+    if event.event_type() != EventType::KeyPress {
+        return false;
+    }
+    let (Some(key), Some(text)) = (
+        event.downcast_ref::<KeyEvent>(),
+        focus.downcast_ref::<gtk4::Text>(),
+    ) else {
+        return false;
+    };
+    // The unmapped widget's shortcut controller can also miss cursor
+    // motion. Emit GtkText actions so GTK owns bidi, word boundaries and
+    // selection. Never simulate text or consume unrelated accelerators.
+    use gtk4::gdk::{Key, ModifierType};
+    use gtk4::{DeleteType, MovementStep};
+    let modifiers = event.modifier_state() & gtk4::accelerator_get_default_mod_mask();
+    let ctrl = ModifierType::CONTROL_MASK;
+    let shift = ModifierType::SHIFT_MASK;
+    let extend = modifiers.contains(shift);
+    let key = key.keyval();
+    match key {
+        Key::a | Key::A if modifiers == ctrl => text.select_region(0, -1),
+        Key::BackSpace if modifiers.is_empty() || modifiers == shift => text.emit_backspace(),
+        Key::Delete if modifiers.is_empty() => text.emit_delete_from_cursor(DeleteType::Chars, 1),
+        Key::BackSpace | Key::Delete if modifiers == ctrl => {
+            let direction = if key == Key::BackSpace { -1 } else { 1 };
+            text.emit_delete_from_cursor(DeleteType::WordEnds, direction);
+        }
+        Key::Left | Key::Right if (ctrl | shift).contains(modifiers) => {
+            let step = if modifiers.contains(ctrl) {
+                MovementStep::Words
+            } else {
+                MovementStep::VisualPositions
+            };
+            let direction = if key == Key::Left { -1 } else { 1 };
+            text.emit_move_cursor(step, direction, extend);
+        }
+        Key::Home | Key::End if shift.contains(modifiers) => {
+            let direction = if key == Key::Home { -1 } else { 1 };
+            text.emit_move_cursor(MovementStep::DisplayLineEnds, direction, extend);
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// Shared native controller wiring; pane capture and action routing stay in the
@@ -1290,8 +1386,14 @@ pub(super) fn palette_controller(
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let list = list.clone();
     let dialog = dialog.downgrade();
+    let release_filter = filter.downgrade();
+    keys.connect_key_released(move |controller, _, _, _| {
+        if let Some(filter) = release_filter.upgrade() {
+            forward_opening_key(controller, &filter);
+        }
+    });
     let filter = filter.clone();
-    keys.connect_key_pressed(move |_, key, _, state| {
+    keys.connect_key_pressed(move |controller, key, _, state| {
         // The dialog owns this controller; callbacks must not own it back.
         let Some(dialog) = dialog.upgrade() else {
             return false.into();
@@ -1343,7 +1445,7 @@ pub(super) fn palette_controller(
             }
             return true.into();
         }
-        false.into()
+        forward_opening_key(controller, &filter).into()
     });
     keys
 }
@@ -1600,6 +1702,15 @@ mod tests {
     }
 
     #[test]
+    fn only_missing_palette_history_is_treated_as_empty() {
+        use std::io::ErrorKind;
+        let load = |kind: ErrorKind| super::palette_history_result(Err(kind.into()));
+        assert!(load(ErrorKind::NotFound).unwrap().is_empty());
+        assert!(load(ErrorKind::PermissionDenied).is_err());
+        assert!(load(ErrorKind::InvalidData).is_err());
+    }
+
+    #[test]
     fn palette_history_live_commands_are_available_while_disk_load_is_blocked() {
         let (release, wait) = std::sync::mpsc::channel();
         let state = super::start_palette_history_load(vec!["cargo test".into()], move || {
@@ -1671,6 +1782,7 @@ mod tests {
             .next()
             .unwrap();
         assert!(accept.contains("self.palette_input_target(target)"));
+        assert!(accept.contains("self.open_cli_tab(action, Some(pane))"));
         assert!(!accept.contains("current_pane_leaf()"));
         assert!(accept.contains("self.insert_review_text(&pane, &command)"));
         assert!(accept.contains("self.generate_command_for_review(request, pane)"));

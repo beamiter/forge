@@ -8,6 +8,7 @@ compile_error!("Forge's shared GTK terminal requires the Linux PTY runtime");
 use jterm_core::codex_conversation;
 mod agent_cli;
 mod child_pipe;
+mod cli_tab;
 mod codex_presentation;
 #[cfg(all(forge_shared_terminal, target_os = "linux"))]
 mod codex_preview;

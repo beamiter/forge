@@ -187,6 +187,22 @@ impl UiState {
         None
     }
 
+    pub(super) fn open_cli_tab(&self, action: Action, pane: Option<PaneLeaf>) {
+        let child = pane
+            .filter(|leaf| {
+                self.terminal_workspace_visible()
+                    && leaf.root_widget().is_mapped()
+                    && !super::reference_shell::private_session(self)
+                    && !leaf.is_remote()
+            })
+            .map(|leaf| leaf.process_probe().1);
+        let safe_mode = std::env::var_os("FORGE_SAFE_MODE").is_some();
+        match crate::cli_tab::prepare(action, safe_mode, child) {
+            Ok((cwd, argv)) => self.add_new_tab_with_argv(Some(cwd), argv),
+            Err(message) => self.toast_overlay.add_toast(adw::Toast::new(message)),
+        }
+    }
+
     pub(super) fn open_quick_select(&self, target: Option<gtk4::Widget>) {
         let Some(owner) = target
             .filter(|owner| owner.is_mapped() && self.quick_select_owner().as_ref() == Some(owner))
@@ -766,6 +782,11 @@ impl UiState {
                 log::debug!("Ask AI about selected block");
                 self.ask_ai_about_selected_block();
             }
+            Action::OpenCodexCli
+            | Action::OpenAgyCli
+            | Action::ResumeCodexCli
+            | Action::ResumeAgyCli => self.open_cli_tab(action, self.current_pane_leaf()),
+            Action::OpenCodexIde => super::reference_shell::open_codex_ide(self),
             Action::OpenAgentSessions | Action::OpenCodexSessions => {
                 self.apply_sidebar_view(crate::config::SidebarView::Tabs, false);
                 self.agent_workspace_expander.set_expanded(true);

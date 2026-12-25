@@ -19946,6 +19946,12 @@ impl TermView {
         let winsize = Rc::downgrade(&self.pty_winsize);
         let active = Rc::new(Cell::new(false));
         let grace = Rc::new(Cell::new(0));
+        // Page-size notifications happen inside GTK allocation, after the
+        // frame's UPDATE phase. Coalesce the two axes and read the completed
+        // allocation from idle instead of waiting another refresh. A normal
+        // tick consumes any outstanding request if it runs first.
+        let after_allocate = Rc::new(Cell::new(false));
+        let pending = after_allocate.clone();
         let arm: Rc<dyn Fn()> = Rc::new(move || {
             grace.set(RESIZE_TICK_GRACE_POLLS);
             let Some(screen) = screen_for_tick.upgrade() else {
@@ -19960,7 +19966,9 @@ impl TermView {
                 active.clone(),
                 grace.clone(),
             );
+            let pending = pending.clone();
             screen.add_tick_callback(move |_, _| {
+                pending.set(false);
                 let (Some(backend), Some(winsize)) = (backend.upgrade(), winsize.upgrade()) else {
                     active.set(false);
                     return glib::ControlFlow::Break;
@@ -19981,7 +19989,40 @@ impl TermView {
             self.block_scroll.hadjustment(),
         ] {
             let arm = arm.clone();
-            adjustment.connect_page_size_notify(move |_| arm());
+            let pending = after_allocate.clone();
+            let screen = screen.downgrade();
+            let backend = Rc::downgrade(&self.render_backend);
+            let winsize = Rc::downgrade(&self.pty_winsize);
+            adjustment.connect_page_size_notify(move |_| {
+                arm();
+                if pending.replace(true) {
+                    return;
+                }
+                let (pending, screen, backend, winsize) = (
+                    pending.clone(),
+                    screen.clone(),
+                    backend.clone(),
+                    winsize.clone(),
+                );
+                glib::idle_add_local_once(move || {
+                    if !pending.replace(false) {
+                        return;
+                    }
+                    let (Some(screen), Some(backend), Some(winsize)) =
+                        (screen.upgrade(), backend.upgrade(), winsize.upgrade())
+                    else {
+                        return;
+                    };
+                    // Leave initial allocation, remapping and failed ioctl
+                    // retries to the bounded frame-clock settle above.
+                    if screen.is_mapped()
+                        && winsize.sent.get() != (0, 0)
+                        && !winsize.resize_retry_pending.get()
+                    {
+                        backend.layout_active_surface();
+                    }
+                });
+            });
         }
         if let Some(chat) = chat {
             chat.connect_resize(arm.clone());
