@@ -328,6 +328,10 @@ impl NavigationBar {
         let live_icon = gtk4::Image::from_icon_name("go-bottom-symbolic");
         let live_label = gtk4::Label::new(None);
         live_label.add_css_class("unified-live-label");
+        // Keep the icon and let the caption shrink before an unread count
+        // can raise the minimum width of the entire terminal pane.
+        live_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        live_label.set_width_chars(0);
         live_label.set_visible(false);
         live_content.append(&live_icon);
         live_content.append(&live_label);

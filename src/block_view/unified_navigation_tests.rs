@@ -281,6 +281,11 @@ fn unified_navigation_preserves_reading_identity_selection_and_tui() {
     assert!(bar.live.is_sensitive());
     screenshot(&window, "forge-unified-wide.png");
 
+    let minimum_width = bar.root.measure(gtk::Orientation::Horizontal, -1).0;
+    assert!(
+        minimum_width <= 360,
+        "navigation with unread output requests {minimum_width} px"
+    );
     window.set_default_size(360, 560);
     wait_until(
         || window.width() <= 380 && grid_matches_pty(&view),
@@ -296,6 +301,7 @@ fn unified_navigation_preserves_reading_identity_selection_and_tui() {
         &bar.copy,
         &bar.find,
         &bar.browse,
+        &bar.review,
         &bar.live,
     ] {
         let bounds = button
