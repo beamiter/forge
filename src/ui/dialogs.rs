@@ -3951,6 +3951,8 @@ impl UiState {
         let refresh_key_latch_for_press = refresh_key_latch.clone();
         let bookmark_key_latch = Rc::new(RefCell::new(CrossBlockBookmarkKeyLatch::default()));
         let bookmark_key_latch_for_press = bookmark_key_latch.clone();
+        let find_input = crate::find_input::FindInput::default();
+        find_input.bind(&filter_entry);
         key_controller.connect_key_pressed(move |_, keyval, keycode, state| {
             let is_toggle = crate::app::chord_from_gdk(keyval, state).is_some_and(|chord| {
                 keybinding_map_for_key.borrow().lookup(&chord) == Some(Action::CrossBlockSearch)
@@ -3973,6 +3975,9 @@ impl UiState {
                 CrossBlockSearchToggleRoute::Open => return true.into(),
                 CrossBlockSearchToggleRoute::SuppressRepeat => return true.into(),
                 CrossBlockSearchToggleRoute::Proceed => {}
+            }
+            if find_input.composing() {
+                return false.into();
             }
             if keyval == Key::Escape {
                 let dialog_to_close = cross_block_search_dialog_for_close(&dialog_ref);

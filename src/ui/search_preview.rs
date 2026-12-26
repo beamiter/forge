@@ -469,7 +469,12 @@ fn present_exact_preview(
     let keys = gtk4::EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let controls_keys = controls.clone();
+    let find_input = crate::find_input::FindInput::default();
+    find_input.bind(&entry);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
+        if find_input.composing() {
+            return false.into();
+        }
         if key == gtk4::gdk::Key::Escape {
             controls_keys.request_close();
             return true.into();

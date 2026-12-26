@@ -2339,7 +2339,13 @@ pub fn run() -> glib::ExitCode {
         let search_key_controller = EventControllerKey::new();
         search_key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let ui_for_search_key = ui.clone();
+        let find_input = crate::find_input::FindInput::default();
+        find_input.bind(&search_entry);
+        let entry_input = find_input.clone();
         search_key_controller.connect_key_pressed(move |_, keyval, _, state| {
+            if entry_input.composing() {
+                return false.into();
+            }
             let reverse = match keyval {
                 Key::Return | Key::KP_Enter => state.contains(ModifierType::SHIFT_MASK),
                 _ => match find_f3_reverse(keyval, state) {
@@ -2360,7 +2366,7 @@ pub fn run() -> glib::ExitCode {
         search_escape.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let ui_for_search_escape = ui.clone();
         search_escape.connect_key_pressed(move |_, key, _, _| {
-            if key == Key::Escape {
+            if key == Key::Escape && !find_input.composing() {
                 ui_for_search_escape.toggle_search();
                 true.into()
             } else {

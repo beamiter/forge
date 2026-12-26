@@ -6,6 +6,13 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Quick Select preserves spaces in paths enclosed by Chinese quotes. Use
+  `type:path "monthly report"` to match the words together in a filename.
+
+- In Find and cross-block search, confirming an input method candidate
+  no longer navigates old results. Escape cancels composition without
+  closing search. This also applies to the retained-text preview.
+
 - Quick Select keeps paths intact after Markdown links on long lines. Use
   `类型：路径，网址` to include paths and URLs or `-type:hash,uuid` to exclude
   IDs. Navigation keys stay with the input method during composition.
