@@ -98,6 +98,41 @@ pub(crate) struct Entry {
     pub(crate) accept: Accept,
 }
 
+// Recognize complete action names independently of the word order in a
+// translated label or description. Select existing actions only. Never treat
+// arbitrary arguments, session IDs or prompts as a request to launch.
+fn preferred_agent_action(query: &str) -> Option<Action> {
+    if query.chars().any(char::is_control) {
+        return None;
+    }
+    let lower = query.to_ascii_lowercase();
+    let mut words = lower.split_ascii_whitespace();
+    let first = words.next()?;
+    let second = words.next().unwrap_or("");
+    let third = words.next();
+    if words.next().is_some() {
+        return None;
+    }
+    let (provider, verb) = match (first, second, third) {
+        ("codex", "resume", Some("--last")) => return Some(Action::ResumeCodexCli),
+        ("codex", "ide", None) | ("open", "codex", Some("ide")) => {
+            return Some(Action::OpenCodexIde)
+        }
+        ("new" | "open" | "resume" | "continue", provider, None | Some("cli")) => (provider, first),
+        (provider, "cli", verb) => (provider, verb.unwrap_or("")),
+        (provider, verb, None) => (provider, verb),
+        _ => return None,
+    };
+    match (provider, verb) {
+        ("codex", "" | "sidebar") => Some(Action::OpenCodexSessions),
+        ("codex", "new" | "open") => Some(Action::OpenCodexCli),
+        ("codex", "resume" | "--last") => Some(Action::ResumeCodexCli),
+        ("agy" | "antigravity", "" | "new" | "open") => Some(Action::OpenAgyCli),
+        ("agy" | "antigravity", "resume" | "continue" | "--continue") => Some(Action::ResumeAgyCli),
+        _ => None,
+    }
+}
+
 pub(crate) fn gather(
     query: &Query,
     keybindings: &KeybindingMap,
@@ -115,6 +150,7 @@ pub(crate) fn gather(
     let mut entries = Vec::new();
 
     if matches!(query.mode, PaletteMode::All | PaletteMode::Commands) {
+        let preferred = preferred_agent_action(&query.text);
         for (action, binding) in keybindings.all_bound_actions() {
             // Launch only from a search. Skim gives the shorter launch label a
             // one-point edge for "codex cli". Prefer browsing on near ties.
@@ -128,37 +164,38 @@ pub(crate) fn gather(
             if launch && query.text.is_empty() {
                 continue;
             }
-            push_if_match(
-                &matcher,
-                &query.text,
-                Entry {
-                    tier: 0,
-                    score: if launch { -2 * FUZZY_SCORE_WEIGHT } else { 0 },
-                    label: action.name().to_string(),
-                    sublabel: match action {
-                        Action::OpenCodexSessions => {
-                            Some("Codex sidebar · Search without starting a session".into())
-                        }
-                        Action::OpenCodexIde => {
-                            Some("Choose a local project before starting a conversation".into())
-                        }
-                        Action::OpenCodexCli => {
-                            Some("Start a new session in the active local directory".into())
-                        }
-                        Action::ResumeCodexCli => {
-                            Some("Latest conversation · codex resume --last".into())
-                        }
-                        Action::ResumeAgyCli => Some("Latest conversation · agy --continue".into()),
-                        Action::OpenAgyCli => {
-                            Some("Start Antigravity in the active local directory".into())
-                        }
-                        _ => None,
-                    },
-                    right: (!binding.is_empty()).then_some(binding),
-                    accept: Accept::Action(action),
+            let mut entry = Entry {
+                tier: 0,
+                score: if launch { -2 * FUZZY_SCORE_WEIGHT } else { 0 },
+                label: action.name().to_string(),
+                sublabel: match action {
+                    Action::OpenCodexSessions => {
+                        Some("Codex sidebar · Search without starting a session".into())
+                    }
+                    Action::OpenCodexIde => {
+                        Some("Choose a local project before starting a conversation".into())
+                    }
+                    Action::OpenCodexCli => {
+                        Some("Start a new session in the active local directory".into())
+                    }
+                    Action::ResumeCodexCli => {
+                        Some("Latest conversation · codex resume --last".into())
+                    }
+                    Action::ResumeAgyCli => Some("Latest conversation · agy --continue".into()),
+                    Action::OpenAgyCli => {
+                        Some("Start Antigravity in the active local directory".into())
+                    }
+                    _ => None,
                 },
-                &mut entries,
-            );
+                right: (!binding.is_empty()).then_some(binding),
+                accept: Accept::Action(action),
+            };
+            if preferred == Some(action) {
+                entry.score = i64::MAX;
+                entries.push(entry);
+            } else {
+                push_if_match(&matcher, &query.text, entry, &mut entries);
+            }
         }
     }
 
@@ -363,6 +400,61 @@ mod tests {
                 entries.first().map(|entry| &entry.accept),
                 Some(&Accept::Action(action))
             );
+        }
+    }
+
+    #[test]
+    fn agent_queries_prefer_the_requested_action_in_either_word_order() {
+        let defaults = KeybindingMap::from_defaults();
+        for (text, action) in [
+            ("new codex", Action::OpenCodexCli),
+            (">Codex  Open", Action::OpenCodexCli),
+            ("codex cli resume", Action::ResumeCodexCli),
+            ("codex resume --last", Action::ResumeCodexCli),
+            ("codex --last", Action::ResumeCodexCli),
+            ("agy resume", Action::ResumeAgyCli),
+            ("agy --continue", Action::ResumeAgyCli),
+            ("continue Antigravity", Action::ResumeAgyCli),
+            ("Open Antigravity CLI", Action::OpenAgyCli),
+            ("new agy", Action::OpenAgyCli),
+            ("codex cli", Action::OpenCodexSessions),
+            ("open codex ide", Action::OpenCodexIde),
+        ] {
+            let entries = gather(
+                &Query::parse(text, PaletteMode::All),
+                &defaults,
+                &[],
+                &[],
+                1,
+            );
+            assert_eq!(
+                entries.first().map(|e| &e.accept),
+                Some(&Accept::Action(action)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn exact_agent_queries_never_infer_arguments_or_override_other_sources() {
+        for text in [
+            "codex resume uuid",
+            "codex resume --last prompt",
+            "agy --continue extra",
+            "new\ncodex",
+            "codex\u{202e} ide",
+            "resume c",
+            "codex ide new",
+        ] {
+            assert_eq!(preferred_agent_action(text), None, "{text:?}");
+        }
+        let defaults = KeybindingMap::from_defaults();
+        for prefix in ["@", "?", ":"] {
+            let q = Query::parse(&format!("{prefix}new codex"), PaletteMode::All);
+            let entries = gather(&q, &defaults, &[], &[], 12);
+            assert!(!entries
+                .iter()
+                .any(|e| matches!(e.accept, Accept::Action(_))));
         }
     }
 
