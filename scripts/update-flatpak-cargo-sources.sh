@@ -101,6 +101,8 @@ else
 fi
 GENERATOR="${WORK_DIR}/flatpak-cargo-generator.py"
 curl --fail --location --silent --show-error \
+    --connect-timeout 10 --max-time 30 \
+    --retry 3 --retry-max-time 60 \
     --output "${GENERATOR}" \
     "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/${GENERATOR_COMMIT}/cargo/flatpak-cargo-generator.py"
 
