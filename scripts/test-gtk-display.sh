@@ -65,6 +65,7 @@ tests=(
     eva_companion::work_plans::tests::retained_reports_require_explicit_native_actions_and_clear_at_scope_boundaries
     vte_reference::tests::mapped_vte_never_reconstructs_a_url_authority
     vte_reference::tests::mapped_vte_blocks_ambiguous_paths_and_preserves_native_selection
+    app::tests::mapped_startup_terminal_owns_the_first_key_before_a_tick
     app::tests::startup_terminal_focus_survives_delayed_window_mapping
     app::tests::startup_focus_completion_releases_ownership_and_closed_requests
     app::tests::startup_chat_focus_recovers_a_passive_root_without_stealing_user_focus

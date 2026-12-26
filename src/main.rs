@@ -321,6 +321,17 @@ pub(crate) fn queue_startup_terminal_focus(
     search: SearchBar,
 ) {
     let terminal = terminal.upcast::<gtk4::Widget>();
+    // A presented window can already accept keys before its first frame
+    // tick. Leaving focus on a decoration lets an early Space or Return
+    // activate that button and cancels the pending terminal focus request.
+    // Only grab mapped input so that the IM context gets a real focus-in.
+    if tab_focus_request_is_current(generation.get(), request, notebook.current_page(), page)
+        && !search.is_search_mode()
+        && terminal.is_mapped()
+        && !terminal.has_focus()
+    {
+        crate::terminal::focus_terminal_without_viewport_reveal(&terminal);
+    }
     let cancel = {
         let generation = generation.clone();
         move || {
@@ -3147,6 +3158,44 @@ mod tests {
                 complete: false,
             }
         );
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK display"]
+    fn mapped_startup_terminal_owns_the_first_key_before_a_tick() {
+        use gtk4::prelude::*;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        gtk4::init().expect("GTK display");
+        let notebook = gtk4::Notebook::new();
+        let terminal = gtk4::TextView::new();
+        notebook.append_page(&terminal, None::<&gtk4::Widget>);
+        let chrome = gtk4::Button::with_label("Close");
+        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        root.append(&chrome);
+        root.append(&notebook);
+        let window = gtk4::Window::builder().child(&root).build();
+        window.present();
+        assert!(terminal.is_mapped());
+        assert!(chrome.grab_focus());
+        let generation = Rc::new(Cell::new(2));
+        let request = |id| {
+            super::queue_startup_terminal_focus(
+                &notebook,
+                &window,
+                generation.clone(),
+                id,
+                terminal.clone(),
+                0,
+                gtk4::SearchBar::new(),
+            );
+        };
+        request(1);
+        assert_eq!(GtkWindowExt::focus(&window), Some(chrome.upcast()));
+        request(2);
+        assert_eq!(GtkWindowExt::focus(&window), Some(terminal.upcast()));
+        window.close();
     }
 
     #[test]

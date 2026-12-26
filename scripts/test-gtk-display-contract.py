@@ -3,10 +3,11 @@
 
 Checks shell orchestration only. A pass is NOT native GTK acceptance.
 """
-import json
+import ast
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -30,30 +31,39 @@ IME = {CONTEXT, CONTEXT_QUEUE, COMPOSER, "block_view::tests::native_ime_commit_c
        "block_view::tests::native_ime_initial_and_returning_stack_tab_keep_same_owner",
        "block_view::tests::native_ime_notebook_startup_and_return_use_production_focus_queues"}
 FAKE_CHILD = r'''
-import json, os, sys, time
-from pathlib import Path
-name, args = Path(sys.argv[0]).name, sys.argv[1:]
+import os, sys, time
+name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 e = os.environ
-tests = json.loads(Path(e["CONTRACT_TESTS"]).read_text())
-with open(e["CONTRACT_LOG"], "a") as f:
-    f.write(json.dumps({"command": name, "args": args, "pid": os.getpid(),
-        "env": {k: v for k, v in e.items() if k.startswith("XDG_") or k in
-            ["G_DEBUG", "GTK_A11Y", "GTK_IM_MODULE", "RUST_TEST_THREADS", "GDK_BACKEND",
-             "GSK_RENDERER", "LIBGL_ALWAYS_SOFTWARE", "NO_AT_BRIDGE"]}}) + "\n")
-if name == "dbus-run-session":
-    assert args[0].startswith("--config-file=") and args[1] == "--", args
-    os.execvp(args[2], args[2:])
-elif name == "xvfb-run":
+environment = {k: v for k, v in e.items() if k.startswith("XDG_") or k in
+               ("G_DEBUG", "GTK_A11Y", "GTK_IM_MODULE", "RUST_TEST_THREADS", "GDK_BACKEND",
+                "GSK_RENDERER", "LIBGL_ALWAYS_SOFTWARE", "NO_AT_BRIDGE")}
+
+def record(command, argv):
+    with open(e["CONTRACT_LOG"], "a") as log:
+        # The private log is read once by the parent. Keep the short-lived
+        # fixtures free of JSON and regular-expression imports.
+        print({"command": command, "args": argv, "pid": os.getpid(), "env": environment}, file=log)
+
+record(name, args)
+if name == "timeout":
+    # All three mock wrappers used exec without changing the environment.
+    # Validate and record each invocation in the same process, then exec
+    # the actual env/oracle command (or the diagnostic debugger fixture).
+    assert args[:2] == ["--signal=TERM", "--kill-after=10s"], args
+    assert args[2] in ("120s", "240s") and args[3] == "dbus-run-session", args
+    record(args[3], args[4:])
+    args = args[4:]
+    assert args[0].startswith("--config-file=") and args[1:3] == ["--", "xvfb-run"], args
+    record(args[2], args[3:])
+    args = args[3:]
     drag = "ui::sidebar_resize::tests::native_sidebar_drags_preserve_requests_and_input_focus"
     screen = "1600x900x24" if drag in args else "1280x800x24"
     assert args[:2] == ["--auto-servernum", f"--server-args=-screen 0 {screen} -nolisten tcp"], args
     os.execvp(args[2], args[2:])
-elif name == "timeout":
-    assert args[:2] == ["--signal=TERM", "--kill-after=10s"], args
-    assert args[2] in ("120s", "240s"), args
-    os.execvp(args[3], args[3:])
 elif name == "cargo":
-    manifest = Path.cwd() / "target/vte-oracle/source/Cargo.toml"
+    with open(e["CONTRACT_TESTS"]) as inventory:
+        tests = inventory.read().splitlines()
+    manifest = os.path.join(os.getcwd(), "target/vte-oracle/source/Cargo.toml")
     prefix = ["test", "--manifest-path", str(manifest), "--locked", "--features", "vte-oracle",
               "--lib", "--features", "shared-terminal"]
     assert args[:len(prefix)] == prefix, args
@@ -63,6 +73,7 @@ elif name == "cargo":
         for test in tests[:-1] if e["CONTRACT_MODE"] == "missing-test" else tests:
             print(test + ": test")
     elif args == ["--no-run", "--message-format=json"]:
+        import json
         print(json.dumps({"reason": "compiler-artifact", "executable": "/fake/test-binary",
                           "profile": {"test": True}, "target": {"kind": ["lib"]}}))
     else:
@@ -70,12 +81,13 @@ elif name == "cargo":
         test = args[0]
         assert test in tests
         if e["CONTRACT_MODE"].startswith("cancel-") and test == tests[0]:
-            Path(e["CONTRACT_READY"]).touch()
+            open(e["CONTRACT_READY"], "a").close()
             deadline = time.monotonic() + 10
-            while not Path(e["CONTRACT_RELEASE"]).exists():
+            while not os.path.exists(e["CONTRACT_RELEASE"]):
                 assert time.monotonic() < deadline, "contract parent did not release child"
                 time.sleep(.01)
-        sys.exit(json.loads(e["CONTRACT_FAILURES"]).get(test, 0))
+        failures = dict(line.rsplit("=", 1) for line in e["CONTRACT_FAILURES"].splitlines())
+        sys.exit(int(failures.get(test, 0)))
 elif name == "gdb":
     if args == ["--version"]: print("fake gdb")
     else: sys.exit(7)
@@ -109,15 +121,21 @@ def main():
         # Closed PATH: no real Cargo/display/debugger can be used accidentally.
         for command in ("dirname", "mktemp", "mkdir", "chmod", "rm", "grep", "tee", "cat", "env"):
             (bindir / command).symlink_to(shutil.which(command))
-        (bindir / "python3").symlink_to(sys.executable)
+        # The real oracle also uses only the standard library. Retain its
+        # argv and process identity without importing user site hooks.
+        python = bindir / "python3"
+        python.write_text(f'#!{bash}\nexec {shlex.quote(sys.executable)} -S "$@"\n')
+        python.chmod(0o755)
         fake_commands = ("cargo", "dbus-run-session", "dbus-daemon", "xvfb-run", "xdotool",
                          "timeout", "gdb", "git", "sha256sum")
         for command in fake_commands:
             child = bindir / command
-            child.write_text(f"#!{sys.executable}\n" + FAKE_CHILD)
+            # Each display case execs several of these stdlib-only fixtures.
+            # Do not run arbitrary site initialization thousands of times.
+            child.write_text(f"#!{sys.executable} -S\n" + FAKE_CHILD)
             child.chmod(0o755)
-        inventory = root / "tests.json"
-        inventory.write_text(json.dumps(tests))
+        inventory = root / "tests.txt"
+        inventory.write_text("\n".join(tests))
         env = dict(os.environ)
         for key in ("BASH_ENV", "FORGE_NATIVE_CRASH_DIAGNOSTICS", "GTK_PAINT_DIAGNOSTICS_DIR"):
             env.pop(key, None)
@@ -137,11 +155,12 @@ def main():
             ("missing-wrapper", {}, 1),
         ]
         for mode, failures, status in cases:
-            log = root / f"{mode}.jsonl"
+            log = root / f"{mode}.log"
             ready, release = root / f"{mode}.ready", root / f"{mode}.release"
             if mode == "missing-wrapper": (bindir / "xvfb-run").unlink()
             run_env = {**env, "CONTRACT_MODE": mode, "CONTRACT_LOG": str(log),
-                       "CONTRACT_FAILURES": json.dumps(failures), "CONTRACT_READY": str(ready),
+                       "CONTRACT_FAILURES": "\n".join(f"{k}={v}" for k, v in failures.items()),
+                       "CONTRACT_READY": str(ready),
                        "CONTRACT_RELEASE": str(release),
                        "FORGE_NATIVE_CRASH_DIAGNOSTICS": "1" if mode == "diagnostic" else "0"}
             process = subprocess.Popen([bash, str(runner)], env=run_env, text=True,
@@ -167,7 +186,7 @@ def main():
                 raise
             output = stdout + stderr
             assert process.returncode == status, (mode, process.returncode, output)
-            records = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            records = [ast.literal_eval(line) for line in log.read_text().splitlines()] if log.exists() else []
             calls = [r for r in records if r["command"] == "cargo"
                      and "--list" not in r["args"] and "--no-run" not in r["args"]]
             if mode.startswith("cancel-"):
