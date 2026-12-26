@@ -6,6 +6,10 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Copy filtered Quick Select values as a JSON array with `Shift+Enter`
+  or **Copy JSON**. Plain-text copying keeps its existing shortcuts.
+- Find whole words next to superscripts and fractions without skipping an
+  overlapping match or a longer regex alternative in cross-block search.
 - Match complete filenames in Quick Select with `name:main.rs` or
   `文件名：*.pdf`. Copying still preserves the original location.
 - Keep looking for whole words in cross-block search when an earlier

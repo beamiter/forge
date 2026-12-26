@@ -1272,7 +1272,7 @@ fn metadata_filter_hits_with_budget<'a>(
 
 /// Immutable query inputs shared by each budget slice of a pattern search.
 struct PatternSearchQuery<'a> {
-    re: &'a regex::Regex,
+    re: &'a dyn super::prepared_search::LinePattern,
     options: CrossBlockSearchOptions,
     scope: CrossBlockSearchScope,
     max_hits: usize,
@@ -2957,6 +2957,7 @@ impl TermView {
             &mut scan_budget,
             resume,
         );
+        re.check_numeric_budget()?;
         Ok(match resume {
             Some(cursor) => CrossBlockSearchReport::budget_stopped(hits, cursor),
             None => CrossBlockSearchReport::finished(hits),
@@ -3168,7 +3169,9 @@ impl TermView {
             ) else {
                 return false;
             };
-            if !jterm_gtk_view::select_finished_text_bytes(command, hit.selected) {
+            if expression.check_numeric_budget().is_err()
+                || !jterm_gtk_view::select_finished_text_bytes(command, hit.selected)
+            {
                 return false;
             }
             super::document_highlights::paint(command, hit.highlights);
