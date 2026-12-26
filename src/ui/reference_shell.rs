@@ -13,6 +13,7 @@ use std::rc::{Rc, Weak};
 mod navigation_drawer;
 #[path = "workspace_menu.rs"]
 mod workspace_menu;
+pub(super) use workspace_menu::title_ellipsis;
 
 const INSPECTOR_CHROME_KEY: &str = "forge-reference-inspector-chrome";
 const OBSERVED_INSPECTOR_KEY: &str = "forge-observed-inspector-model";
@@ -1261,6 +1262,9 @@ pub(crate) fn sync_canvas_header(ui: &UiState, page: Option<&gtk4::Widget>) {
             continue;
         };
         if label.text().as_str() != text {
+            if class == "reference-canvas-title" {
+                label.set_ellipsize(title_ellipsis(&tab));
+            }
             label.set_text(&text);
             label.set_tooltip_text(Some(&text));
         }

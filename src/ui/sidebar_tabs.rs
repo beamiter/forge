@@ -190,14 +190,15 @@ impl UiState {
         let label = Label::new(None);
         label.set_xalign(0.0);
         label.set_hexpand(true);
-        label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         label.set_single_line_mode(true);
         // Follow the strip's label instead of snapshotting its text, so a tab
         // that renames itself mid-session updates here too.
-        row.title
-            .bind_property("label", &label, "label")
-            .sync_create()
-            .build();
+        for property in ["label", "ellipsize", "tooltip-text"] {
+            row.title
+                .bind_property(property, &label, property)
+                .sync_create()
+                .build();
+        }
         if let Some(source) = &row.connection {
             let connection = Label::new(None);
             for property in ["label", "visible", "css-classes", "tooltip-text"] {

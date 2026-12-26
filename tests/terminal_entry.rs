@@ -121,6 +121,7 @@ mod workspace_menu;
 #[test]
 #[ignore = "requires a GTK display"]
 fn jvide_menu_tracks_active_and_background_titles_in_place() {
+    use gtk4::pango::EllipsizeMode;
     use gtk4::prelude::*;
     use gtk4::{Button, Label, MenuButton, Notebook, Orientation, Popover, Window};
 
@@ -159,17 +160,22 @@ fn jvide_menu_tracks_active_and_background_titles_in_place() {
     let label = |row: &Button| row.child().and_downcast::<Label>().unwrap();
     let before = label(&active);
     assert_eq!(before.text(), "✓  Shell");
+    assert_eq!(before.ellipsize(), EllipsizeMode::End);
+    assert_eq!(label(&background).ellipsize(), EllipsizeMode::Middle);
     first.set_text("JVide [+] · 测试.py");
     second.set_text("JVide [+] · 项目.rs");
     assert_eq!(label(&active), before);
     assert_eq!(before.text(), "✓  JVide [+] · 测试.py");
+    assert_eq!(before.ellipsize(), EllipsizeMode::Middle);
     assert_eq!(label(&background).text(), "JVide [+] · 项目.rs");
     assert_eq!(background.tooltip_text().unwrap(), "JVide [+] · 项目.rs");
     second.set_text("Private");
     assert_eq!(label(&background).text(), "Private");
+    assert_eq!(label(&background).ellipsize(), EllipsizeMode::End);
     assert_eq!(background.tooltip_text().unwrap(), "Private");
     first.set_text("shell\nname");
     assert_eq!(before.text(), "✓  shell�name");
+    assert_eq!(before.ellipsize(), EllipsizeMode::End);
     assert_eq!(active.tooltip_text().unwrap(), "shell�name");
     let missing = workspace_menu::title_button(None, 2, false);
     assert_eq!(label(&missing).text(), "Terminal 3");

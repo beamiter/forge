@@ -974,40 +974,15 @@ pub(crate) fn open_uri(uri: &str) {
     }
 }
 
-pub(crate) fn show_rename_dialog(
-    window: &adw::ApplicationWindow,
-    label: &Label,
-    custom_title: Rc<Cell<bool>>,
-) {
-    let dialog = adw::AlertDialog::new(Some("Rename tab"), None);
-    crate::ui::reference_shell::style_workspace_dialog(&dialog);
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("rename", "Rename");
-    dialog.set_default_response(Some("rename"));
-    dialog.set_close_response("cancel");
-    dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
-
+fn rename_entry(label: &Label, private: bool) -> Entry {
     let entry = Entry::new();
-    entry.set_text(&label.text());
+    // The notebook holds the real title even while the visible tab is
+    // private. Never copy that title into an editable, selectable field.
+    if !private {
+        entry.set_text(&label.text());
+    }
     entry.set_activates_default(true);
-    dialog.set_extra_child(Some(&entry));
-
-    let label_clone = label.clone();
-    let custom_title_clone = custom_title.clone();
-    let value = entry.clone();
-    dialog.connect_response(None, move |_dialog, response| {
-        if response == "rename" {
-            let text = value.text();
-            let trimmed = text.trim();
-            if !trimmed.is_empty() {
-                let title = jterm_core::review_input::safe_inline_display(trimmed, 512);
-                label_clone.set_text(&title);
-                custom_title_clone.set(true);
-            }
-        }
-    });
-
-    dialog.present(Some(window));
+    entry
 }
 
 pub(crate) fn show_rename_dialog_with_strip(
@@ -1025,9 +1000,7 @@ pub(crate) fn show_rename_dialog_with_strip(
     dialog.set_close_response("cancel");
     dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
 
-    let entry = Entry::new();
-    entry.set_text(&label.text());
-    entry.set_activates_default(true);
+    let entry = rename_entry(label, private_title.get());
     dialog.set_extra_child(Some(&entry));
 
     let label_clone = label.clone();
@@ -1292,6 +1265,19 @@ pub(crate) fn reattach_terminal_to_tree(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn private_rename_does_not_copy_the_notebook_title() {
+        use gtk4::prelude::*;
+        gtk4::init().expect("GTK display");
+        let label = gtk4::Label::new(Some("JVide [+] · 结算.py"));
+        let entry = super::rename_entry(&label, true);
+        assert!(entry.text().is_empty());
+        entry.set_text("Alias");
+        assert_eq!(label.text(), "JVide [+] · 结算.py");
+        assert_eq!(super::rename_entry(&label, false).text(), label.text());
+    }
+
     #[test]
     fn launch_failure_names_the_requested_executable_and_preserves_its_cause() {
         let error = super::launch_error_with_program(

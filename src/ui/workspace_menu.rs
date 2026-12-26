@@ -2,6 +2,17 @@
 use gtk4::prelude::*;
 use gtk4::{Button, Label, Notebook, Popover, Widget};
 
+/// Preserve the distinguishing filename suffix and the edit marker. Pango
+/// fits the public label to the available pixels, including after a resize.
+pub(crate) fn title_ellipsis(public: &str) -> gtk4::pango::EllipsizeMode {
+    use gtk4::pango::EllipsizeMode;
+    if public.starts_with("JVide · ") || public.starts_with("JVide [+] · ") {
+        EllipsizeMode::Middle
+    } else {
+        EllipsizeMode::End
+    }
+}
+
 /// A changed page list or a different selected tab invalidates the row
 /// targets or check mark. OSC and privacy updates leave both intact.
 pub(super) fn dismiss_on_page_change(notebook: &Notebook, popup: &Popover) {
@@ -18,7 +29,7 @@ pub(super) fn dismiss_on_page_change(notebook: &Notebook, popup: &Popover) {
 }
 
 /// Bind only to the public strip label. Never fall back to the raw notebook
-/// title, which can still hold a private filename. GTK releases both bindings
+/// title, which can still hold a private filename. GTK releases the bindings
 /// when the transient button is dropped.
 pub(super) fn title_button(source: Option<&Label>, index: u32, selected: bool) -> Button {
     let button = Button::new();
@@ -30,6 +41,11 @@ pub(super) fn title_button(source: Option<&Label>, index: u32, selected: bool) -
 
     let prefix = if selected { "✓  " } else { "" };
     if let Some(source) = source {
+        source
+            .bind_property("label", &title, "ellipsize")
+            .transform_to(|_, text: &str| Some(title_ellipsis(text)))
+            .sync_create()
+            .build();
         for (target, property, mark) in [
             (title.upcast_ref::<Widget>(), "label", prefix),
             (button.upcast_ref::<Widget>(), "tooltip-text", ""),

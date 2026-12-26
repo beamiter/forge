@@ -347,6 +347,9 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 临时标题，远程启动、脚本和 Flatpak 跨环境启动不会获得这项声明。
 左侧工作区切换菜单打开时，当前标签和后台标签的文件名与未保存标记会直接
 更新，保留正在选择的菜单项。私密标签的菜单项和悬浮提示只显示 `Private`。
+重命名私密标签时输入框留空，取消或提交空名称均保留原来的标题。
+当文件名较长时，标题栏、标签、侧栏和切换菜单会从中间省略文字，优先保留
+两端的编辑标记和扩展名。悬停可查看完整的公开标题。
 如需关闭标题同步，可在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title = 0`。
 
 启动本地交互式 Shell 时，Forge 根据窗格背景色把 `JTERM_JVIDE_BACKGROUND`

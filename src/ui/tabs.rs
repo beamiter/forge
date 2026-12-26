@@ -22,7 +22,7 @@ use crate::state::{generate_session_id, kill_widget_child_processes};
 use crate::terminal::VteTerminalView;
 #[cfg(any(test, forge_legacy_renderer))]
 use crate::terminal::{collect_terminals, setup_terminal_click_handler};
-use crate::terminal::{default_tab_title, show_rename_dialog, show_rename_dialog_with_strip};
+use crate::terminal::{default_tab_title, show_rename_dialog_with_strip};
 
 /// Only output from an admitted child may turn its connection badge green.
 fn connect_remote_launch_status(leaf: &PaneLeaf, on_status: impl Fn(ConnStatus) + 'static) {
@@ -243,6 +243,52 @@ fn custom_tab_title(notebook: &gtk4::Notebook, page: &gtk4::Widget) -> Option<St
 }
 
 impl UiState {
+    // GtkToggleButton consumes the press before a bubble gesture can
+    // count two clicks. Use the strip's capture gesture, limiting rename
+    // to the title so close, drag and multi-select keep their own events.
+    fn bind_tab_rename(
+        &self,
+        select: &GestureClick,
+        label: &Label,
+        strip: &Label,
+        custom: &Rc<Cell<bool>>,
+        private: &Rc<Cell<bool>>,
+    ) {
+        let header = GestureClick::new();
+        header.set_button(GDK_BUTTON_PRIMARY as u32);
+        for (gesture, title) in [(&header, label), (select, strip)] {
+            let title = title.clone();
+            let label = label.clone();
+            let strip = strip.clone();
+            let window = self.window.clone();
+            let custom = custom.clone();
+            let private = private.clone();
+            gesture.connect_pressed(move |gesture, presses, x, y| {
+                if presses != 2 || has_command_modifier(gesture.current_event_state()) {
+                    return;
+                }
+                let point = gtk4::graphene::Point::new(x as f32, y as f32);
+                let Some(hit) = gesture
+                    .widget()
+                    .and_then(|w| w.compute_point(&title, &point))
+                else {
+                    return;
+                };
+                if title.contains(hit.x() as f64, hit.y() as f64) {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    show_rename_dialog_with_strip(
+                        &window,
+                        &label,
+                        &strip,
+                        custom.clone(),
+                        private.clone(),
+                    );
+                }
+            });
+        }
+        label.add_controller(header);
+    }
+
     /// Apply per-tab title privacy to every visible piece of tab chrome. The
     /// hidden Notebook header remains the real-title store used by rename,
     /// persistence and live OSC/CWD updates.
@@ -286,15 +332,18 @@ impl UiState {
     }
 }
 
-fn is_plain_tab_activation_key(keyval: Key, modifiers: ModifierType) -> bool {
+fn has_command_modifier(modifiers: ModifierType) -> bool {
     let command_modifiers = ModifierType::CONTROL_MASK
         | ModifierType::SHIFT_MASK
         | ModifierType::ALT_MASK
         | ModifierType::SUPER_MASK
         | ModifierType::HYPER_MASK
         | ModifierType::META_MASK;
-    !modifiers.intersects(command_modifiers)
-        && matches!(keyval, Key::Return | Key::KP_Enter | Key::space)
+    modifiers.intersects(command_modifiers)
+}
+
+fn is_plain_tab_activation_key(keyval: Key, modifiers: ModifierType) -> bool {
+    !has_command_modifier(modifiers) && matches!(keyval, Key::Return | Key::KP_Enter | Key::space)
 }
 
 impl UiState {
@@ -1013,26 +1062,6 @@ impl UiState {
         // OSC title/cwd updates to replace it, matching ordinary remote tabs.
         let custom_title = Rc::new(Cell::new(leaf.is_remote()));
         attach_tab_custom_title_cell(&page_widget, custom_title.clone());
-        let rename_header = GestureClick::new();
-        rename_header.set_button(GDK_BUTTON_PRIMARY as u32);
-        let window_for_rename = self.window.clone();
-        let label_for_rename = label.clone();
-        let strip_for_rename = strip_label.clone();
-        let custom_for_rename = custom_title.clone();
-        let private_for_rename = private_title.clone();
-        rename_header.connect_pressed(move |_, presses, _, _| {
-            if presses == 2 {
-                show_rename_dialog_with_strip(
-                    &window_for_rename,
-                    &label_for_rename,
-                    &strip_for_rename,
-                    custom_for_rename.clone(),
-                    private_for_rename.clone(),
-                );
-            }
-        });
-        label.add_controller(rename_header);
-
         // A pane may be detached more than once. Each binding is scoped to the
         // tab identity assigned by this move, so older callbacks become inert
         // instead of updating a sibling tab's chrome.
@@ -1169,6 +1198,7 @@ impl UiState {
         let select = GestureClick::new();
         select.set_button(GDK_BUTTON_PRIMARY as u32);
         select.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        self.bind_tab_rename(&select, &label, &strip_label, &custom_title, &private_title);
         select.connect_pressed(move |gesture, presses, _, _| {
             if presses != 1 {
                 return;
@@ -2549,22 +2579,6 @@ impl UiState {
         label.set_max_width_chars(64);
         label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
-        let rename_click = GestureClick::new();
-        rename_click.set_button(GDK_BUTTON_PRIMARY as u32);
-        let label_for_rename = label.clone();
-        let window_for_rename = self.window.clone();
-        let custom_title_for_rename = custom_title.clone();
-        rename_click.connect_pressed(move |_, n_press, _, _| {
-            if n_press == 2 {
-                show_rename_dialog(
-                    &window_for_rename,
-                    &label_for_rename,
-                    custom_title_for_rename.clone(),
-                );
-            }
-        });
-        label.add_controller(rename_click);
-
         // Auto-update tab title from CWD changes reported via OSC 7
         let label_for_pwd = label.clone();
         let custom_title_for_pwd = custom_title.clone();
@@ -2987,26 +3001,16 @@ impl UiState {
         // their tab alone committed a focus-out report and marked it active.
         self.connect_tab_activity(&view_type, &view_type.root_widget());
 
-        // Double-click to rename on strip button too
-        let rename_click_strip = GestureClick::new();
-        rename_click_strip.set_button(GDK_BUTTON_PRIMARY as u32);
-        let label_for_rename_strip = label.clone();
-        let strip_label_for_rename = strip_label.clone();
-        let window_for_rename_strip = self.window.clone();
-        let custom_title_for_rename_strip = custom_title.clone();
-        let private_title_for_rename_strip = private_title.clone();
-        rename_click_strip.connect_pressed(move |_, n_press, _, _| {
-            if n_press == 2 {
-                show_rename_dialog_with_strip(
-                    &window_for_rename_strip,
-                    &label_for_rename_strip,
-                    &strip_label_for_rename,
-                    custom_title_for_rename_strip.clone(),
-                    private_title_for_rename_strip.clone(),
-                );
-            }
-        });
-        strip_btn.add_controller(rename_click_strip);
+        let click_gesture = GestureClick::new();
+        click_gesture.set_button(GDK_BUTTON_PRIMARY as u32);
+        click_gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        self.bind_tab_rename(
+            &click_gesture,
+            &label,
+            &strip_label,
+            &custom_title,
+            &private_title,
+        );
 
         // Right-click context menu on tab button
         let right_click_gesture = GestureClick::new();
@@ -3269,10 +3273,6 @@ impl UiState {
         strip_btn.add_controller(close_gesture);
 
         // Multi-select click handler: supports Ctrl+Click (toggle), Shift+Click (range), plain click (normal)
-        let click_gesture = GestureClick::new();
-        click_gesture.set_button(1);
-        click_gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
-
         let ui_for_select = self.clone();
         let tab_name_for_select = tab_widget_name.clone();
         let notebook_for_select = self.notebook.clone();
