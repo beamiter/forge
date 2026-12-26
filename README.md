@@ -346,8 +346,16 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 设置仍然优先。Forge 通过 `JTERM_JVIDE_TUI=title-v1` 告知 JVide 支持这种
 临时标题，远程启动、脚本和 Flatpak 跨环境启动不会获得这项声明。
 如需关闭标题同步，可在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title = 0`。
+
+启动本地交互式 Shell 时，Forge 根据窗格背景色把 `JTERM_JVIDE_BACKGROUND`
+设为 `light` 或 `dark`。JVide 启动时据此选择明暗。若要固定背景，可在
+`~/.vimrc.before` 中设置 `let g:vimrc_background = 'dark'` 或 `set background=light`。
+切换主题后，新开的 Shell 会使用更新后的背景提示。
+
 从本地代码窗口按 `Space vt` 可另开一个位于项目根目录的 Forge 窗口。
 用 `:JVideTerminal! forge` 可直接进入当前文件所在的目录。
+按 `Space vT`（`:JVideTerminals`）可选择宿主。用 Tab 切换这两个目录，
+按回车打开 Shell 或按 Esc 继续编辑。
 
 恢复会话时，各本地窗格保留关闭前的模式，包括分屏中的每一侧。修改新标签的默认模式后，
 已有窗格仍按原模式恢复。启动时指定 `forge --mode shell` 可覆盖本窗口的模式，包括恢复的

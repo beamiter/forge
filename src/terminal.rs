@@ -317,7 +317,7 @@ impl VteTerminalView {
             session_id,
             initial_commands,
             env_extra,
-            config.borrow().vim9.auto_gui,
+            config.clone(),
             on_launched,
             launch_failed_callbacks.clone(),
         );
@@ -738,7 +738,7 @@ fn spawn_shell(
     session_id: Option<&str>,
     launch_owner: Rc<launch_owner::LaunchOwner>,
     env_extra: Vec<(String, String)>,
-    auto_gui: bool,
+    config: &RefCell<Config>,
     allow_home_fallback: bool,
     on_settled: Option<Box<dyn FnOnce()>>,
     on_resolved: Box<dyn FnOnce(Result<(), String>)>,
@@ -780,7 +780,7 @@ fn spawn_shell(
     // the frozen envv) and a flatpak-spawn host wrapper (through wrap_argv).
     let argv_vec = crate::agent_cli::inline_argv(&argv_vec);
     let vim_environment = if env_extra.is_empty() {
-        crate::vim9_ide::shell_environment(argv_owned, auto_gui)
+        crate::vim9_ide::shell_environment(argv_owned, &config.borrow())
     } else {
         Vec::new()
     };

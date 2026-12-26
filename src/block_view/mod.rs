@@ -16240,7 +16240,7 @@ impl TermView {
 
         // Only this pane's own variables belong here. The PTY spawner sets
         // the terminal profile and pager default for local and bridged shells.
-        let vim_environment = crate::vim9_ide::shell_environment(shell_argv, config.vim9.auto_gui);
+        let vim_environment = crate::vim9_ide::shell_environment(shell_argv, config);
         let mut env_extra: Vec<(&str, &str)> = vim_environment
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
