@@ -114,3 +114,67 @@ fn jvide_title_is_temporary_even_when_pty_reads_split_utf8() {
     pane.feed(b"\x1b[?1004l").unwrap();
     assert_eq!(pane.encode_focus(false), None);
 }
+
+#[path = "../src/ui/workspace_menu.rs"]
+mod workspace_menu;
+
+#[test]
+#[ignore = "requires a GTK display"]
+fn jvide_menu_tracks_active_and_background_titles_in_place() {
+    use gtk4::prelude::*;
+    use gtk4::{Button, Label, MenuButton, Notebook, Orientation, Popover, Window};
+
+    gtk4::init().expect("GTK display");
+    let notebook = Notebook::new();
+    let first = Label::new(Some("Shell"));
+    let second = Label::new(Some("JVide · 项目.rs"));
+    notebook.append_page(&first, None::<&Label>);
+    notebook.append_page(&second, None::<&Label>);
+    let popup = Popover::new();
+    workspace_menu::dismiss_on_page_change(&notebook, &popup);
+    let active = workspace_menu::title_button(Some(&first), 0, true);
+    let background = workspace_menu::title_button(Some(&second), 1, false);
+    let rows = gtk4::Box::new(Orientation::Vertical, 0);
+    rows.append(&active);
+    rows.append(&background);
+    popup.set_child(Some(&rows));
+    let trigger = MenuButton::new();
+    trigger.set_popover(Some(&popup));
+    let layout = gtk4::Box::new(Orientation::Vertical, 0);
+    layout.append(&trigger);
+    layout.append(&notebook);
+    let window = Window::new();
+    window.set_child(Some(&layout));
+    window.present();
+    // Wayland configures the parent before it can position a popover.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !window.is_mapped() || trigger.width() == 0 {
+        assert!(std::time::Instant::now() < deadline, "window failed to map");
+        gtk4::glib::MainContext::default().iteration(false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    trigger.popup();
+    assert!(popup.is_visible());
+
+    let label = |row: &Button| row.child().and_downcast::<Label>().unwrap();
+    let before = label(&active);
+    assert_eq!(before.text(), "✓  Shell");
+    first.set_text("JVide [+] · 测试.py");
+    second.set_text("JVide [+] · 项目.rs");
+    assert_eq!(label(&active), before);
+    assert_eq!(before.text(), "✓  JVide [+] · 测试.py");
+    assert_eq!(label(&background).text(), "JVide [+] · 项目.rs");
+    assert_eq!(background.tooltip_text().unwrap(), "JVide [+] · 项目.rs");
+    second.set_text("Private");
+    assert_eq!(label(&background).text(), "Private");
+    assert_eq!(background.tooltip_text().unwrap(), "Private");
+    first.set_text("shell\nname");
+    assert_eq!(before.text(), "✓  shell�name");
+    assert_eq!(active.tooltip_text().unwrap(), "shell�name");
+    let missing = workspace_menu::title_button(None, 2, false);
+    assert_eq!(label(&missing).text(), "Terminal 3");
+    assert!(popup.is_visible(), "titles must not dismiss the menu");
+    notebook.set_current_page(Some(1));
+    assert!(!popup.is_visible(), "tab switch invalidates the check mark");
+    window.destroy();
+}

@@ -697,7 +697,7 @@ impl UiState {
             // The mirror binds to this label for its text, but a filtered
             // tab appearing or disappearing is a visibility change it has to
             // be told about.
-            ui.refresh_sidebar_tab_title(button.widget_name().as_str());
+            ui.refresh_sidebar_tab_title(button.widget_name().as_str(), label.text().as_str());
         });
     }
 

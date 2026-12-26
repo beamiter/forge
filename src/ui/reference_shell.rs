@@ -11,6 +11,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 #[path = "navigation_drawer.rs"]
 mod navigation_drawer;
+#[path = "workspace_menu.rs"]
+mod workspace_menu;
 
 const INSPECTOR_CHROME_KEY: &str = "forge-reference-inspector-chrome";
 const OBSERVED_INSPECTOR_KEY: &str = "forge-observed-inspector-model";
@@ -1363,18 +1365,6 @@ pub(super) fn private_session(ui: &UiState) -> bool {
         .is_some_and(|flag| flag.get())
 }
 
-fn workspace_menu_snapshot(ui: &UiState) -> Vec<(String, Option<String>)> {
-    (0..ui.notebook.n_pages())
-        .filter_map(|index| {
-            let page = ui.notebook.nth_page(Some(index))?;
-            Some((
-                page.widget_name().to_string(),
-                super::tab_display_title(&ui.notebook, &page),
-            ))
-        })
-        .collect()
-}
-
 /// A remote pane may only contribute its reported remote directory. Looking
 /// up the local SSH client's process directory would describe another host.
 fn session_directory(ui: &UiState) -> Option<String> {
@@ -2387,56 +2377,33 @@ pub(crate) fn install(
         .build();
     workspace_popup.set_child(Some(&workspace_scroll));
     workspace.set_popover(Some(&workspace_popup));
-    let workspace_snapshot = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let snapshot_for_privacy = workspace_snapshot.clone();
-    let workspace_popup_for_privacy = workspace_popup.downgrade();
-    let ui_for_privacy = Rc::downgrade(ui);
-    ui.window.connect_title_notify(move |_| {
-        // Ordinary terminal heartbeat notifications can repeat the same title.
-        // Dismiss only when displayed row identities/titles actually changed;
-        // privacy changes therefore remove the previous public rows promptly.
-        if let (Some(popup), Some(ui)) = (
-            workspace_popup_for_privacy.upgrade(),
-            ui_for_privacy.upgrade(),
-        ) {
-            if popup.is_visible() && *snapshot_for_privacy.borrow() != workspace_menu_snapshot(&ui)
-            {
-                popup.popdown();
-            }
+    workspace_menu::dismiss_on_page_change(&ui.notebook, &workspace_popup);
+    // A hidden menu should stop observing OSC traffic immediately.
+    let rows = workspace_list.clone();
+    workspace_popup.connect_hide(move |_| {
+        while let Some(child) = rows.first_child() {
+            rows.remove(&child);
         }
     });
     let weak_ui = Rc::downgrade(ui);
     workspace_popup.connect_show(move |popup| {
-        while let Some(child) = workspace_list.first_child() {
-            workspace_list.remove(&child);
-        }
         let Some(ui) = weak_ui.upgrade() else {
             return;
         };
-        *workspace_snapshot.borrow_mut() = workspace_menu_snapshot(&ui);
+        let titles = ui.displayed_tab_titles();
         workspace_list.append(&label("TERMINAL WORKSPACES", "reference-section-label"));
         for index in 0..ui.notebook.n_pages() {
             let Some(page) = ui.notebook.nth_page(Some(index)) else {
                 continue;
             };
-            let title = super::tab_display_title(&ui.notebook, &page)
-                .unwrap_or_else(|| format!("Terminal {}", index + 1));
-            let safe = jterm_core::review_input::safe_inline_display(&title, 160);
-            let button = gtk4::Button::with_label(&format!(
-                "{}{}",
-                if ui.notebook.current_page() == Some(index) {
-                    "✓  "
-                } else {
-                    ""
-                },
-                safe
-            ));
-            button.set_tooltip_text(Some(&safe));
-            if let Some(title) = button.child().and_downcast::<gtk4::Label>() {
-                title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                title.set_max_width_chars(36);
-                title.set_xalign(0.0);
-            }
+            // Use the same privacy-filtered source as the sidebar, including
+            // background tabs whose OSC updates won't change the window title.
+            let source = titles.get(page.widget_name().as_str());
+            let button = workspace_menu::title_button(
+                source,
+                index,
+                ui.notebook.current_page() == Some(index),
+            );
             let ui = Rc::downgrade(&ui);
             let page = page.downgrade();
             let popup = popup.downgrade();

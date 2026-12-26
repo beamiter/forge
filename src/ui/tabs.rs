@@ -433,10 +433,6 @@ impl UiState {
         if label.text() != title {
             label.set_text(&title);
             self.set_tab_strip_label(tab_num, &title);
-            if self.notebook.page_num(page) == self.notebook.current_page() {
-                let private = tab_private_title_cell(page).is_some_and(|flag| flag.get());
-                self.sync_window_title(&title, private);
-            }
         }
     }
 

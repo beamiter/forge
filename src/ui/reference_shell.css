@@ -51,6 +51,8 @@ window.reference-shell decoration { border: 0; padding: 0; margin: 0; border-rad
 .reference-shell .reference-navigation .sidebar-switcher button:not(:checked):hover { color: #c9d9f0; background: #1e2f4a; }
 .reference-shell .reference-navigation .sidebar-switcher button:checked { color: #e3ecff; background: #283d6f; }
 .reference-shell .reference-navigation .sidebar-switcher button:checked:hover { background: #304982; }
+/* The navigation rail stays dark when a local Vim pane uses light paper. */
+.reference-shell .reference-navigation .sidebar-switcher button label { color: inherit; }
 .reference-shell .reference-navigation .tab-strip-search { min-width: 0; min-height: 22px; padding: 3px 6px; margin: 0 0 7px; border-radius: 6px; background: #101c2e; border: 1px solid #2b3b55; color: #b5c5df; font-size: 10px; transition: border-color 120ms ease, box-shadow 120ms ease; }
 .reference-shell .reference-navigation .tab-strip-search:focus-within { border-color: @ACCENT@; box-shadow: 0 0 0 1px alpha(@ACCENT@, .28); }
 .reference-shell .reference-navigation .tab-strip-search text { font-size: 10px; color: #d4e2f8; caret-color: #d4e2f8; }

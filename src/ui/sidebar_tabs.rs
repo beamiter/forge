@@ -71,6 +71,15 @@ impl UiState {
         rows
     }
 
+    /// The visible strip masks private titles before publishing them. The
+    /// workspace menu reads the same labels, even when a filter hides a row.
+    pub(super) fn displayed_tab_titles(&self) -> HashMap<String, Label> {
+        self.mirror_rows()
+            .into_iter()
+            .map(|row| (row.page_name, row.title))
+            .collect()
+    }
+
     /// Bring the sidebar mirror in line with the strip. Cheap and idempotent:
     /// when the page names and their order are unchanged it only refreshes
     /// per-row state, leaving the widgets (and any in-flight click) alone.
@@ -80,13 +89,17 @@ impl UiState {
         self.refresh_sidebar_tab_mirror_rows();
     }
 
-    pub(super) fn refresh_sidebar_tab_title(&self, name: &str) {
+    pub(super) fn refresh_sidebar_tab_title(&self, name: &str, title: &str) {
         if let Some(page) = self
             .notebook
             .current_page()
             .and_then(|index| self.notebook.nth_page(Some(index)))
             .filter(|page| page.widget_name() == name)
         {
+            // Every presentation updates this public label. Keep the active
+            // title in step with the canvas before the next status poll.
+            let private = tab_private_title_cell(&page).is_some_and(|flag| flag.get());
+            self.sync_window_title(title, private);
             super::reference_shell::sync_canvas_header(self, Some(&page));
         }
         self.refresh_sidebar_tab_mirror_rows();
