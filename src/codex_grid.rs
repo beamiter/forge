@@ -12,6 +12,7 @@ pub(crate) struct Grid {
     css: gtk::CssProvider,
     active: Cell<bool>,
     dirty: Cell<bool>,
+    pub(super) preview: RefCell<std::rc::Weak<super::State>>,
     snapshot: RefCell<Option<Rc<glib::GString>>>,
     retries: Cell<u8>,
     fallback: RefCell<Option<gtk::TextTag>>,
@@ -90,7 +91,19 @@ impl Grid {
     // Text changes precede the LAYOUT phase that applies fallback metrics.
     // A fit based on that intermediate height would shrink the PTY permanently.
     pub(crate) fn layout_pending(&self) -> bool {
-        self.active.get() && self.dirty.get()
+        if self.active.get() && self.dirty.get() {
+            return true;
+        }
+        // A file action briefly replaces the reader with a path page. Its
+        // fallback glyphs can make GTK report a taller grid. Shrinking the
+        // PTY then can clip the footer needed to verify the return. Only
+        // defer the same-size fit, never a real window or font resize.
+        self.preview.borrow().upgrade().is_some_and(|state| {
+            state
+                .flight
+                .try_borrow()
+                .map_or(true, |flight| flight.is_some())
+        })
     }
 
     fn disconnect(&self) {

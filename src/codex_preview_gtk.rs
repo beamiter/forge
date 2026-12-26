@@ -40,7 +40,12 @@ pub(crate) fn embedded<P: Pty>(
     if smooth {
         codex_scroll::install(terminal, pid, grid);
     }
-    install(root, terminal.pane(), pid, Some(Rc::downgrade(terminal)));
+    grid.preview.replace(install(
+        root,
+        terminal.pane(),
+        pid,
+        Some(Rc::downgrade(terminal)),
+    ));
 }
 
 fn view_point<P: Pty>(pane: &TerminalPane<P>, event: &gdk::Event) -> Option<gtk::graphene::Point> {
@@ -319,7 +324,7 @@ fn install<P: Pty>(
     pane: &Rc<TerminalPane<P>>,
     pid: i32,
     embedded: Option<Weak<EmbeddedTerminal<P>>>,
-) {
+) -> Weak<State> {
     let events = gtk::EventControllerLegacy::new();
     events.set_propagation_phase(gtk::PropagationPhase::Capture);
     let screen = pane.screen();
@@ -347,7 +352,8 @@ fn install<P: Pty>(
             }
         }
     });
-    let clear = Rc::downgrade(&state);
+    let preview = Rc::downgrade(&state);
+    let clear = preview.clone();
     let weak_view = screen.downgrade();
     screen.buffer().connect_changed(move |_| {
         if let (Some(state), Some(view)) = (clear.upgrade(), weak_view.upgrade()) {
@@ -547,6 +553,7 @@ fn install<P: Pty>(
         glib::Propagation::Stop
     });
     screen.add_controller(events);
+    preview
 }
 
 fn notice(root: &gtk::Box, state: &State, message: &str) {
