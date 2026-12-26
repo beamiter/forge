@@ -219,11 +219,15 @@ fn vte_live_cwd(terminal: &glib::WeakRef<vte4::Terminal>) -> Option<String> {
         .map(|cwd| jterm_core::review_input::safe_inline_display(&cwd, 4 * 1024))
 }
 
+fn pane_tab_title(reported: &str, default: &str) -> String {
+    jterm_core::title_bar::tab_label(crate::jvide_title::for_display(reported), default)
+}
+
 fn tab_label_for_osc_title(title: &str, default: &str, custom: bool) -> Option<String> {
     if custom {
         None
     } else {
-        Some(jterm_core::title_bar::tab_label(title, default))
+        Some(pane_tab_title(title, default))
     }
 }
 
@@ -471,7 +475,7 @@ impl UiState {
             return;
         };
         let reported = leaf.window_title().unwrap_or_default();
-        let mut title = jterm_core::title_bar::tab_label(&reported, "");
+        let mut title = pane_tab_title(&reported, "");
         if title.is_empty() {
             let cwd = self.pane_working_directory(leaf);
             title = jterm_core::title_bar::tab_label(
@@ -1088,10 +1092,8 @@ impl UiState {
                         .upgrade()
                         .and_then(|view| view.window_title())
                         .unwrap_or_default();
-                    let title = jterm_core::title_bar::tab_label(
-                        &reported,
-                        &default_tab_title(tab_num + 1, Some(dir)),
-                    );
+                    let title =
+                        pane_tab_title(&reported, &default_tab_title(tab_num + 1, Some(dir)));
                     header.set_text(&title);
                     if !tab_private_title_cell(&identity).is_some_and(|flag| flag.get()) {
                         strip.set_text(&title);
@@ -1151,10 +1153,8 @@ impl UiState {
                         .upgrade()
                         .and_then(|terminal| terminal.window_title())
                         .unwrap_or_default();
-                    let title = jterm_core::title_bar::tab_label(
-                        &reported,
-                        &default_tab_title(tab_num + 1, Some(dir)),
-                    );
+                    let title =
+                        pane_tab_title(&reported, &default_tab_title(tab_num + 1, Some(dir)));
                     header.set_text(&title);
                     if !tab_private_title_cell(&identity).is_some_and(|flag| flag.get()) {
                         strip.set_text(&title);
@@ -2605,10 +2605,8 @@ impl UiState {
                         .upgrade()
                         .and_then(|view| view.window_title())
                         .unwrap_or_default();
-                    let new_title = jterm_core::title_bar::tab_label(
-                        &reported,
-                        &default_tab_title(tab_index_for_pwd, Some(dir)),
-                    );
+                    let new_title =
+                        pane_tab_title(&reported, &default_tab_title(tab_index_for_pwd, Some(dir)));
                     if label_for_pwd.text().as_str() != new_title {
                         label_for_pwd.set_text(&new_title);
                         if !tab_private_title_cell(&identity).is_some_and(|flag| flag.get()) {
@@ -2638,10 +2636,8 @@ impl UiState {
                         .upgrade()
                         .and_then(|terminal| terminal.window_title())
                         .unwrap_or_default();
-                    let new_title = jterm_core::title_bar::tab_label(
-                        &reported,
-                        &default_tab_title(tab_index_for_pwd, Some(dir)),
-                    );
+                    let new_title =
+                        pane_tab_title(&reported, &default_tab_title(tab_index_for_pwd, Some(dir)));
                     if label_for_pwd.text().as_str() != new_title {
                         label_for_pwd.set_text(&new_title);
                         if !tab_private_title_cell(&identity).is_some_and(|flag| flag.get()) {
@@ -3651,6 +3647,12 @@ mod tests {
         );
         assert_eq!(tab_label_for_osc_title("", "2: ~/projects", true), None);
         assert_eq!(tab_label_for_osc_title("vim", "2: ~/projects", true), None);
+        assert_eq!(tab_label_for_osc_title("JVide · .env", "cwd", true), None);
+        assert_eq!(
+            tab_label_for_osc_title("JVide [+] · .env", "cwd", false).as_deref(),
+            Some("JVide")
+        );
+        assert_eq!(pane_tab_title("JVide · id_rsa", "new cwd"), "JVide");
     }
 
     #[test]

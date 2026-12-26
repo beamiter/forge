@@ -217,6 +217,8 @@ ShellCheck，不会在检查过程中解析出另一份依赖图。
 仓库内的控件对照测试，使用 `vte-oracle` Nix 环境和独立 Cargo 清单。
 `make test-display` 在独立 Xvfb 会话中逐项运行显示回归。只需运行轻量隐私检查时
 可使用 `make privacy`。
+在开发环境中单独验证 JVide 标题栈与敏感文件名隐藏规则，可运行
+`cargo test --locked --test terminal_entry jvide_title`。
 
 `make package` 使用宿主 Cargo 与系统 GTK 开发库。发行归档按兼容系统的动态库
 ABI 分发，不能把 Nix store 解释器/RPATH 烘进裸二进制。日常构建和验收仍使用上面的 Nix 门禁。
@@ -351,6 +353,8 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 当文件名较长时，标题栏、标签、侧栏和切换菜单会从中间省略文字，优先保留
 两端的编辑标记和扩展名。悬停可查看完整的公开标题。
 如需关闭标题同步，可在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title = 0`。
+
+Forge 会复核 JVide 自动标题。收到以点开头的文件名、`id_ed25519` 等凭据名或 `client.pem` 等密钥文件名时，只显示 `JVide`。如果传来的文件名带有目录、不可见格式字符或超过 48 个 Unicode 字符，也会隐藏文件名和修改标记。普通 Shell 标题和手动命名保持原样。
 
 启动本地交互式 Shell 时，Forge 根据窗格背景色把 `JTERM_JVIDE_BACKGROUND`
 设为 `light` 或 `dark`。JVide 启动时据此选择明暗。若要固定背景，可在

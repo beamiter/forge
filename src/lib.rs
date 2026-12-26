@@ -46,6 +46,7 @@ pub(crate) mod font;
 pub(crate) mod font_zoom;
 pub mod git_meta;
 pub(crate) mod history_gc;
+mod jvide_title;
 mod terminal_vim;
 mod vim9_buffer_labels;
 pub(crate) mod vim9_ide;

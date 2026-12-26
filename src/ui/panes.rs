@@ -833,7 +833,15 @@ impl UiState {
 
     /// The OSC title this pane's terminal last reported, if any.
     fn pane_title(&self, leaf: &PaneLeaf) -> Option<String> {
-        leaf.window_title().filter(|title| !title.trim().is_empty())
+        let title = leaf
+            .window_title()
+            .filter(|title| !title.trim().is_empty())?;
+        let shown = crate::jvide_title::for_display(&title);
+        Some(if shown == title {
+            title
+        } else {
+            shown.to_owned()
+        })
     }
 
     /// Exchange two panes' positions in the current tab's split tree after a
