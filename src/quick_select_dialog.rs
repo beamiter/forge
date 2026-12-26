@@ -3,7 +3,10 @@ use adw::prelude::*;
 use gtk::gdk::{Key, ModifierType};
 use gtk4 as gtk;
 use libadwaita as adw;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[cfg(forge_shared_terminal)]
 impl QuickSelect {
@@ -375,7 +378,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
                     .build();
                 value.add_css_class("monospace");
                 value.set_tooltip_text(Some(&item.value));
-                let hint = gtk::Label::new(None);
+                let hint = gtk::Label::new(Some(item.kind));
                 hint.add_css_class("dim-label");
                 hint.add_css_class("caption");
                 line.append(&value);
@@ -385,24 +388,31 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
                     .focusable(false)
                     .build();
                 list.append(&row);
-                rows.push((row, hint));
+                rows.push((row, hint, Cell::new(None)));
             }
             *snapshot.borrow_mut() = picker;
             let filter = move |text: &str| {
                 let mut snapshot = snapshot.borrow_mut();
                 snapshot.filter(text);
                 let mut visible = snapshot.results().enumerate().peekable();
-                for (id, (row, hint)) in rows.iter().enumerate() {
+                for (id, (row, hint, last_slot)) in rows.iter().enumerate() {
                     let show = visible.peek().is_some_and(|(_, (index, _))| *index == id);
                     row.set_visible(show);
                     if let Some((pos, (_, item))) = show.then(|| visible.next()).flatten() {
-                        hint.set_text(&item.hint(pos));
+                        // Only the first nine positions have numbered hints.
+                        // Hidden rows keep their last label until shown again.
+                        let slot = (pos < 9).then_some(pos);
+                        if last_slot.replace(slot) != slot {
+                            hint.set_text(&item.hint(pos));
+                        }
                         if pos == 0 {
                             list.select_row(Some(row));
                         }
                     }
                 }
-                empty.set_text(if rows.is_empty() {
+                empty.set_text(if snapshot.invalid_type() {
+                    "Try type:path,url or -类型：地址、哈希"
+                } else if rows.is_empty() {
                     "No copyable values in this terminal snapshot"
                 } else {
                     "No matches. Try a shorter filter."
@@ -446,9 +456,21 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             }
         }
     };
+    // Candidate selection belongs to the IME. In particular, arrows and
+    // Escape must reach GtkText before the dialog navigates or dismisses.
+    let composing = Rc::new(Cell::new(false));
+    if let Some(text) = query.delegate().and_downcast::<gtk::Text>() {
+        let active = composing.clone();
+        text.connect_preedit_changed(move |_, value| active.set(!value.is_empty()));
+    }
     query.connect_activate({
         let selected = selected.clone();
-        move |_| selected()
+        let composing = composing.clone();
+        move |_| {
+            if !composing.get() {
+                selected();
+            }
+        }
     });
     copy.connect_clicked(move |_| selected());
     all.connect_clicked({
@@ -460,6 +482,9 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak_dialog = dialog.downgrade();
     keys.connect_key_pressed(move |_, key, _, state| {
+        if composing.get() {
+            return false.into();
+        }
         let Some(dialog) = weak_dialog.upgrade() else {
             return false.into();
         };
