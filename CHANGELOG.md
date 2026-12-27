@@ -6,6 +6,14 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Mark Quick Select rows with Insert or the mouse. Ctrl+Enter copies visible
+  marks one per line and Shift+Enter copies them as JSON. With no marks, both
+  shortcuts still copy all matches.
+- Filter explicit ports on links and addresses with `port:443,8000-8099` or
+  `端口：22、443`. Combine with `host:` to narrow the results.
+- Wait for the current HTML preview load to finish before refreshing after
+  repeated saves, preserving the reading position.
+- Stop and reap the workspace host when each native Find test exits.
 - Press F1 in Quick Select to add an editable filter example. Use
   `host:api.example.org` or `主机：*.example.org` to filter links by host.
 - Keep a held Enter from activating a result after adding a filter or
