@@ -83,6 +83,7 @@ impl TerminalTextSurface {
         }
     }
 
+    #[cfg(test)]
     pub fn document_text(&self) -> Option<String> {
         match self {
             #[cfg(any(test, forge_legacy_renderer))]

@@ -1860,21 +1860,12 @@ impl TermView {
                 plan_document_matches(&re, window, remaining, &mut spans)
             };
             if let Some(plan) = selected {
-                if !retry
-                    && backend_surface.reset_cursor
-                    && backend_surface.presentation.is_native()
-                {
-                    backend_surface.presentation.clear_selection();
-                }
                 #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
                 if let Some(terminal) = backend_surface.presentation.native() {
-                    if !retry {
-                        terminal.search_set_regex(Some(&vte_re), 0);
-                        terminal.search_set_wrap_around(false);
-                    }
-                    if !highlighted_terminals.contains(terminal) {
-                        highlighted_terminals.push(terminal.clone());
-                    }
+                    // Each backend surface is one distinct cursor domain.
+                    // Defer selection signals and regex installation until
+                    // both the completed and live scans have finished.
+                    highlighted_terminals.push(terminal.clone());
                 }
                 #[cfg(forge_shared_terminal)]
                 if let Some(document) = backend_surface.presentation.document() {
@@ -1883,13 +1874,7 @@ impl TermView {
                         .into_iter()
                         .next()
                         .expect("a document has one search window");
-                    pending_highlights.push((
-                        surfaces.len(),
-                        document.clone(),
-                        backend_surface.reset_cursor,
-                        window.text,
-                        spans,
-                    ));
+                    pending_highlights.push((surfaces.len(), document.clone(), window.text, spans));
                 }
                 surfaces.push(FindSurface {
                     block_id: backend_surface.block_id,
@@ -1943,13 +1928,9 @@ impl TermView {
                 return FindSearchResult::ScanLimit;
             }
             self.clear_find();
-            #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
-            for terminal in &highlighted_terminals {
-                terminal.unselect_all();
-                terminal.search_set_regex(Some(&vte_re), 0);
-                terminal.search_set_wrap_around(false);
-            }
         }
+        #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
+        let completed_native_count = highlighted_terminals.len();
 
         // When trusted absolute rows are unavailable (or the bounded snapshot
         // stopped before finding anything), still let the one persistent VTE
@@ -2151,25 +2132,32 @@ impl TermView {
         // Finish scanning before mutating GTK. A slow tag or selection
         // callback must not spend the live terminal's search budget or run
         // while find_state is mutably borrowed.
+        #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
+        for terminal in &highlighted_terminals[..completed_native_count] {
+            // Completed cards and Unified start at a fresh anchor. Preserve
+            // any already-proved fallback selection and live command anchor.
+            terminal.unselect_all();
+            terminal.search_set_regex(Some(&vte_re), 0);
+            terminal.search_set_wrap_around(false);
+        }
         #[cfg(forge_shared_terminal)]
         let mut document_matches = vec![None; surfaces.len()];
         #[cfg(forge_shared_terminal)]
-        let indexed =
-            pending_highlights
-                .into_iter()
-                .all(|(index, document, reset_cursor, text, spans)| {
-                    let Some(matches) = super::document_highlights::DocumentMatches::install(
-                        &document, &text, spans,
-                    ) else {
-                        return false;
-                    };
-                    if reset_cursor && matches.is_current() {
-                        let buffer = document.buffer();
-                        buffer.place_cursor(&buffer.start_iter());
-                    }
-                    document_matches[index] = Some(Rc::new(matches));
-                    true
-                });
+        let indexed = pending_highlights
+            .into_iter()
+            .all(|(index, document, text, spans)| {
+                let Some(matches) =
+                    super::document_highlights::DocumentMatches::install(&document, &text, spans)
+                else {
+                    return false;
+                };
+                if matches.is_current() {
+                    let buffer = document.buffer();
+                    buffer.place_cursor(&buffer.start_iter());
+                }
+                document_matches[index] = Some(Rc::new(matches));
+                true
+            });
         let capped = match_limited || scan_limited;
         let live_stamp = live_observed.then_some(live_stamp_at_start);
         {
@@ -3688,7 +3676,7 @@ mod tests {
     };
     use crate::block_view::{
         BackendRecordRef, BackendSearchWindow, BlockData, BlockFilters, BookmarkState,
-        CompletedCommandRecord, ZoneOutputSnapshot,
+        CompletedCommandRecord, SearchText, ZoneOutputSnapshot,
     };
     use jterm_core::cross_block_search::{
         utf8_prefix, CROSS_BLOCK_SCAN_BYTE_LIMIT, CROSS_BLOCK_SCAN_TIME_LIMIT,
@@ -4227,12 +4215,12 @@ tail ab";
         let regex = regex::Regex::new("needle").unwrap();
         let windows = [
             BackendSearchWindow {
-                text: "visible needle\n".to_string(),
+                text: SearchText::Owned("visible needle\n".to_string()),
                 incomplete: true,
                 initial_wrap: false,
             },
             BackendSearchWindow {
-                text: format!("old needle\n{}", "old filler\n".repeat(100_000)),
+                text: SearchText::Owned(format!("old needle\n{}", "old filler\n".repeat(100_000))),
                 incomplete: true,
                 initial_wrap: true,
             },
@@ -4248,7 +4236,7 @@ tail ab";
     fn search_document_preserves_individual_utf8_navigation_offsets() {
         let regex = regex::Regex::new("界|🙂").unwrap();
         let window = BackendSearchWindow {
-            text: "a界🙂 界界".to_string(),
+            text: SearchText::Owned("a界🙂 界界".to_string()),
             incomplete: false,
             initial_wrap: false,
         };
@@ -4268,7 +4256,7 @@ tail ab";
     fn search_document_paint_keeps_dense_matches_bounded() {
         let regex = regex::Regex::new("x").unwrap();
         let window = BackendSearchWindow {
-            text: "x".repeat(super::FIND_MATCH_LIMIT + 20),
+            text: SearchText::Owned("x".repeat(super::FIND_MATCH_LIMIT + 20)),
             incomplete: false,
             initial_wrap: false,
         };
@@ -4289,12 +4277,12 @@ tail ab";
         let regex = regex::Regex::new("needle").unwrap();
         let windows = [
             BackendSearchWindow {
-                text: "visible needle\n".to_string(),
+                text: SearchText::Owned("visible needle\n".to_string()),
                 incomplete: false,
                 initial_wrap: false,
             },
             BackendSearchWindow {
-                text: "old needle\n".to_string(),
+                text: SearchText::Owned("old needle\n".to_string()),
                 incomplete: false,
                 initial_wrap: true,
             },

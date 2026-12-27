@@ -6920,13 +6920,33 @@ struct RecordSearchTarget {
     render_stamp: blocks::RenderStamp,
 }
 
+/// Keep the exact painted output alive until the scan and GTK validation
+/// finish, without exporting a TextBuffer for every card on every keystroke.
+enum SearchText {
+    Owned(String),
+    #[cfg(forge_shared_terminal)]
+    Output(Arc<FinishedDocument>),
+}
+
+impl std::ops::Deref for SearchText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Owned(text) => text,
+            #[cfg(forge_shared_terminal)]
+            Self::Output(document) => &document.archive.text,
+        }
+    }
+}
+
 /// One bounded window inside a native VTE search domain. Windows are ordered
 /// exactly as a freshly reset native cursor visits them. Unified therefore
 /// presents the viewport-to-tail window first and, only when that extraction
 /// completed, the wrapped oldest-history prefix second. They remain one
 /// [`BackendSearchSurface`] and one native cursor domain.
 struct BackendSearchWindow {
-    text: String,
+    text: SearchText,
     /// Counting this window does not prove the domain's total match count.
     incomplete: bool,
     /// The native step entering this window must wrap around once.
@@ -6946,14 +6966,6 @@ struct BackendSearchSurface {
     /// Hard-budget charge for extracting every window. For native VTE reads
     /// this is requested grid work, not merely the returned nonblank bytes.
     scanned_bytes: usize,
-    /// Clear the native selection/search anchor before entering the selected
-    /// window. Every backend needs this: Unified shares one persistent cursor
-    /// across successive queries, and a Block card's own VTE likewise keeps the
-    /// previous query's selection (or the user's mouse selection). With
-    /// `initial_wrap: false` a forward step from a stale anchor below the new
-    /// hit finds nothing at all, so the pane reports "No matches" for a query
-    /// the user can see on screen.
-    reset_cursor: bool,
     presentation: TerminalTextSurface,
     /// What this surface's VTE held at scan time — see [`RecordSearchTarget`].
     render_stamp: blocks::RenderStamp,
@@ -10779,25 +10791,25 @@ impl RenderBackend for BlockBackend {
                 }
                 let mut command_incomplete = false;
                 if !push_search_surface_before_deadline(&mut surfaces, deadline_exhausted, || {
-                    let command = jterm_core::review_input::safe_multiline_display(
+                    let mut command = jterm_core::review_input::safe_multiline_display(
                         &block.cmd_text,
                         jterm_core::review_input::MAX_REVIEW_INPUT_BYTES,
                     );
-                    let command_prefix = utf8_prefix_bounded(&command, remaining);
-                    command_incomplete = command_prefix.len() < command.len();
-                    remaining = remaining.saturating_sub(command_prefix.len());
+                    let scanned_bytes = utf8_prefix_bounded(&command, remaining).len();
+                    command_incomplete = scanned_bytes < command.len();
+                    command.truncate(scanned_bytes);
+                    remaining -= scanned_bytes;
                     BackendSearchSurface {
                         block_id: block.id,
                         block_index,
                         is_output: false,
                         is_live: false,
                         windows: vec![BackendSearchWindow {
-                            text: command_prefix.to_string(),
+                            text: SearchText::Owned(command),
                             incomplete: command_incomplete,
                             initial_wrap: false,
                         }],
-                        scanned_bytes: command_prefix.len(),
-                        reset_cursor: true,
+                        scanned_bytes,
                         render_stamp: if native {
                             block.render_stamp()
                         } else {
@@ -10844,11 +10856,15 @@ impl RenderBackend for BlockBackend {
                 }
             }
 
-            // Bound the raw decorated prefix before stripping, preserving the
-            // old aggregate budget without allocating a full cached plain copy.
             let output_surface = block.output_surface();
-            if let Some(text) = output_surface.document_text() {
-                let scanned_bytes = text.len();
+            #[cfg(forge_shared_terminal)]
+            if let Some(document) = &block.output_archive {
+                // The filtered text is mutable. Snapshot it only if admitted,
+                // and charge the same bytes as the unfiltered shared path.
+                let filtered = block.displayed_output.borrow();
+                let scanned_bytes = filtered
+                    .as_ref()
+                    .map_or(document.archive.text.len(), String::len);
                 if scanned_bytes > remaining
                     || !push_search_surface_before_deadline(
                         &mut surfaces,
@@ -10859,13 +10875,15 @@ impl RenderBackend for BlockBackend {
                             is_output: true,
                             is_live: false,
                             windows: vec![BackendSearchWindow {
-                                text,
+                                text: match filtered.as_ref() {
+                                    Some(text) => SearchText::Owned(text.clone()),
+                                    None => SearchText::Output(document.clone()),
+                                },
                                 incomplete: false,
                                 initial_wrap: false,
                             }],
                             scanned_bytes,
-                            reset_cursor: true,
-                            presentation: output_surface.clone(),
+                            presentation: output_surface,
                             render_stamp: block.render_stamp(),
                         },
                     )
@@ -10880,6 +10898,7 @@ impl RenderBackend for BlockBackend {
                 remaining -= scanned_bytes;
                 continue;
             }
+            // Bound the raw decorated prefix before stripping native output.
             let mut output_incomplete = false;
             if !push_search_surface_before_deadline(&mut surfaces, deadline_exhausted, || {
                 let full_output = block.full_output.borrow();
@@ -10894,12 +10913,11 @@ impl RenderBackend for BlockBackend {
                     is_output: true,
                     is_live: false,
                     windows: vec![BackendSearchWindow {
-                        text: strip_ansi(raw_prefix),
+                        text: SearchText::Owned(strip_ansi(raw_prefix)),
                         incomplete: output_incomplete,
                         initial_wrap: false,
                     }],
                     scanned_bytes: raw_prefix.len(),
-                    reset_cursor: true,
                     presentation: output_surface,
                     render_stamp: block.render_stamp(),
                 }
@@ -12613,7 +12631,7 @@ impl RenderBackend for UnifiedBackend {
                         .map_or(0, |capture| capture.text.len());
                 let scanned_bytes = scanned_work.max(retained_bytes);
                 let mut windows = vec![BackendSearchWindow {
-                    text: captured_windows.viewport_to_tail.text,
+                    text: SearchText::Owned(captured_windows.viewport_to_tail.text),
                     // If this window wins, older matches remain deliberately
                     // uncounted while either extraction is partial. When the complete
                     // ring fits, Find counts both windows and models their one native
@@ -12626,7 +12644,7 @@ impl RenderBackend for UnifiedBackend {
                 }];
                 if let Some(history) = captured_windows.oldest_history {
                     windows.push(BackendSearchWindow {
-                        text: history.text,
+                        text: SearchText::Owned(history.text),
                         incomplete: incomplete && (deadline_limited || history.incomplete),
                         initial_wrap: true,
                     });
@@ -12639,7 +12657,6 @@ impl RenderBackend for UnifiedBackend {
                         is_live: true,
                         windows,
                         scanned_bytes,
-                        reset_cursor: true,
                         presentation: TerminalTextSurface::Native(legacy.vte.clone()),
                         // Unified has one persistent surface with no per-record
                         // snapshot to re-feed, so it reports the neutral stamp and its

@@ -775,6 +775,10 @@ pub(crate) struct FinishedBlock {
     pub(crate) output_vte: Option<vte4::Terminal>,
     #[cfg(forge_shared_terminal)]
     pub(crate) output_document: Option<jterm_gtk_view::FinishedOutputView>,
+    /// The exact immutable source handed to the output widget, including any
+    /// display projection. Find shares it with the existing filter closure.
+    #[cfg(forge_shared_terminal)]
+    pub(super) output_archive: Option<Arc<FinishedDocument>>,
     #[cfg(forge_shared_terminal)]
     output_document_height: Rc<Cell<i32>>,
     /// Per-block scrollbar bound to `output_vte`'s private adjustment. Visible
@@ -902,6 +906,8 @@ impl Clone for FinishedBlock {
             output_vte: self.output_vte.clone(),
             #[cfg(forge_shared_terminal)]
             output_document: self.output_document.clone(),
+            #[cfg(forge_shared_terminal)]
+            output_archive: self.output_archive.clone(),
             #[cfg(forge_shared_terminal)]
             output_document_height: self.output_document_height.clone(),
             output_scrollbar: self.output_scrollbar.clone(),
@@ -4389,6 +4395,8 @@ impl FinishedBlock {
             output_vte,
             #[cfg(forge_shared_terminal)]
             output_document,
+            #[cfg(forge_shared_terminal)]
+            output_archive,
             #[cfg(forge_shared_terminal)]
             output_document_height: Rc::new(Cell::new(0)),
             full_output,

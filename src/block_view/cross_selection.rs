@@ -1225,6 +1225,33 @@ mod tests {
         view.clear_find();
 
         if let TerminalTextSurface::Document(output) = &output {
+            // Repeated incremental Find must borrow the immutable display
+            // projection, but still charge its full UTF-8 size every time.
+            let archive = view.finished_blocks.borrow()[0]
+                .output_archive
+                .clone()
+                .expect("display projection");
+            let budget = "echo needle needle".len() + archive.archive.text.len();
+            let snapshot = |bytes| {
+                view.render_backend
+                    .completed_search_surfaces(bytes, &mut || false)
+            };
+            let limited = snapshot(budget - 1);
+            assert!(limited.incomplete);
+            assert_eq!(limited.surfaces.len(), 1);
+            assert!(!limited.surfaces[0].is_output);
+            let assert_shared = || {
+                let batch = snapshot(budget);
+                assert_eq!(batch.surfaces.len(), 2);
+                let surface = &batch.surfaces[1];
+                assert!(surface.is_output);
+                assert_eq!(surface.scanned_bytes, archive.archive.text.len());
+                assert_eq!(
+                    surface.windows[0].text.as_ptr(),
+                    archive.archive.text.as_ptr()
+                );
+            };
+            assert_shared();
             assert_eq!(
                 TerminalTextSurface::Document(output.clone())
                     .document_text()
@@ -1306,6 +1333,9 @@ mod tests {
                 "findbody marker"
             );
             assert!(has_color(&capture.start_iter()), "filter retains color");
+            let filtered = snapshot("echo needle needle".len() + "findbody marker".len());
+            assert_eq!(filtered.surfaces.len(), 2);
+            assert_eq!(&*filtered.surfaces[1].windows[0].text, "findbody marker");
             assert!(view.finished_blocks.borrow()[0]
                 .full_output
                 .borrow()
@@ -1339,6 +1369,7 @@ mod tests {
             assert!(!view.finished_blocks.borrow()[0].is_collapsed());
             toggle();
             settle();
+            assert_shared();
             assert_eq!(
                 output
                     .buffer()
