@@ -97,7 +97,11 @@ impl Picker {
         details.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         details.set_vexpand(true);
         details.set_selectable(true);
-        body.append(&details);
+        // Keep copy feedback clear of Inspect, Open and the starting tab.
+        // A toast over the whole dialog can intercept the next click.
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&details));
+        body.append(&toasts);
 
         let tab_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         tab_row.set_visible(false);
@@ -116,9 +120,7 @@ impl Picker {
         buttons.append(&inspect);
         buttons.append(&open);
         body.append(&buttons);
-        let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&body));
-        toolbar.set_content(Some(&toasts));
+        toolbar.set_content(Some(&body));
         dialog.set_child(Some(&toolbar));
         let picker = Rc::new(Self {
             windows: RefCell::default(),
