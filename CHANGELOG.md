@@ -14,6 +14,8 @@ All notable user-visible and operational changes are recorded here.
 - Wait for the current HTML preview load to finish before refreshing after
   repeated saves, preserving the reading position.
 - Stop and reap the workspace host when each native Find test exits.
+- Finish a cross-block metadata search as soon as the result limit is reached,
+  even when the last match also uses the rest of the scan budget.
 - Press F1 in Quick Select to add an editable filter example. Use
   `host:api.example.org` or `主机：*.example.org` to filter links by host.
 - Keep a held Enter from activating a result after adding a filter or

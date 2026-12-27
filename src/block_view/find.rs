@@ -1284,6 +1284,11 @@ fn metadata_filter_hits_with_budget<'a>(
         }
         if let Some(hit) = metadata_filter_hit(record, scope) {
             hits.push(hit);
+            // As in pattern search, a full result page is final even when
+            // the same record also exhausts this idle slice.
+            if hits.len() >= max_hits {
+                break;
+            }
         }
         if budget_stopped {
             return (
@@ -16366,11 +16371,22 @@ tail ab";
         assert!(resume.is_some());
     }
 
+    // These fixtures check byte and hit boundaries, independent of how long
+    // the scheduler pauses a test thread. The constructor tests cover the
+    // actual time limits used by the UI.
+    fn byte_budget(remaining_bytes: usize) -> FindScanBudget {
+        FindScanBudget {
+            remaining_bytes,
+            started: Instant::now(),
+            time_limit: Duration::MAX,
+        }
+    }
+
     #[test]
     fn cross_block_pattern_search_reports_scan_incomplete_when_budget_stops() {
         let record = CompletedCommandRecord {
             id: 1,
-            cmd: format!("needle\n{}", "x".repeat(9 * 1024 * 1024)),
+            cmd: "needle\nsecond needle".into(),
             exit_code: Some(0),
             start_time_ms: None,
             end_time_ms: None,
@@ -16385,25 +16401,24 @@ tail ab";
             record: &record,
             snapshot: None,
         }];
-        let mut budget = FindScanBudget::for_cross_block();
-        budget.consume_bytes(CROSS_BLOCK_SCAN_BYTE_LIMIT - 1);
         let re = regex::Regex::new("needle").unwrap();
-        let options = CrossBlockSearchOptions::default();
-        let mut scan_incomplete = false;
-        for record in records.iter().copied() {
-            for line in record.command().lines() {
-                if budget.exhausted() {
-                    scan_incomplete = true;
-                    break;
-                }
-                budget.consume_bytes(line.len());
-                let _matches = cross_block_match_count(&re, line, options.whole_word);
-            }
-            if scan_incomplete {
-                break;
-            }
-        }
-        assert!(scan_incomplete);
+        let (hits, resume) = pattern_search_hits_with_budget(
+            records,
+            PatternSearchQuery {
+                re: &re,
+                options: CrossBlockSearchOptions::default(),
+                scope: CrossBlockSearchScope::All,
+                max_hits: 8,
+                filters: &BlockFilters::default(),
+                bookmarks: &BookmarkState::default(),
+            },
+            &mut byte_budget("needle".len()),
+            None,
+        );
+        assert_eq!(hits.len(), 1);
+        let cursor = resume.expect("the second line needs a fresh byte budget");
+        assert_eq!(cursor.record_index, 0);
+        assert_eq!(cursor.mid.unwrap().next_line, 1);
     }
 
     #[test]
@@ -16430,36 +16445,25 @@ tail ab";
                 snapshot: None,
             })
             .collect();
-        let mut budget = FindScanBudget::for_cross_block();
+        // Exhaust the byte budget exactly at the hit cap. There must be
+        // no request for a follow-up slice to scan the third record.
         let re = regex::Regex::new("needle").unwrap();
-        let options = CrossBlockSearchOptions::default();
-        let mut hits = 0usize;
-        let max_hits = 2usize;
-        let mut scan_incomplete = false;
-        for record in backend_records.iter().copied() {
-            if hits >= max_hits {
-                break;
-            }
-            for line in record.command().lines() {
-                if hits >= max_hits {
-                    break;
-                }
-                if budget.exhausted() {
-                    scan_incomplete = true;
-                    break;
-                }
-                budget.consume_bytes(line.len());
-                hits += cross_block_match_count(&re, line, options.whole_word);
-            }
-            if scan_incomplete {
-                break;
-            }
-        }
-        assert_eq!(hits, max_hits);
-        assert!(
-            !scan_incomplete,
-            "stopping at max_hits must not mark the palette scan incomplete"
+        let (hits, resume) = pattern_search_hits_with_budget(
+            backend_records,
+            PatternSearchQuery {
+                re: &re,
+                options: CrossBlockSearchOptions::default(),
+                scope: CrossBlockSearchScope::All,
+                max_hits: 2,
+                filters: &BlockFilters::default(),
+                bookmarks: &BookmarkState::default(),
+            },
+            &mut byte_budget(2 * "needle-0".len()),
+            None,
         );
+        assert_eq!(hits.len(), 2);
+        assert_eq!((hits[0].block_id, hits[1].block_id), (0, 1));
+        assert!(resume.is_none());
     }
 
     #[test]
@@ -16487,90 +16491,23 @@ tail ab";
             output_source: None,
             finished_document: None,
         };
-        let backend_record = BackendRecordRef::Block(&block);
         let re = regex::Regex::new("needle").unwrap();
-        let options = CrossBlockSearchOptions::default();
-        let scope = CrossBlockSearchScope::All;
-        let max_hits = 1usize;
-        let mut hits: Vec<CrossBlockHit> = Vec::new();
-        let mut scan_budget = FindScanBudget::for_cross_block();
-        let mut scan_incomplete = false;
-        let records = [backend_record];
-        for record in records.iter().copied() {
-            if hits.len() >= max_hits {
-                break;
-            }
-            if scan_budget.exhausted() {
-                scan_incomplete = true;
-                break;
-            }
-            if !record_matches_filters(record, &BlockFilters::default(), false) {
-                continue;
-            }
-            let command = record.command();
-            let cmd_preview = command_preview(command);
-            if scope.includes_command() {
-                for (ln_idx, line) in command.lines().enumerate() {
-                    if hits.len() >= max_hits {
-                        break;
-                    }
-                    if scan_budget.exhausted() {
-                        scan_incomplete = true;
-                        break;
-                    }
-                    scan_budget.consume_bytes(line.len());
-                    let matches = cross_block_match_count(&re, line, options.whole_word);
-                    if matches > 0 {
-                        hits.push(CrossBlockHit {
-                            block_id: record.id(),
-                            is_output: false,
-                            line_no: ln_idx + 1,
-                            line_text: snippet(line),
-                            cmd_preview: cmd_preview.clone(),
-                            exit_code: record.exit_code(),
-                            duration_ms: record.duration_ms(),
-                            cwd: record.cwd().map(str::to_string),
-                            occurrence: 0,
-                        });
-                    }
-                }
-            }
-            if hits.len() >= max_hits {
-                break;
-            }
-            if scan_incomplete {
-                break;
-            }
-            if scope.includes_output() {
-                for (ln_idx, line) in record.output().unwrap_or("").lines().enumerate() {
-                    if hits.len() >= max_hits {
-                        break;
-                    }
-                    if scan_budget.exhausted() {
-                        scan_incomplete = true;
-                        break;
-                    }
-                    scan_budget.consume_bytes(line.len());
-                    let matches = cross_block_match_count(&re, line, options.whole_word);
-                    if matches > 0 {
-                        hits.push(CrossBlockHit {
-                            block_id: record.id(),
-                            is_output: true,
-                            line_no: ln_idx + 1,
-                            line_text: snippet(line),
-                            cmd_preview: cmd_preview.clone(),
-                            exit_code: record.exit_code(),
-                            duration_ms: record.duration_ms(),
-                            cwd: record.cwd().map(str::to_string),
-                            occurrence: 0,
-                        });
-                    }
-                }
-            }
-        }
+        let (hits, resume) = pattern_search_hits_with_budget(
+            [BackendRecordRef::Block(&block)],
+            PatternSearchQuery {
+                re: &re,
+                options: CrossBlockSearchOptions::default(),
+                scope: CrossBlockSearchScope::All,
+                max_hits: 1,
+                filters: &BlockFilters::default(),
+                bookmarks: &BookmarkState::default(),
+            },
+            &mut byte_budget(block.cmd.len()),
+            None,
+        );
         assert_eq!(hits.len(), 1);
         assert!(!hits[0].is_output);
-        assert!(!scan_incomplete);
+        assert!(resume.is_none());
     }
 
     #[test]
@@ -16606,72 +16543,23 @@ tail ab";
             ..BlockFilters::default()
         };
         let re = regex::Regex::new("needle").unwrap();
-        let options = CrossBlockSearchOptions::default();
-        let scope = CrossBlockSearchScope::All;
-        let max_hits = 8usize;
-        let mut hits: Vec<CrossBlockHit> = Vec::new();
-        let mut scan_budget = FindScanBudget {
-            remaining_bytes: 100,
-            started: std::time::Instant::now(),
-            time_limit: std::time::Duration::from_secs(5),
-        };
-        let mut scan_incomplete = false;
-        for record in backend_records.iter().copied() {
-            if hits.len() >= max_hits {
-                break;
-            }
-            if scan_budget.exhausted() {
-                scan_incomplete = true;
-                break;
-            }
-            if !record_matches_filters(record, &filters, bookmarks.contains(record.id())) {
-                scan_budget.consume_bytes(record.command().len());
-                if scope.includes_output() {
-                    scan_budget.consume_bytes(record.output().unwrap_or("").len());
-                }
-                if scan_budget.exhausted() {
-                    scan_incomplete = true;
-                    break;
-                }
-                continue;
-            }
-            let command = record.command();
-            let cmd_preview = command_preview(command);
-            if scope.includes_command() {
-                for (ln_idx, line) in command.lines().enumerate() {
-                    if hits.len() >= max_hits {
-                        break;
-                    }
-                    if scan_budget.exhausted() {
-                        scan_incomplete = true;
-                        break;
-                    }
-                    scan_budget.consume_bytes(line.len());
-                    let matches = cross_block_match_count(&re, line, options.whole_word);
-                    if matches > 0 {
-                        hits.push(CrossBlockHit {
-                            block_id: record.id(),
-                            is_output: false,
-                            line_no: ln_idx + 1,
-                            line_text: snippet(line),
-                            cmd_preview: cmd_preview.clone(),
-                            exit_code: record.exit_code(),
-                            duration_ms: record.duration_ms(),
-                            cwd: record.cwd().map(str::to_string),
-                            occurrence: 0,
-                        });
-                    }
-                }
-            }
-        }
-        assert!(
-            hits.is_empty(),
-            "budget must stop on excluded records before the bookmarked match"
+        let (hits, resume) = pattern_search_hits_with_budget(
+            backend_records,
+            PatternSearchQuery {
+                re: &re,
+                options: CrossBlockSearchOptions::default(),
+                scope: CrossBlockSearchScope::All,
+                max_hits: 8,
+                filters: &filters,
+                bookmarks: &bookmarks,
+            },
+            &mut byte_budget(100),
+            None,
         );
-        assert!(
-            scan_incomplete,
-            "excluded records must spend the scan budget so truncation is disclosed"
-        );
+        assert!(hits.is_empty());
+        let cursor = resume.expect("excluded records still consume the scan budget");
+        assert_eq!(cursor.record_index, 2);
+        assert!(cursor.mid.is_none());
     }
 
     #[test]
@@ -16698,20 +16586,27 @@ tail ab";
                 snapshot: None,
             })
             .collect();
-        let (hits, resume) = metadata_filter_hits_with_budget(
-            backend_records,
-            CrossBlockSearchScope::Command,
-            2,
-            &BlockFilters::default(),
-            &BookmarkState::default(),
-            &mut FindScanBudget::for_cross_block(),
-            None,
-        );
-        assert_eq!(hits.len(), 2);
-        assert!(
-            resume.is_none(),
-            "metadata filter hit cap must not set scan_incomplete"
-        );
+        let row_bytes = records[0].cmd.len();
+        for (bytes, expected) in [
+            (row_bytes, 1),
+            (2 * row_bytes, 2),
+            (CROSS_BLOCK_SCAN_BYTE_LIMIT, 2),
+        ] {
+            let (hits, resume) = metadata_filter_hits_with_budget(
+                backend_records.iter().copied(),
+                CrossBlockSearchScope::Command,
+                2,
+                &BlockFilters::default(),
+                &BookmarkState::default(),
+                &mut byte_budget(bytes),
+                None,
+            );
+            assert_eq!(hits.len(), expected);
+            assert_eq!(
+                resume.map(|cursor| cursor.record_index),
+                (expected < 2).then_some(1)
+            );
+        }
     }
 
     #[test]
