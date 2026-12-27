@@ -10,8 +10,7 @@ use super::zone_history;
 
 pub(crate) mod archive;
 use super::{
-    estimated_finished_block_height_for_text, next_block_id, BlockData, BlockFinishedCallback,
-    FinishedBlock, TermView, MAX_COMPLETED_BLOCK_RETAINED_BYTES,
+    next_block_id, BlockData, BlockFinishedCallback, TermView, MAX_COMPLETED_BLOCK_RETAINED_BYTES,
 };
 use crate::persistence::{self, PersistenceKey};
 use gtk4::glib;
@@ -2612,28 +2611,6 @@ impl TermView {
         // loaded prefix belongs before it, even if its IDs were minted later.
         self.anchor_deleted_prefix(restored.last().map(|block| block.id));
         let fallback_cols = self.active.borrow().grid_cols() as i64;
-        {
-            let config = self.config.borrow();
-            for block in &mut restored {
-                let cols = if block.cols > 0 {
-                    block.cols as i64
-                } else {
-                    fallback_cols
-                };
-                block.estimated_height = estimated_finished_block_height_for_text(
-                    &config,
-                    &block.cmd,
-                    &block.output,
-                    cols,
-                )
-                .saturating_add(if self.root.has_css_class("term-chat-root") {
-                    super::chat::card_extra_height(block.is_background())
-                } else {
-                    0
-                });
-            }
-        }
-
         let sibling = self
             .finished_blocks
             .borrow()
@@ -2654,12 +2631,7 @@ impl TermView {
         let mut restored_widgets = Vec::with_capacity(restored.len());
         {
             let config = self.config.borrow();
-            for block in &restored {
-                let cols = if block.cols > 0 {
-                    block.cols as i64
-                } else {
-                    fallback_cols
-                };
+            for block in &mut restored {
                 log::debug!(
                     "Loaded historical block id={} prompt_len={} command_len={} output_len={} exit_code={:?}",
                     block.id,
@@ -2668,24 +2640,7 @@ impl TermView {
                     block.output.len(),
                     block.exit_code
                 );
-                let finished = FinishedBlock::from_retained(block, &config, cols);
-                finished.set_lifecycle(
-                    block.lifecycle_health(),
-                    block.lifecycle_notice().as_deref(),
-                );
-                finished.set_output_notice(
-                    block
-                        .output_notice
-                        .as_deref()
-                        .and_then(crate::block_view::known_output_notice),
-                );
-                // Decorate before map-time native command measurement.
-                self.mount_rebuilt_block(&finished, block.cwd.as_deref());
-                // An alternate screen can take over while the worker is
-                // reading. Its initial hide pass only saw existing cards.
-                if self.fullscreen.get() {
-                    finished.widget().set_visible(false);
-                }
+                let finished = self.rebuild_retained_card(block, &config, fallback_cols);
                 finished
                     .widget()
                     .insert_before(&self.block_list, Some(&sibling));

@@ -20380,13 +20380,43 @@ impl TermView {
         self.render_backend.supports_inline_notices()
     }
 
-    /// Whether Block-card mutations such as Clear/Undo are meaningful for
-    /// this pane's backend.
+    /// Prepare a restored card before it reaches the mapped list. The
+    /// constructor has already counted visual rows, including ANSI repaint
+    /// collapse, and the mount adds any Chat spacing. Use that same height
+    /// for the document and park the content until the viewport pass, so
+    /// offscreen cards never need to map just to be hidden again.
+    fn rebuild_retained_card(
+        &self,
+        block: &mut BlockData,
+        config: &Config,
+        fallback_cols: i64,
+    ) -> FinishedBlock {
+        let cols = if block.cols > 0 {
+            block.cols as i64
+        } else {
+            fallback_cols
+        };
+        let finished = FinishedBlock::from_retained(block, config, cols);
+        finished.set_lifecycle(
+            block.lifecycle_health(),
+            block.lifecycle_notice().as_deref(),
+        );
+        finished.set_output_notice(block.output_notice.as_deref().and_then(known_output_notice));
+        self.mount_rebuilt_block(&finished, block.cwd.as_deref());
+        block.estimated_height = finished.set_virtualized_preserving_height(true);
+        // An alternate screen can take over while the worker is reading.
+        // Its initial hide pass only saw the cards that existed at the time.
+        if self.fullscreen.get() {
+            finished.widget().set_visible(false);
+        }
+        finished
+    }
+
     /// Attach every card-level behavior to a finished card that a rebuild path
-    /// created — history restore and undo-clear.
+    /// created during history restore, undo-clear or undo-delete.
     ///
-    /// Both paths mount cards the user cannot distinguish from freshly
-    /// finished ones, so both must install the same four controller sets. They
+    /// Rebuilt cards must support the same four controller sets as freshly
+    /// finished ones. History restore and undo-clear
     /// used to duplicate the sequence and had already drifted: neither mounted
     /// the right-click menu, which made right-click a dead gesture on every
     /// card above the current session. Keeping one helper is what stops that
@@ -20430,6 +20460,8 @@ impl TermView {
         );
     }
 
+    /// Whether Block-card mutations such as Clear/Undo are meaningful for
+    /// this pane's backend.
     pub(crate) fn supports_block_mutation(&self) -> bool {
         self.render_backend.supports_block_mutation()
     }
@@ -21668,20 +21700,8 @@ impl TermView {
                     after_restored,
                 );
                 after_restored = position + 1;
-                let block = deleted.block;
-                let cols = if block.cols > 0 {
-                    block.cols as i64
-                } else {
-                    fallback_cols
-                };
-                let finished = FinishedBlock::from_retained(&block, &config, cols);
-                finished.set_lifecycle(
-                    block.lifecycle_health(),
-                    block.lifecycle_notice().as_deref(),
-                );
-                finished.set_output_notice(
-                    block.output_notice.as_deref().and_then(known_output_notice),
-                );
+                let mut block = deleted.block;
+                let finished = self.rebuild_retained_card(&mut block, &config, fallback_cols);
                 // The card that will follow this one, or the live block when
                 // every mounted card is older.
                 let sibling = self
@@ -21696,24 +21716,10 @@ impl TermView {
                             .clone()
                             .upcast::<gtk4::Widget>()
                     });
-                // Decorate before map-time native command measurement.
-                self.mount_rebuilt_block(&finished, block.cwd.as_deref());
                 finished
                     .widget()
                     .insert_before(&self.block_list, Some(&sibling));
                 self.finished_blocks.borrow_mut().insert(position, finished);
-                let mut block = block;
-                block.estimated_height = estimated_finished_block_height_for_text(
-                    &config,
-                    &block.cmd,
-                    &block.output,
-                    cols,
-                )
-                .saturating_add(if self.root.has_css_class("term-chat-root") {
-                    chat::card_extra_height(block.is_background())
-                } else {
-                    0
-                });
                 mutate_block_data_and_redraw(
                     &self.block_data,
                     self.failure_marker_redraw.as_ref(),
@@ -21851,28 +21857,6 @@ impl TermView {
         );
 
         let fallback_cols = self.active.borrow().grid_cols() as i64;
-        {
-            let config = self.config.borrow();
-            for block in &mut restored {
-                let cols = if block.cols > 0 {
-                    block.cols as i64
-                } else {
-                    fallback_cols
-                };
-                block.estimated_height = estimated_finished_block_height_for_text(
-                    &config,
-                    &block.cmd,
-                    &block.output,
-                    cols,
-                )
-                .saturating_add(if self.root.has_css_class("term-chat-root") {
-                    chat::card_extra_height(block.is_background())
-                } else {
-                    0
-                });
-            }
-        }
-
         let sibling = self
             .finished_blocks
             .borrow()
@@ -21889,20 +21873,8 @@ impl TermView {
         let mut restored_widgets = Vec::with_capacity(restored.len());
         {
             let config = self.config.borrow();
-            for block in &restored {
-                let cols = if block.cols > 0 {
-                    block.cols as i64
-                } else {
-                    fallback_cols
-                };
-                let finished = FinishedBlock::from_retained(block, &config, cols);
-                finished.set_lifecycle(
-                    block.lifecycle_health(),
-                    block.lifecycle_notice().as_deref(),
-                );
-                finished.set_output_notice(
-                    block.output_notice.as_deref().and_then(known_output_notice),
-                );
+            for block in &mut restored {
+                let finished = self.rebuild_retained_card(block, &config, fallback_cols);
                 // Bookmark revisions notify pickers, not card chrome. Rebuilt
                 // widgets need their star and CSS restored explicitly.
                 let bookmarked = bookmarks.contains(&block.id);
@@ -21912,8 +21884,6 @@ impl TermView {
                 } else {
                     finished.widget().remove_css_class("block-bookmarked");
                 }
-                // Decorate before map-time native command measurement.
-                self.mount_rebuilt_block(&finished, block.cwd.as_deref());
                 finished
                     .widget()
                     .insert_before(&self.block_list, Some(&sibling));

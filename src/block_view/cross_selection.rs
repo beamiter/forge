@@ -1165,9 +1165,7 @@ mod tests {
                 .selection_bounds()
                 .map(|(start, end)| (start.offset(), end.offset()))
         };
-        assert!(
-            matches!(view.find_in_blocks(r"nee(?:dle)", true), FindSearchResult::Matches(p) if p.total == 2)
-        );
+        view.assert_document_hits(r"nee(?:dle)", true, 2);
         assert_eq!(selection(), Some((5, 11)));
         assert!(matches!(view.find_next(), FindNavigationResult::Progress(p) if p.current == 2));
         assert_eq!(selection(), Some((12, 18)));
@@ -1237,9 +1235,7 @@ mod tests {
             assert!(view.set_block_collapsed(card_id, true));
             settle();
             assert!(!output.is_mapped());
-            assert!(
-                matches!(view.find_in_blocks("findbody", false), FindSearchResult::Matches(p) if p.total == 1)
-            );
+            view.assert_document_hits("findbody", false, 1);
             settle();
             assert!(output.is_mapped());
             let capture = output.buffer();
@@ -1293,7 +1289,16 @@ mod tests {
             let card = view.finished_blocks.borrow()[0].widget().clone();
             let filter = find_filter(card.upcast_ref()).expect("output filter");
             filter.set_text("marker");
-            settle();
+            let main = gtk::glib::MainContext::default();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline
+                && capture.text(&capture.start_iter(), &capture.end_iter(), true)
+                    != "findbody marker"
+            {
+                if !main.iteration(false) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
             assert_eq!(
                 output
                     .buffer()
@@ -1317,10 +1322,7 @@ mod tests {
         }
 
         if document_output {
-            assert!(matches!(
-                view.find_in_blocks("mixed-output", false),
-                FindSearchResult::Matches(progress) if progress.total == 1
-            ));
+            view.assert_document_hits("mixed-output", false, 1);
             settle();
             view.copy_to_clipboard();
             let copied = gtk::glib::MainContext::default()
@@ -1330,10 +1332,7 @@ mod tests {
             assert_eq!(copied, "mixed-output");
             view.clear_find();
         }
-        assert!(matches!(
-            view.find_in_blocks("echo link", false),
-            FindSearchResult::Matches(progress) if progress.total == 1
-        ));
+        view.assert_document_hits("echo link", false, 1);
         settle();
         view.copy_to_clipboard();
         let copied = gtk::glib::MainContext::default()
@@ -1377,10 +1376,7 @@ mod tests {
             );
             assert!(finished[3].command_document.is_some());
             drop(finished);
-            assert!(matches!(
-                view.find_in_blocks("findbody marker", false),
-                FindSearchResult::Matches(progress) if progress.total == 1
-            ));
+            view.assert_document_hits("findbody marker", false, 1);
         }
         let tail = "long-tail-witness";
         let long_command = format!("echo {} {tail}", "0123456789".repeat(18));
@@ -1401,10 +1397,7 @@ mod tests {
         let (start, end) = buffer.bounds();
         assert_eq!(buffer.text(&start, &end, true), long_command);
         assert!(document.iter_location(&end).y() > document.iter_location(&start).y());
-        assert!(matches!(
-            view.find_in_blocks(tail, false),
-            FindSearchResult::Matches(p) if p.total == 1
-        ));
+        view.assert_document_hits(tail, false, 1);
         let (start, end) = buffer.selection_bounds().expect("selected command tail");
         assert_eq!(buffer.text(&start, &end, true), tail);
         if document_output {
@@ -1443,10 +1436,7 @@ mod tests {
                 copied.lines().collect::<Vec<_>>(),
                 expected.lines().collect::<Vec<_>>()
             );
-            assert!(matches!(
-                view.find_in_blocks("archive-tail-witness", false),
-                FindSearchResult::Matches(p) if p.total == 1
-            ));
+            view.assert_document_hits("archive-tail-witness", false, 1);
             settle();
             let (start, end) = buffer.selection_bounds().expect("selected output tail");
             assert_eq!(buffer.text(&start, &end, true), "archive-tail-witness");
@@ -1463,7 +1453,25 @@ mod tests {
         retained.command_truncated = true;
         retained.cmd_markup = Some(format!("\x1b[32m{}\x1b[0m", retained.cmd));
         let config = view.config.borrow().clone();
-        let restored = super::super::FinishedBlock::from_retained(&retained, &config, 80);
+        // A saved height may be zero because a filter hid the card. The
+        // rebuilt placeholder includes Chat spacing exactly once, before map.
+        retained.cols = 0;
+        retained.estimated_height = 0;
+        let restored = view.rebuild_retained_card(&mut retained, &config, 80);
+        let height = super::super::estimated_finished_block_height_for_text(
+            &config,
+            &retained.cmd,
+            &retained.output,
+            80,
+        ) + if mode == crate::config::TerminalMode::Chat {
+            super::super::chat::card_extra_height(retained.is_background())
+        } else {
+            0
+        };
+        assert_eq!(retained.estimated_height, height);
+        assert_eq!(restored.widget().height_request(), height);
+        assert_eq!(restored.set_virtualized(false), height);
+        assert_eq!(restored.widget().height_request(), -1);
         assert!(restored.command_vte.is_none());
         assert!(!restored.command_replay_is_exact.get());
         assert_eq!(

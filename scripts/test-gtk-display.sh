@@ -62,6 +62,8 @@ tests=(
     eva_companion::tests::shared_terminal_selection_is_explicit_bounded_and_scoped
     block_view::blocks::tests::completed_output_documents_preserve_text_and_raw_capture
     block_view::blocks::tests::completed_headings_keep_bounded_source_without_a_vte_fallback
+    block_view::cross_selection::tests::shared_finished_output_preserves_search_filter_and_cross_card_copy
+    block_view::cross_selection::tests::shared_finished_chat_preserves_capsule_search_filter_and_copy
     ui::local_preview::tests::mapped_preview_jumps_reloads_and_retires_the_page
     eva_companion::work_plans::tests::retained_reports_require_explicit_native_actions_and_clear_at_scope_boundaries
     vte_reference::tests::mapped_vte_never_reconstructs_a_url_authority
@@ -359,6 +361,10 @@ for test_name in "${tests[@]}"; do
     fi
     card_backend=()
     case "$test_name" in
+        block_view::cross_selection::tests::shared_finished_output_preserves_search_filter_and_cross_card_copy|\
+        block_view::cross_selection::tests::shared_finished_chat_preserves_capsule_search_filter_and_copy)
+            card_backend=(JTERM_SHARED_FINISHED_COMMANDS=1 JTERM_SHARED_FINISHED_OUTPUT=1)
+            ;;
         block_view::tests::delayed_clipboard_paste_restores_original_history_only_after_admission|\
         block_view::tests::deferred_live_focus_never_steals_new_pane_find_or_history_ownership|\
         block_view::cross_selection::tests::chat_selection_root_reaches_the_docked_native_composer|\

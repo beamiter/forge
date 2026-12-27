@@ -1716,6 +1716,24 @@ impl TermView {
         self.find_in_blocks_at(query, use_regex, false, None)
     }
 
+    /// Shared document fixtures can be descheduled during the four-millisecond
+    /// scan. Only retry that specific interruption, keeping data limits, stale
+    /// indexes, unexpected counts and missing hits observable.
+    #[cfg(all(test, forge_shared_terminal))]
+    pub(super) fn assert_document_hits(&self, query: &str, regex: bool, expected: usize) {
+        let mut result = self.find_in_blocks(query, regex);
+        for _ in 0..2 {
+            if result != FindSearchResult::ScanLimit || !self.find_state.borrow().deadline_stopped {
+                break;
+            }
+            result = self.find_in_blocks(query, regex);
+        }
+        assert!(
+            matches!(result, FindSearchResult::Matches(p) if p.total == expected),
+            "expected {expected} matches for {query:?}, got {result:?}"
+        );
+    }
+
     /// A reveal may synchronously re-feed VTE when its hidden output maps.
     /// Recount once, then restore the requested logical occurrence rather than
     /// treating a reset native cursor as if it still named the old match.

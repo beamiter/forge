@@ -4252,7 +4252,9 @@ impl FinishedBlock {
                     };
                     {
                         let schedule_apply = schedule_apply.clone();
-                        filter_entry.connect_search_changed(move |_| schedule_apply());
+                        // Use the edit directly so GtkSearchEntry's search delay
+                        // doesn't stack with our debounce timer.
+                        filter_entry.connect_changed(move |_| schedule_apply());
                     }
                     for tg in [&regex_tg, &case_tg, &invert_tg] {
                         let apply_now = apply_now.clone();
