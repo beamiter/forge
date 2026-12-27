@@ -126,6 +126,29 @@ def run(binary, root, mode):
         assert not receipt.exists()
         key('Escape')
         wait_for('terminal focus restored', screen)
+        if mode in ('block', 'chat'):
+            # GTK versions expose either the visible button title or its
+            # explicit accessible label. Both must identify the active range.
+            def review_count():
+                for count in (1, 2):
+                    if button(f'Review selection ({count})') or button(f'Review {count} selected blocks'):
+                        return count
+                return 0
+
+            key('ctrl+Up')
+            wait_for('Ctrl+Up enters card selection', lambda: review_count() == 1)
+            key('shift+Up')
+            wait_for('extend the selected range', lambda: review_count() == 2)
+            key('shift+Down')
+            wait_for('contract the selected range', lambda: review_count() == 1)
+            key('Up', 'shift+Down')
+            wait_for('plain Up moves the selection anchor', lambda: review_count() == 2)
+            # The first Escape belongs to the input method. Contracting
+            # the range proves its original anchor survived composition.
+            key('ctrl+shift+u', '4', '1', 'Escape', 'shift+Up')
+            wait_for('Escape cancels preedit only', lambda: review_count() == 1)
+            key('Escape')
+            wait_for('the next Escape leaves card selection', lambda: screen() and not review_count())
         send('deliberate')
         wait_for('only deliberate input', lambda: receipt.exists() and receipt.stat().st_size)
         assert receipt.read_bytes() == b'deliberate', receipt.read_bytes()

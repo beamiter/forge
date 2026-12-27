@@ -14992,6 +14992,8 @@ fn focused_widget_keeps_key(
 enum KeyScope {
     /// Mounted on the live VTE. Every branch applies; the VTE has focus.
     LiveSurface,
+    /// Own card actions only. The shared screen handles PTY keys and IME.
+    SharedCardSelection,
     /// Mounted on the pane root. Declines unless focus has been stranded on a
     /// finished card, so it can never take a key from the live surface, from a
     /// text entry, or from a popover.
@@ -15423,6 +15425,67 @@ struct KeyCtx {
     removed_blocks_for_key: Rc<RefCell<Option<RemovedBlocks>>>,
 }
 
+/// Without a selection, only explicit card shortcuts with a latest-card
+/// or bookmark target may run, and only at a shell prompt. The handlers
+/// still pass the chord to the terminal when there is no eligible target.
+fn shared_card_key(
+    state: BlockState,
+    selected: bool,
+    key: gtk4::gdk::Key,
+    modifiers: gtk4::gdk::ModifierType,
+) -> bool {
+    use gtk4::gdk::{Key, ModifierType as Mod};
+    if matches!(state, BlockState::AltScreen | BlockState::RawFallback)
+        || modifiers.intersects(Mod::SUPER_MASK | Mod::META_MASK | Mod::HYPER_MASK)
+    {
+        return false;
+    }
+    if selected {
+        return !matches!(key, Key::Home | Key::End | Key::Page_Up | Key::Page_Down);
+    }
+    if state != BlockState::AwaitingCommand {
+        return false;
+    }
+    let chord = modifiers & (Mod::CONTROL_MASK | Mod::SHIFT_MASK | Mod::ALT_MASK);
+    (chord == (Mod::ALT_MASK | Mod::SHIFT_MASK) && matches!(key, Key::f | Key::F))
+        || (chord == Mod::CONTROL_MASK && matches!(key, Key::comma | Key::period))
+}
+
+#[cfg(test)]
+#[test]
+fn shared_card_shortcuts_keep_unowned_chords_and_running_programs_intact() {
+    use gtk4::gdk::{Key, ModifierType as Mod};
+    let filter = Mod::ALT_MASK | Mod::SHIFT_MASK;
+    let allows =
+        |selected, key, mods| shared_card_key(BlockState::AwaitingCommand, selected, key, mods);
+    assert!(allows(false, Key::F, filter));
+    assert!(allows(false, Key::f, filter | Mod::LOCK_MASK));
+    assert!(allows(false, Key::comma, Mod::CONTROL_MASK));
+    assert!(allows(false, Key::period, Mod::CONTROL_MASK));
+    assert!(!allows(false, Key::F, filter | Mod::CONTROL_MASK));
+    assert!(!allows(true, Key::F, filter | Mod::SUPER_MASK));
+    assert!(!allows(false, Key::f, Mod::ALT_MASK));
+    assert!(!allows(false, Key::Return, Mod::empty()));
+    assert!(!allows(false, Key::Up, Mod::empty()));
+    assert!(!allows(false, Key::Delete, Mod::empty()));
+    assert!(allows(true, Key::Up, Mod::empty()));
+    for state in [
+        BlockState::Idle,
+        BlockState::CollectingPrompt,
+        BlockState::PostCommand,
+        BlockState::CollectingOutput,
+        BlockState::AltScreen,
+        BlockState::RawFallback,
+    ] {
+        assert!(!shared_card_key(state, false, Key::F, filter));
+    }
+    for state in [BlockState::AltScreen, BlockState::RawFallback] {
+        assert!(!shared_card_key(state, true, Key::Delete, Mod::empty()));
+    }
+    assert!(!allows(false, Key::B, Mod::CONTROL_MASK | Mod::SHIFT_MASK));
+    assert!(!allows(true, Key::Page_Up, Mod::empty()));
+}
+
 impl KeyCtx {
     fn connect(self, key_ctrl: &gtk4::EventControllerKey, scope: KeyScope) {
         let KeyCtx {
@@ -15454,7 +15517,7 @@ impl KeyCtx {
             root_for_key,
             removed_blocks_for_key,
         } = self;
-        key_ctrl.connect_key_pressed(move |controller, keyval, _keycode, modifiers| {
+        key_ctrl.connect_key_pressed(move |controller, keyval, keycode, modifiers| {
             use gtk4::gdk::Key;
             let Some(finished_blocks_for_key) = finished_blocks_for_key.upgrade() else {
                 return glib::Propagation::Proceed;
@@ -15463,6 +15526,18 @@ impl KeyCtx {
                 return glib::Propagation::Proceed;
             };
             let live = active.borrow().focus_widget();
+            if scope == KeyScope::SharedCardSelection
+                && (!live.has_focus()
+                    || !shared_card_key(
+                        bstate_for_key.get(),
+                        selected_block_id_for_key.get().is_some(),
+                        keyval,
+                        modifiers,
+                    )
+                    || ime_gate::blocked())
+            {
+                return glib::Propagation::Proceed;
+            }
             // The root mount is a fallback for focus that clicked into history.
             // It must never take a key from the live surface, another pane
             // region, a text entry, a popover, or a button activation.
@@ -15516,7 +15591,7 @@ impl KeyCtx {
                     .unwrap_or(0);
                 live_commit_for_key.record_key_press(kitty_key_event(
                     keyval,
-                    _keycode,
+                    keycode,
                     layout,
                     modifiers,
                     display.as_ref(),
@@ -15928,6 +16003,9 @@ impl KeyCtx {
                     .and_then(|id| finished.iter().find(|block| block.id == id))
                     .or_else(|| finished.last());
                 if let Some(block) = target {
+                    // Focus moves into the filter while the physical F key
+                    // may still repeat without its original modifiers.
+                    crate::enter_ownership::claim_shortcut(keycode);
                     (block.toggle_filter)();
                     return glib::Propagation::Stop;
                 }
@@ -15948,6 +16026,7 @@ impl KeyCtx {
                     let finished = finished_blocks_for_key.borrow();
                     if finished.iter().any(|block| block.id == sel_id) {
                         drop(finished);
+                        crate::enter_ownership::claim_shortcut(keycode);
                         toggle_bookmark_for_key(sel_id);
                         return glib::Propagation::Stop;
                     }
@@ -19273,7 +19352,6 @@ impl TermView {
             let selected_block_id_for_key = selected_block_id.clone();
             let selection_anchor_id_for_key = selection_anchor_id.clone();
             let block_scroll_for_key = block_scroll.clone();
-            #[cfg(any(test, forge_legacy_renderer))]
             let key_ctrl = {
                 let controller = gtk4::EventControllerKey::new();
                 controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -19321,6 +19399,13 @@ impl TermView {
                 .connect(&stranded_ctrl, KeyScope::StrandedFocus);
             root.add_controller(stranded_ctrl);
 
+            #[cfg(forge_shared_terminal)]
+            if shared_active.is_some() && !unified {
+                key_ctx
+                    .clone()
+                    .connect(&key_ctrl, KeyScope::SharedCardSelection);
+                live_focus.add_controller(key_ctrl.clone());
+            }
             #[cfg(any(test, forge_legacy_renderer))]
             if let Some(terminal) = &active_vte {
                 key_ctx.connect(&key_ctrl, KeyScope::LiveSurface);

@@ -1928,15 +1928,16 @@ pub(crate) fn reveal_block_actions(action_box: &gtk4::Box, revealed: bool) {
 fn filter_row_key_closes(keyval: gtk4::gdk::Key, modifiers: gtk4::gdk::ModifierType) -> bool {
     use gtk4::gdk::{Key, ModifierType};
 
-    if keyval == Key::Escape {
-        return !modifiers.intersects(
-            ModifierType::CONTROL_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK,
-        );
-    }
-    matches!(keyval, Key::f | Key::F)
-        && modifiers.contains(ModifierType::ALT_MASK)
-        && modifiers.contains(ModifierType::SHIFT_MASK)
-        && !modifiers.contains(ModifierType::CONTROL_MASK)
+    let chord = modifiers
+        & (ModifierType::CONTROL_MASK
+            | ModifierType::SHIFT_MASK
+            | ModifierType::ALT_MASK
+            | ModifierType::SUPER_MASK
+            | ModifierType::META_MASK
+            | ModifierType::HYPER_MASK);
+    (keyval == Key::Escape && chord.is_empty())
+        || (matches!(keyval, Key::f | Key::F)
+            && chord == (ModifierType::ALT_MASK | ModifierType::SHIFT_MASK))
 }
 
 /// One feedback timer per action. Rapid clicks extend the latest feedback
@@ -3944,8 +3945,8 @@ impl FinishedBlock {
                         let toggle_handle = filter_toggle_for_row.clone();
                         let restore_focus = restore_live_focus_for_row.clone();
                         let keys = gtk4::EventControllerKey::new();
-                        keys.connect_key_pressed(move |_, keyval, _, state| {
-                            if !filter_row_key_closes(keyval, state) {
+                        keys.connect_key_pressed(move |_, keyval, code, state| {
+                            if !filter_row_key_closes(keyval, state) || super::ime_gate::blocked() {
                                 return glib::Propagation::Proceed;
                             }
                             let toggle = toggle_handle
@@ -3955,6 +3956,7 @@ impl FinishedBlock {
                             let Some(toggle) = toggle else {
                                 return glib::Propagation::Proceed;
                             };
+                            crate::enter_ownership::claim_shortcut(code);
                             toggle();
                             if let Some(restore) = restore_focus.borrow().as_ref() {
                                 restore();
@@ -8148,6 +8150,14 @@ mod tests {
         ));
         assert!(super::filter_row_key_closes(Key::f, alt_shift));
         assert!(super::filter_row_key_closes(Key::F, alt_shift));
+        assert!(!super::filter_row_key_closes(
+            Key::F,
+            alt_shift | ModifierType::SUPER_MASK
+        ));
+        assert!(!super::filter_row_key_closes(
+            Key::Escape,
+            ModifierType::META_MASK
+        ));
 
         // Typing, and every chord the entry itself owns, stays with the entry.
         assert!(!super::filter_row_key_closes(Key::f, ModifierType::empty()));

@@ -1033,8 +1033,8 @@ AI / Agent / 命令面板的建议仍然只 **Insert for review**，永不自行
 生命周期由历史恢复、缺失结束 marker 推断或仍不完整时，卡片头部会显示
 `recovered` / `inferred` / `incomplete` chip；健康记录与普通后台输出不显示额外状态。
 
-块内输出过滤（`Alt+Shift+F`）打开后可用 `Escape` 或再次 `Alt+Shift+F` 关闭，
-查询文本会保留、焦点交还提示符。alt-screen 程序运行期间，`Ctrl+Up` 不会进入块选择，
+在 Block 或 Chat 的提示符上按 `Alt+Shift+F` 可过滤选中块的输出。未选中时会打开最新块的过滤框。
+按 `Escape` 或再次按 `Alt+Shift+F` 可关闭过滤框并返回提示符。下次打开时仍保留原查询。alt-screen 程序运行期间，`Ctrl+Up` 不会进入块选择，
 `Delete` 也不会删除隐藏的块；进入 alt-screen 会清除既有块选择。
 
 在块内拖选文本（用于复制）之后，键盘焦点会落在那张卡片上。此时所有 Block 快捷键
