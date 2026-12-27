@@ -208,11 +208,20 @@ its signal handler on drop.
 Quick Select parses locations against the lowercased search key and caches
 parent directory components only when a directory filter needs them. Clipboard
 output always uses the original snapshot value. Directory and column filters
-share the existing validation path for both single and batch copying.
+share the existing validation path for both single and batch copying. A
+source link stores an inclusive line range and optional endpoint columns.
+Column filters only consider endpoints that also satisfy the line filters.
+The Shell picker skips potentially clipped lines and exposes snapshot
+limits through both the status tooltip and its accessible description.
 
 The isolated WebKitGTK preview uses the native find controller for page
-search. Terms stay in the viewer and are cleared on navigation. On reload,
-Live may retain file names from the preceding load of the same page. Only
+search. WebKit count replies carry no query identifier, so the viewer
+keeps one count in flight, discards replies for older revisions and requests
+the newest pending count. Process termination drops outstanding requests
+and pauses search until a new document loads. Navigation to a different
+page clears the local query and resets case sensitivity.
+
+On reload, Live may retain file names from the preceding load of the same page. Only
 previously served, requested-again files can recover from a missing file
 error, within the existing monitor limit. All reads still pass through
 the same descriptor-based local asset checks.

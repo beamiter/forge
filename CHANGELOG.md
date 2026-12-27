@@ -6,6 +6,11 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Filter Quick Select links such as `lib.rs#L7-9` and `lib.rs#L7C2-L9C4`
+  by line or endpoint column. Copying preserves the full link.
+- Explain why Quick Select may skip clipped or hidden terminal lines.
+- Match case with **Aa** in HTML preview search and step back with Shift+Enter.
+  Ignore stale counts after typing or refreshing the page.
 - Filter Quick Select by directory and column, for example
   `dir:src/ui line:8 col:2` or `目录：src/ui 列号：2`.
 - Jump between completed Find hits using cached GTK offsets, preserving
