@@ -1155,6 +1155,26 @@ os.read(0, 1)
                 'sleep', '1.3', 'keyup', 'F2')
         wait_for('Ctrl+F2 unmarks the middle URL', lambda:
                  not rows[middle].get_state_set().contains(Atspi.StateType.CHECKED))
+
+        def open_mark_actions():
+            menu = wait_for('mark actions arrow', lambda: first_named(process.pid, 'More mark actions'))
+            bounds = menu.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+            xdotool('mousemove', '--window', window_for(process.pid),
+                    str(bounds.x + bounds.width // 2 + 5),
+                    str(bounds.y + bounds.height // 2 + 5), 'click', '1')
+            wait_for('mark menu focuses inversion', lambda: focused('Invert matches'))
+
+        # Confirming a menu choice transfers focus back to the filter.
+        # A held Return must neither repeat the action nor copy the row.
+        open_mark_actions()
+        xdotool('keydown', 'Return', 'sleep', '1.3', 'keyup', 'Return')
+        wait_for('menu marks only the matching URL', lambda:
+                 focused(field) and rows[middle].get_state_set().contains(Atspi.StateType.CHECKED))
+        open_mark_actions()
+        unmark = wait_for('unmark action', lambda: first_named(process.pid, 'Unmark matches'))
+        assert unmark.do_action(0)
+        wait_for('menu unmarks the visible URL', lambda:
+                 focused(field) and not rows[middle].get_state_set().contains(Atspi.StateType.CHECKED))
         # With the remaining marks hidden neither shortcut may copy or close.
         xdotool('key', '--clearmodifiers', 'ctrl+Return', 'shift+Return', 'ctrl+a')
         type_query(url_query)

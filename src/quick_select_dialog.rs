@@ -759,10 +759,6 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         .focus_on_click(false)
         .build();
     mark_matches.update_property(&[gtk::accessible::Property::Label("Mark all matches")]);
-    copy.bind_property("sensitive", &mark_matches, "sensitive")
-        .sync_create()
-        .build();
-    header.pack_end(&mark_matches);
     let clear = gtk::Button::builder()
         .icon_name("edit-clear-symbolic")
         .tooltip_text(
@@ -791,6 +787,15 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         json: json.clone(),
         clear: clear.clone(),
     });
+    let mark_menu = filters::mark_menu(&query, &results);
+    let mark_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    mark_group.add_css_class("linked");
+    mark_group.append(&mark_matches);
+    mark_group.append(&mark_menu);
+    copy.bind_property("sensitive", &mark_group, "sensitive")
+        .sync_create()
+        .build();
+    header.pack_end(&mark_group);
     mark_matches.connect_clicked({
         let results = Rc::downgrade(&results);
         move |_| {
@@ -916,11 +921,12 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     // Modal key events can bypass the application window's capture path.
     // Track the physical press here too, across both focus transitions:
-    // filter menu to entry and Quick Select back to the originating PTY.
+    // either menu to entry and Quick Select back to the originating PTY.
     crate::enter_ownership::install_controller(&keys);
     let weak_dialog = dialog.downgrade();
     let weak_query = query.downgrade();
     let weak_filters = filters.downgrade();
+    let weak_mark_menu = mark_menu.downgrade();
     // Releasing modifiers while holding F2 must not trigger another action.
     let held = Rc::new([Key::F2, Key::F5, Key::Insert].map(|key| (key, Cell::new(false))));
     let track = move |key: Key, pressed: bool| {
@@ -928,17 +934,22 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             .find(|(tracked, _)| *tracked == key)
             .is_some_and(|(_, down)| down.replace(pressed))
     };
-    // F1 can transfer focus between a shortcut's press and release. Observe
-    // both sides of that transfer without handling the popover's keys here.
-    let menu_keys = gtk::EventControllerKey::new();
-    menu_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    for controller in [&keys, &menu_keys] {
+    // A menu can take focus between a shortcut's press and release.
+    // Observe both sides without handling the popover's keys here.
+    let watch_release = |controller: &gtk::EventControllerKey| {
         let track = track.clone();
         controller.connect_key_released(move |_, key, _, _| {
             track(key, false);
         });
-    }
-    if let Some(popup) = filters.popover() {
+    };
+    watch_release(&keys);
+    for popup in [&filters, &mark_menu]
+        .into_iter()
+        .filter_map(|menu| menu.popover())
+    {
+        let menu_keys = gtk::EventControllerKey::new();
+        menu_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        watch_release(&menu_keys);
         let track = track.clone();
         menu_keys.connect_key_pressed(move |_, key, _, _| {
             track(key, true);
@@ -955,7 +966,10 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             return false.into();
         };
         let mods = state & gtk::accelerator_get_default_mod_mask();
-        if let Some(menu) = weak_filters.upgrade() {
+        for menu in [weak_filters.upgrade(), weak_mark_menu.upgrade()]
+            .into_iter()
+            .flatten()
+        {
             if menu.is_active() {
                 // Let the popover handle navigation and activation locally.
                 if key == Key::Escape {
@@ -964,7 +978,9 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
                 }
                 return false.into();
             }
-            if key == Key::F1 && mods.is_empty() {
+        }
+        if key == Key::F1 && mods.is_empty() {
+            if let Some(menu) = weak_filters.upgrade() {
                 if !find_input.resume_preedit() {
                     menu.popup();
                 }

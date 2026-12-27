@@ -178,6 +178,33 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         .find(|menu| menu.icon_name().as_deref() == Some("list-add-symbolic"))
         .expect("filter menu");
     let popup = filters.popover().unwrap();
+    let marks = widgets
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::MenuButton>())
+        .find(|menu| menu.icon_name().as_deref() == Some("pan-down-symbolic"))
+        .expect("mark actions menu");
+    let marks_popup = marks.popover().unwrap();
+    let open_marks = || {
+        marks.popup();
+        wait_for("mark actions are mapped", || marks_popup.is_mapped());
+    };
+    let mark_action = |name: &str| {
+        let mut controls = Vec::new();
+        descendants(marks_popup.upcast_ref(), &mut controls);
+        controls
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Label>())
+            .find(|label| label.text() == name)
+            .unwrap()
+            .ancestor(gtk::Button::static_type())
+            .and_downcast::<gtk::Button>()
+            .unwrap()
+    };
+    let back_from_marks = || {
+        wait_for("return to filter after a mark action", || {
+            !marks.is_active() && !marks_popup.is_mapped() && text.is_focus()
+        });
+    };
     let add_host = || {
         press(Key::F1, ModifierType::empty());
         wait_for("filter menu is mapped", || popup.is_mapped());
@@ -234,6 +261,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         assert!(empty.text().starts_with("Try "));
         assert!(!copy.is_sensitive());
         assert!(!mark_matches.is_sensitive());
+        assert!(!marks.is_sensitive());
         press(Key::F2, ModifierType::empty());
         press(Key::F2, invert);
         assert!(!clear.is_visible());
@@ -277,6 +305,20 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(copy.is_sensitive());
     assert!(!all.is_sensitive() && !json.is_sensitive());
     assert!(status.text().contains("0/2 marked"));
+    open_marks();
+    assert!(!mark_action("Unmark matches").is_sensitive());
+    mark_action("Invert matches").emit_clicked();
+    back_from_marks();
+    assert!(status.text().contains("40/42 marked"));
+    assert_eq!(query.text(), "source:grid");
+    open_marks();
+    let unmark = mark_action("Unmark matches");
+    assert!(unmark.is_sensitive());
+    unmark.emit_clicked();
+    back_from_marks();
+    assert!(status.text().contains("0/2 marked"));
+    assert!(mark(40).is_active() && mark(42).is_active());
+    assert!(!all.is_sensitive() && !json.is_sensitive());
     // Invert a partially marked result set without touching the hidden
     // history marks or moving the selected grid row.
     press(Key::Down, ModifierType::empty());
@@ -365,10 +407,25 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     });
     assert_eq!(query.text(), "source:history");
     assert_visible(48);
-    for widget in [query.upcast_ref::<gtk::Widget>(), copy.upcast_ref()] {
+    press(Key::Insert, ModifierType::empty());
+    open_marks();
+    press(Key::Escape, ModifierType::empty());
+    back_from_marks();
+    assert!(mark(48).is_active());
+    assert_visible(48);
+    for widget in [
+        query.upcast_ref::<gtk::Widget>(),
+        copy.upcast_ref(),
+        marks.upcast_ref(),
+        mark_matches.upcast_ref(),
+        clear.upcast_ref(),
+    ] {
         let b = widget.compute_bounds(&window).unwrap();
-        assert!(b.x() >= 0.0 && b.x() + b.width() <= window.width() as f32 + 0.5);
+        assert!(
+            b.width() > 0.0 && b.x() >= 0.0 && b.x() + b.width() <= window.width() as f32 + 0.5
+        );
     }
+    press(Key::Insert, ModifierType::empty());
     let value = list
         .selected_row()
         .unwrap()

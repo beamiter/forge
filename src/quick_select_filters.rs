@@ -1,4 +1,4 @@
-//! Insert editable examples into the existing Quick Select query.
+//! Quick Select menus for editing filters and marking their matches.
 use super::*;
 use crate::find_input::FindInput;
 
@@ -36,62 +36,10 @@ fn insert_example(entry: &gtk::Entry, example: &str) {
     entry.select_region(end - value.chars().count() as i32, end);
 }
 
-pub(super) fn menu(query: &gtk::Entry, input: &FindInput) -> gtk::MenuButton {
-    let menu = gtk::MenuButton::builder()
-        .icon_name("list-add-symbolic")
-        .tooltip_text("Add a filter (F1)")
-        .build();
-    menu.update_property(&[gtk::accessible::Property::Label("Add a filter")]);
+fn popup_for(menu: &gtk::MenuButton, query: &gtk::Entry) -> gtk::Popover {
     let popup = gtk::Popover::new();
     crate::enter_ownership::install_widget(&popup);
     popup.add_css_class("forge-popup");
-    let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let title = gtk::Label::new(Some("Add a filter"));
-    title.add_css_class("heading");
-    title.set_margin_top(6);
-    title.set_margin_bottom(6);
-    items.append(&title);
-    for &(name, example) in EXAMPLES {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let value = gtk::Label::new(Some(example));
-        value.add_css_class("monospace");
-        value.add_css_class("dim-label");
-        value.set_hexpand(true);
-        value.set_xalign(1.0);
-        row.append(&gtk::Label::new(Some(name)));
-        row.append(&value);
-        let button = gtk::Button::builder().child(&row).build();
-        button.add_css_class("flat");
-        button.update_property(&[gtk::accessible::Property::Label(&format!(
-            "{name}, {example}"
-        ))]);
-        button.connect_clicked({
-            let popup = popup.downgrade();
-            let query = query.downgrade();
-            let input = input.clone();
-            move |_| {
-                let (Some(popup), Some(query)) = (popup.upgrade(), query.upgrade()) else {
-                    return;
-                };
-                // A held Return must not repeat into the entry, which would
-                // immediately copy a matching row and dismiss the picker.
-                crate::enter_ownership::claim_pressed();
-                popup.popdown();
-                if query.is_mapped() && !input.resume_preedit() {
-                    query.grab_focus_without_selecting();
-                    insert_example(&query, example);
-                }
-            }
-        });
-        items.append(&button);
-    }
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(360)
-        .child(&items)
-        .build();
-    popup.set_child(Some(&scroll));
     popup.connect_closed({
         let query = query.downgrade();
         let menu = menu.downgrade();
@@ -117,5 +65,124 @@ pub(super) fn menu(query: &gtk::Entry, input: &FindInput) -> gtk::MenuButton {
         }
     });
     menu.set_popover(Some(&popup));
+    popup
+}
+
+fn item(name: &str, detail: &str, monospace: bool) -> gtk::Button {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let value = gtk::Label::new(Some(detail));
+    if monospace {
+        value.add_css_class("monospace");
+    }
+    value.add_css_class("dim-label");
+    value.set_hexpand(true);
+    value.set_xalign(1.0);
+    row.append(&gtk::Label::new(Some(name)));
+    row.append(&value);
+    let button = gtk::Button::builder().child(&row).build();
+    button.add_css_class("flat");
+    button
+}
+
+fn on_choice(
+    button: &gtk::Button,
+    popup: &gtk::Popover,
+    query: &gtk::Entry,
+    input: &FindInput,
+    apply: impl Fn(&gtk::Entry) + 'static,
+) {
+    button.connect_clicked({
+        let popup = popup.downgrade();
+        let query = query.downgrade();
+        let input = input.clone();
+        move |_| {
+            let (Some(popup), Some(query)) = (popup.upgrade(), query.upgrade()) else {
+                return;
+            };
+            // A held Return must not repeat into the entry, which would
+            // immediately copy a matching row and dismiss the picker.
+            crate::enter_ownership::claim_pressed();
+            popup.popdown();
+            if query.is_mapped() && !input.resume_preedit() {
+                query.grab_focus_without_selecting();
+                apply(&query);
+            }
+        }
+    });
+}
+
+pub(super) fn menu(query: &gtk::Entry, input: &FindInput) -> gtk::MenuButton {
+    let menu = gtk::MenuButton::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("Add a filter (F1)")
+        .build();
+    menu.update_property(&[gtk::accessible::Property::Label("Add a filter")]);
+    let popup = popup_for(&menu, query);
+    let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let title = gtk::Label::new(Some("Add a filter"));
+    title.add_css_class("heading");
+    title.set_margin_top(6);
+    title.set_margin_bottom(6);
+    items.append(&title);
+    for &(name, example) in EXAMPLES {
+        let button = item(name, example, true);
+        button.update_property(&[gtk::accessible::Property::Label(&format!(
+            "{name}, {example}"
+        ))]);
+        on_choice(&button, &popup, query, input, move |query| {
+            insert_example(query, example)
+        });
+        items.append(&button);
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(360)
+        .child(&items)
+        .build();
+    popup.set_child(Some(&scroll));
+    menu
+}
+
+pub(super) fn mark_menu(query: &gtk::Entry, results: &Rc<Results>) -> gtk::MenuButton {
+    let menu = gtk::MenuButton::builder()
+        .icon_name("pan-down-symbolic")
+        .tooltip_text("More mark actions")
+        .build();
+    menu.update_property(&[gtk::accessible::Property::Label("More mark actions")]);
+    let popup = popup_for(&menu, query);
+    let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let action = |name: &str, shortcut: &str, update: fn(&mut QuickSelect)| {
+        let button = item(name, &shortcut.replace("Control", "Ctrl"), false);
+        button.update_property(&[
+            gtk::accessible::Property::Label(name),
+            gtk::accessible::Property::KeyShortcuts(shortcut),
+        ]);
+        let weak_results = Rc::downgrade(results);
+        on_choice(&button, &popup, query, &results.input, move |_| {
+            if let Some(results) = weak_results.upgrade() {
+                results.update_marks(update);
+            }
+        });
+        items.append(&button);
+        button
+    };
+    action(
+        "Invert matches",
+        "Control+Shift+F2",
+        QuickSelect::invert_matches,
+    );
+    let unmark = action("Unmark matches", "Control+F2", QuickSelect::unmark_matches);
+    // Hidden marks belong to the separate Clear all marks action.
+    popup.connect_show({
+        let results = Rc::downgrade(results);
+        move |_| {
+            if let Some(results) = results.upgrade() {
+                let snapshot = results.snapshot.borrow();
+                unmark.set_sensitive(snapshot.marked_len() != 0 && snapshot.batch_len() != 0);
+            }
+        }
+    });
+    popup.set_child(Some(&items));
     menu
 }
