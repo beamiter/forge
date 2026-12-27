@@ -1515,7 +1515,10 @@ fn present_palette(dialog: &adw::Dialog, window: &adw::ApplicationWindow, filter
 // The dialog can receive keys before the sheet maps its children. GTK
 // skips unmapped targets. Deliver the original event through the focused
 // editor's own controllers until normal propagation takes over.
-fn forward_opening_key(controller: &EventControllerKey, filter: &SearchEntry) -> bool {
+pub(crate) fn forward_opening_key(
+    controller: &EventControllerKey,
+    filter: &impl IsA<gtk4::Widget>,
+) -> bool {
     let Some(focus) = filter.root().and_then(|root| root.focus()) else {
         return false;
     };

@@ -103,7 +103,7 @@ pub(crate) use tab_strip::install_top_tab_geometry_reveal;
 pub(crate) use agent_panel::{AgentHandle, AgentUiLifetime};
 pub(crate) use ai_panel::AiPanel;
 pub(crate) use bottom_bar::build_bottom_bar;
-pub(crate) use command_palette::CommandSuggestionHandle;
+pub(crate) use command_palette::{forward_opening_key, CommandSuggestionHandle};
 pub(crate) use config_apply::ConfigDirtyEpoch;
 pub(crate) use file_tree::{
     build_file_tree_location_selector, build_file_tree_widgets, FileTreeModel,
