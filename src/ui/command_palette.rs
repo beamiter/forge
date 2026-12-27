@@ -19,6 +19,7 @@ use super::command_review::{
 use super::dialogs::reveal_dialog_selection;
 use super::UiState;
 use crate::block_view::TermView;
+use crate::find_input::FindInput;
 use crate::keybindings::{Action, KeybindingMap};
 use crate::palette::{Accept, Entry, HistoryEntry, HistoryMatches, PaletteMode, Query};
 
@@ -521,10 +522,8 @@ impl HistoryPages {
         selected: Option<&Accept>,
     ) -> bool {
         match reason {
-            PaletteRefresh::Next if self.start + MAX_PALETTE_RESULTS < self.matches.len() => {
-                self.start += MAX_PALETTE_RESULTS
-            }
-            PaletteRefresh::Previous if self.start > 0 => self.start -= MAX_PALETTE_RESULTS,
+            PaletteRefresh::Next if self.has_next() => self.start += MAX_PALETTE_RESULTS,
+            PaletteRefresh::Previous if self.has_previous() => self.start -= MAX_PALETTE_RESULTS,
             PaletteRefresh::Previous | PaletteRefresh::Next => return false,
             PaletteRefresh::Sources | PaletteRefresh::Query => {
                 self.matches = HistoryMatches::search(query, history);
@@ -545,6 +544,14 @@ impl HistoryPages {
 
     fn multiple(&self) -> bool {
         self.matches.len() > MAX_PALETTE_RESULTS
+    }
+
+    fn has_previous(&self) -> bool {
+        self.start > 0
+    }
+
+    fn has_next(&self) -> bool {
+        self.start + MAX_PALETTE_RESULTS < self.matches.len()
     }
 }
 
@@ -580,6 +587,72 @@ fn palette_toggle_key(
         _ => Action::ToggleCommandPalette,
     };
     crate::app::chord_from_gdk(key, state).and_then(|chord| bindings.lookup(&chord)) == Some(toggle)
+}
+
+struct HistoryPager {
+    previous: Button,
+    next: Button,
+}
+
+impl HistoryPager {
+    fn new() -> Self {
+        let button = |icon: &str, name: &str, shortcut: &str| {
+            let button = Button::from_icon_name(icon);
+            button.add_css_class("flat");
+            button.set_tooltip_text(Some(&format!("{name} ({shortcut})")));
+            button.update_property(&[
+                gtk4::accessible::Property::Label(name),
+                gtk4::accessible::Property::KeyShortcuts(shortcut),
+            ]);
+            // Keep Tab and Enter on the editor/results path. Both page
+            // commands already have dedicated keyboard shortcuts.
+            button.set_focus_on_click(false);
+            button.set_focusable(false);
+            button
+        };
+        Self {
+            previous: button(
+                "go-previous-symbolic",
+                "Previous history page",
+                "Alt+PageUp",
+            ),
+            next: button("go-next-symbolic", "Next history page", "Alt+PageDown"),
+        }
+    }
+
+    fn sync(&self, pages: Option<&HistoryPages>) {
+        let pages = pages.filter(|pages| pages.multiple());
+        self.previous.set_visible(pages.is_some());
+        self.next.set_visible(pages.is_some());
+        self.previous
+            .set_sensitive(pages.is_some_and(HistoryPages::has_previous));
+        self.next
+            .set_sensitive(pages.is_some_and(HistoryPages::has_next));
+    }
+
+    fn connect(&self, filter: &SearchEntry, input: &FindInput, refresh: &PaletteRefreshHandler) {
+        for (button, reason) in [
+            (&self.previous, PaletteRefresh::Previous),
+            (&self.next, PaletteRefresh::Next),
+        ] {
+            let filter = filter.downgrade();
+            let input = input.clone();
+            let refresh = Rc::downgrade(refresh);
+            button.connect_clicked(move |button| {
+                if !button.is_sensitive() || input.resume_preedit() {
+                    return;
+                }
+                if let (Some(filter), Some(refresh)) = (filter.upgrade(), refresh.upgrade()) {
+                    if let Some(text) = filter.delegate().and_downcast::<gtk4::Text>() {
+                        if !text.is_focus() {
+                            text.grab_focus_without_selecting();
+                        }
+                    }
+                    refresh(&filter.text(), reason);
+                }
+            });
+        }
+    }
 }
 
 impl UiState {
@@ -1127,15 +1200,28 @@ impl UiState {
         }
         let count_label = Label::new(None);
         count_label.set_xalign(1.0);
+        count_label.set_valign(gtk4::Align::Center);
         count_label.add_css_class("dialog-count");
+        let pager = Rc::new(HistoryPager::new());
+        let count_box = GBox::new(Orientation::Horizontal, 2);
+        count_box.set_halign(gtk4::Align::End);
+        count_box.append(&pager.previous);
+        count_box.append(&count_label);
+        count_box.append(&pager.next);
         let mode_hint = Label::new(Some("> cmd  @ hist  : flow  ? AI"));
         mode_hint.set_xalign(1.0);
         for label in [&nav_hint, &count_label, &mode_hint] {
             label.set_wrap(true);
             label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        }
+        for widget in [
+            nav_hint.upcast_ref::<gtk4::Widget>(),
+            count_box.upcast_ref(),
+            mode_hint.upcast_ref(),
+        ] {
             let child = gtk4::FlowBoxChild::builder()
                 .focusable(false)
-                .child(label)
+                .child(widget)
                 .build();
             footer.insert(&child, -1);
         }
@@ -1145,7 +1231,9 @@ impl UiState {
             let scrolled = scrolled.downgrade();
             let count_label = count_label.downgrade();
             let mode_hint = mode_hint.downgrade();
+            let pager = pager.clone();
             move |entries: &[Entry], history: Option<&HistoryPages>| {
+                pager.sync(history);
                 if let Some(hint) = mode_hint.upgrade() {
                     hint.set_text(if history.is_some_and(HistoryPages::multiple) {
                         "Alt+PgUp / PgDn  ·  Change page"
@@ -1191,7 +1279,7 @@ impl UiState {
         toolbar.set_content(Some(&body));
         dialog.set_child(Some(&toolbar));
 
-        let refresh = {
+        let refresh: PaletteRefreshHandler = {
             let ui = self.clone();
             let list = list.downgrade();
             let entries = entries.clone();
@@ -1344,7 +1432,7 @@ impl UiState {
         }
 
         let bindings = self.keybinding_map.clone();
-        let keys = palette_controller(
+        let (keys, input) = palette_controller(
             move |key, state| palette_toggle_key(initial_mode, key, state, &bindings.borrow()),
             &list,
             &dialog,
@@ -1353,6 +1441,7 @@ impl UiState {
             refresh.clone(),
             activate,
         );
+        pager.connect(&filter, &input, &refresh);
         dialog.add_controller(keys);
 
         let refresh_rows = {
@@ -1518,8 +1607,7 @@ fn apply_opening_edit(
     true
 }
 
-/// Shared native controller wiring; pane capture and action routing stay in the
-/// caller. The existing fixture exercises this same Return/Escape controller.
+/// Keyboard and pointer navigation share one preedit observer for this editor.
 pub(super) fn palette_controller(
     is_toggle: impl Fn(Key, ModifierType) -> bool + 'static,
     list: &ListBox,
@@ -1528,7 +1616,7 @@ pub(super) fn palette_controller(
     (filter, initial_mode): (&SearchEntry, PaletteMode),
     refresh: PaletteRefreshHandler,
     activate: Rc<dyn Fn(usize)>,
-) -> EventControllerKey {
+) -> (EventControllerKey, FindInput) {
     let keys = EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     // A compact sheet can select all text and move focus to a result
@@ -1576,15 +1664,16 @@ pub(super) fn palette_controller(
             forward_opening_key(controller, &filter);
         }
     });
-    let input = crate::find_input::FindInput::default();
+    let input = FindInput::default();
     input.bind(filter);
+    let keyboard_input = input.clone();
     let filter = filter.clone();
     keys.connect_key_pressed(move |controller, key, _, state| {
         // The dialog owns this controller; callbacks must not own it back.
         let Some(dialog) = dialog.upgrade() else {
             return false.into();
         };
-        if input.composing() {
+        if keyboard_input.composing() {
             return false.into();
         }
         if key == Key::Escape || is_toggle(key, state) {
@@ -1659,7 +1748,7 @@ pub(super) fn palette_controller(
         }
         forwarded.into()
     });
-    keys
+    (keys, input)
 }
 
 #[cfg(test)]
@@ -1760,7 +1849,7 @@ mod tests {
             let refresh = list.clone();
             let navigated = Rc::new(Cell::new(false));
             let observed = navigated.clone();
-            dialog.add_controller(palette_controller(
+            let (keys, _) = palette_controller(
                 |_, _| false,
                 &list,
                 &dialog,
@@ -1771,7 +1860,8 @@ mod tests {
                     observed.set(true);
                 }),
                 Rc::new(|_| {}),
-            ));
+            );
+            dialog.add_controller(keys);
             present_palette(&dialog, &window, &filter);
             // Queue the first edits before the main loop maps the sheet.
             // Down rebuilds the rows and navigates without moving the caret.
@@ -1828,11 +1918,11 @@ mod tests {
             dialog.force_close();
             wait_for("closed palette", || window.visible_dialog().is_none());
         }
-        check_history_page_keys();
+        check_history_page_keys(&window);
         window.close();
     }
 
-    fn check_history_page_keys() {
+    fn check_history_page_keys(window: &libadwaita::ApplicationWindow) {
         use super::*;
 
         for (mode, history_query, other_query) in [
@@ -1842,6 +1932,7 @@ mod tests {
         ] {
             let dialog = unified_palette_dialog(mode);
             let filter = SearchEntry::new();
+            window.set_content(Some(&filter));
             let list = ListBox::new();
             for index in 0..12 {
                 list.append(&Label::new(Some(&index.to_string())));
@@ -1849,15 +1940,18 @@ mod tests {
             list.select_row(list.row_at_index(0).as_ref());
             let last = Rc::new(Cell::new(PaletteRefresh::Query));
             let observed = last.clone();
-            let keys = palette_controller(
+            let refresh: PaletteRefreshHandler = Rc::new(move |_, reason| observed.set(reason));
+            let pager = HistoryPager::new();
+            let (keys, input) = palette_controller(
                 |_, _| false,
                 &list,
                 &dialog,
                 Rc::new(RefCell::new(None)),
                 (&filter, mode),
-                Rc::new(move |_, reason| observed.set(reason)),
+                refresh.clone(),
                 Rc::new(|_| panic!("page navigation must not activate a row")),
             );
+            pager.connect(&filter, &input, &refresh);
             let press = |key: Key, mods: ModifierType| {
                 assert!(keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &mods]));
                 list.selected_row().unwrap().index()
@@ -1871,11 +1965,41 @@ mod tests {
             assert_eq!(press(Key::KP_Page_Up, alt), 0);
             assert!(last.get() == PaletteRefresh::Previous);
 
+            let history = (0..101)
+                .map(|id| HistoryEntry::new(&format!("cargo {id}"), None, None).unwrap())
+                .collect::<Vec<_>>();
+            let mut pages = HistoryPages::default();
+            pages.update(PaletteRefresh::Query, "cargo", &history[..100], None);
+            pager.sync(Some(&pages));
+            assert!(!pager.previous.is_visible() && !pager.next.is_visible());
+            pages.update(PaletteRefresh::Sources, "cargo", &history, None);
+            pager.sync(Some(&pages));
+            assert!(pager.previous.is_visible() && pager.next.is_visible());
+            assert!(!pager.previous.is_sensitive() && pager.next.is_sensitive());
+            let text = filter.delegate().and_downcast::<gtk4::Text>().unwrap();
+            text.emit_by_name::<()>("preedit-changed", &[&"候选"]);
+            pager.next.emit_clicked();
+            assert!(!keys.emit_by_name::<bool>("key-pressed", &[&Key::Page_Down, &0u32, &alt]));
+            assert!(last.get() == PaletteRefresh::Previous);
+            text.emit_by_name::<()>("preedit-changed", &[&""]);
+            text.set_position(2);
+            pager.next.emit_clicked();
+            assert!(last.get() == PaletteRefresh::Next);
+            assert!(text.is_focus());
+            assert_eq!(text.position(), 2);
+            assert!(pages.update(last.get(), "cargo", &history, None));
+            pager.sync(Some(&pages));
+            assert!(pager.previous.is_sensitive() && !pager.next.is_sensitive());
+            pager.previous.emit_clicked();
+            assert!(last.get() == PaletteRefresh::Previous);
+
             // No main-loop iteration between editing and pressing the key.
             filter.set_text(other_query);
             assert_eq!(press(Key::KP_Page_Down, alt), 8);
             assert!(last.get() == PaletteRefresh::Query);
             assert_eq!(press(Key::Page_Up, alt), 0);
+            pager.sync(None);
+            assert!(!pager.previous.is_visible() && !pager.next.is_visible());
         }
     }
 
@@ -1992,7 +2116,7 @@ mod tests {
             .split_once("let activate = {")
             .unwrap()
             .1
-            .split_once("let keys =")
+            .split_once("palette_controller(")
             .unwrap()
             .0;
         assert!(

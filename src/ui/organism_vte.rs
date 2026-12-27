@@ -1943,7 +1943,7 @@ fn exercise_expanded_fixture(
             });
             let queried = Rc::new(Cell::new(false));
             let query_callback = queried.clone();
-            let keys = super::command_palette::palette_controller(
+            let (keys, _) = super::command_palette::palette_controller(
                 |_, _| false,
                 &list,
                 &dialog,
