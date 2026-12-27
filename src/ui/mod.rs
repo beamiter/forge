@@ -48,7 +48,7 @@ mod pane_tree_edit;
 mod panes;
 pub(crate) mod path_drop;
 mod preview_navigation;
-pub(crate) mod preview_syntax;
+pub(crate) use jterm_core::preview_syntax;
 pub(crate) mod reference_conversation;
 pub(crate) mod reference_shell;
 mod remote_desktop;
