@@ -6,6 +6,15 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Press F1 in Quick Select to add an editable filter example. Use
+  `host:api.example.org` or `主机：*.example.org` to filter links by host.
+- Keep a held Enter from activating a result after adding a filter or
+  submitting input to the shell after copying.
+- Skip offscreen history rows and paths wrapping below the visible Shell grid.
+- Restore Live HTML preview styles and scripts when a build recreates the
+  page before its dependencies.
+- Measure Quick Select filtering, redraw latency and peak RSS with
+  `make benchmark-quick-select`.
 - Filter Quick Select links such as `lib.rs#L7-9` and `lib.rs#L7C2-L9C4`
   by line or endpoint column. Copying preserves the full link.
 - Explain why Quick Select may skip clipped or hidden terminal lines.

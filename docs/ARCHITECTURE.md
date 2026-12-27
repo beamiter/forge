@@ -213,8 +213,16 @@ source link stores an inclusive line range and optional endpoint columns.
 An included column must belong to an endpoint satisfying all line filters.
 Column exclusions apply to either endpoint requested by a positive line
 filter, or to both endpoints if no positive line filter is present.
-The Shell picker skips potentially clipped lines and exposes snapshot
-limits through both the status tooltip and its accessible description.
+Host filters compare validated URL authorities or standalone addresses
+without network lookups. IP addresses compare by value and DNS wildcards
+require a label boundary. The example menu appends a complete filter or
+leaves the query untouched if the entry lacks space.
+
+The Shell picker bounds history by the grid height. A logical line may
+include the renderer's extra paragraph below the viewport. In that case
+the whole line is dropped, including any previously collected prefix.
+Snapshot limits are available in the status tooltip and its accessible
+description.
 
 The isolated WebKitGTK preview uses the native find controller for page
 search. WebKit count replies carry no query identifier, so the viewer
@@ -223,7 +231,8 @@ the newest pending count. Process termination drops outstanding requests
 and pauses search until a new document loads. Navigation to a different
 page clears the local query and resets case sensitivity.
 
-On reload, Live may retain file names from the preceding load of the same page. Only
+On reload, Live retains the last successful same-page dependency names
+across temporary HTML failures. The next successful load replaces that set. Only
 previously served, requested-again files can recover from a missing file
 error, within the existing monitor limit. All reads still pass through
 the same descriptor-based local asset checks.

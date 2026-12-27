@@ -100,6 +100,20 @@ cargo build --release --locked
 调整上限。比较时保持硬件、工具链、编译参数、GTK 和字体一致。
 测量范围仅覆盖已建立索引的 GTK 文本文档，不包含初次扫描、实时终端、合成器呈现或物理显示延迟。
 
+### 测量 Quick Select 筛选和重绘
+
+运行 `make benchmark-quick-select`。使用 Nix 时运行
+`nix develop .#vte-oracle --command make benchmark-quick-select`。
+测试在独立的 Xvfb 进程中打开 Quick Select，使用 64 条屏幕网址和 64 条历史路径。
+在主机、目录、行列号和来源条件之间循环切换，预热 8 次后记录 40 次。
+每次绘制后检查匹配行、选中项和可见范围，关闭后确认焦点返回原控件。
+
+`target/quick-select.json` 中的 `filter_p95_us` 记录同步更新耗时，
+`after_paint_p95_us` 包括到 GTK 下一帧绘制完成的时间。两者均为微秒。
+默认绘制耗时上限为 100,000 微秒，进程峰值 RSS 上限为 262,144 KiB，
+可通过 `FORGE_PICKER_P95_US` 和 `FORGE_PICKER_RSS_KIB` 调整。报告保留原始样本。
+计时从修改筛选框开始，不包括扫描终端、打开和关闭窗口。
+
 调试日志：
 
 ```bash
