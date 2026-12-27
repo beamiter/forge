@@ -668,6 +668,8 @@ Static 模式只限制动画，仍支持用户明确开启的文字提醒。
 并按 `Ctrl+F2`，就能从这批网址里去掉开发主机的链接。
 按 `Ctrl+Shift+F2` 反选当前匹配项。已勾选的会取消勾选，未勾选的会被勾选，隐藏项保持原状。
 使用鼠标或触屏时，点 **Mark all matches** 旁的下拉箭头，选择 **Invert matches** 反选或 **Unmark matches** 取消勾选当前匹配项。
+按 `Ctrl+F3` 或选择 **Keep visible marks**，只保留当前筛选中的勾选项。可见项和隐藏项中都有勾选时才会生效。
+例如状态栏显示 `1/3 marked` 时，按 `Ctrl+F3` 会保留可见的 1 项，取消隐藏的 2 项。按 `F4` 可一次恢复这 2 项。
 按 `Shift+F2` 或点击 **Clear all marks** 可取消全部勾选，包括隐藏项。`F5` 刷新快照时也会清空勾选。
 
 `Ctrl+Enter` 按列表顺序逐行复制，`Shift+Enter` 复制为 JSON 数组。未勾选时两者都复制

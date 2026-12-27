@@ -6,6 +6,12 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- In Quick Select, press Ctrl+F3 or choose **Keep visible marks** to
+  remove hidden marks from a batch. F4 restores the full set in one step.
+- Validate pending file actions in a single pass over the loaded tree,
+  stopping as soon as all requested paths and file types match.
+- Check cross-card selections in document order before and after copying
+  and reject a capture if the last card takes it past the time limit.
 - Filter Quick Select by an exact parent directory with `parent:src`, or
   include its descendants with `tree:src`. Both support exclusions.
 - Keep the selected window ID across refreshes and copy it from the Saved
