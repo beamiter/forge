@@ -222,13 +222,49 @@ struct ScanTiming {
     queued_depth: usize,
 }
 
-fn entries_remain_current(expected: &[FileEntry], current: &[FileEntry]) -> bool {
-    expected.iter().all(|expected| {
-        expected.is_item()
-            && current.iter().any(|entry| {
-                entry.is_item() && entry.path == expected.path && entry.is_dir == expected.is_dir
-            })
-    })
+/// Validate delayed actions against the unfiltered, flattened tree. A filter
+/// can hide a current row, but collapsing its parent removes it from the tree.
+fn materialized_rows(tree: &TreeListModel) -> impl Iterator<Item = glib::BoxedAnyObject> + '_ {
+    (0..tree.n_items()).filter_map(|position| boxed_entry_from_row(&tree.row(position)?))
+}
+
+fn entries_remain_current(
+    expected: &[FileEntry],
+    current: impl IntoIterator<Item = glib::BoxedAnyObject>,
+) -> bool {
+    if expected.is_empty() {
+        return true;
+    }
+    if let [only] = expected {
+        return only.is_item()
+            && current.into_iter().any(|boxed| {
+                boxed.try_borrow::<FileEntry>().is_ok_and(|entry| {
+                    entry.is_item() && entry.is_dir == only.is_dir && entry.path == only.path
+                })
+            });
+    }
+
+    // Borrow only the requested paths. Keep files and directories separate so
+    // a replacement of the other kind cannot satisfy a pending action.
+    let mut pending = [HashSet::new(), HashSet::new()];
+    for entry in expected {
+        if !entry.is_item() {
+            return false;
+        }
+        pending[usize::from(entry.is_dir)].insert(entry.path.as_path());
+    }
+    for boxed in current {
+        let Ok(entry) = boxed.try_borrow::<FileEntry>() else {
+            continue;
+        };
+        if entry.is_item()
+            && pending[usize::from(entry.is_dir)].remove(entry.path.as_path())
+            && pending.iter().all(HashSet::is_empty)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Resolve all targets in one pass over visible rows. A prior selection
@@ -1825,18 +1861,7 @@ impl FileTreeModel {
     }
 
     fn materialized_entries_are_current(&self, expected: &[FileEntry]) -> bool {
-        if expected.is_empty() {
-            return true;
-        }
-        entries_remain_current(expected, &self.materialized_entries())
-    }
-
-    fn materialized_entries(&self) -> Vec<FileEntry> {
-        (0..self.tree_model.n_items())
-            .filter_map(|position| self.tree_model.row(position))
-            .filter_map(|row| entry_from_row(&row))
-            .filter(FileEntry::is_item)
-            .collect()
+        entries_remain_current(expected, materialized_rows(&self.tree_model))
     }
 
     fn selected_entries_snapshot(&self) -> Vec<FileEntry> {
@@ -8115,6 +8140,10 @@ mod tests {
         let first = item(b"/r/file-\xfe");
         let second = item(b"/r/file-\xff");
         assert_eq!(first.name, second.name);
+        assert!(!entries_remain_current(
+            &[first.clone(), second.clone()],
+            [glib::BoxedAnyObject::new(first.clone())],
+        ));
         let rows = (0..).zip([first, second.clone()].map(glib::BoxedAnyObject::new));
         let mut positions = Vec::new();
         visit_reconciled_selection(&[second], None, rows, |index| positions.push(index));
@@ -8244,18 +8273,53 @@ mod tests {
     fn delayed_actions_reject_entries_removed_or_retyped_by_refresh() {
         let file = test_entry("/p/item", false);
         let sibling = test_entry("/p/sibling", false);
+        let expected = std::slice::from_ref(&file);
+        let status = FileEntry::directory_status(&file.path, DirectoryRowStatus::Loading);
         assert!(entries_remain_current(
-            std::slice::from_ref(&file),
-            &[file.clone(), sibling.clone()]
+            expected,
+            [file.clone(), sibling.clone()].map(glib::BoxedAnyObject::new)
         ));
+        for replacement in [sibling.clone(), test_entry("/p/item", true), status.clone()] {
+            assert!(!entries_remain_current(
+                expected,
+                [glib::BoxedAnyObject::new(replacement.clone())]
+            ));
+            assert!(!entries_remain_current(
+                &[file.clone(), sibling.clone()],
+                [sibling.clone(), replacement].map(glib::BoxedAnyObject::new)
+            ));
+        }
         assert!(!entries_remain_current(
-            std::slice::from_ref(&file),
-            std::slice::from_ref(&sibling)
+            &[file.clone(), status],
+            [glib::BoxedAnyObject::new(file)]
         ));
-        assert!(!entries_remain_current(
-            std::slice::from_ref(&file),
-            &[test_entry("/p/item", true)]
-        ));
+    }
+
+    #[test]
+    fn delayed_actions_stop_after_the_last_distinct_target() {
+        let selected: Vec<_> = (0..MAX_DIRECTORY_ENTRIES)
+            .map(|i| test_entry(&format!("/p/{i}"), i % 2 == 0))
+            .collect();
+        let visits = Cell::new(0);
+        let rows = || {
+            selected.iter().map(|entry| {
+                visits.set(visits.get() + 1);
+                glib::BoxedAnyObject::new(entry.clone())
+            })
+        };
+        assert!(entries_remain_current(&[], rows()));
+        assert_eq!(visits.get(), 0);
+        assert!(entries_remain_current(&selected[..1], rows()));
+        assert_eq!(visits.get(), 1);
+        let duplicate = [
+            selected[1].clone(),
+            selected[0].clone(),
+            selected[1].clone(),
+        ];
+        assert!(entries_remain_current(&duplicate, rows()));
+        assert_eq!(visits.get(), 3);
+        assert!(entries_remain_current(&selected, rows()));
+        assert_eq!(visits.get(), MAX_DIRECTORY_ENTRIES + 3);
     }
 
     #[test]
@@ -8492,6 +8556,10 @@ mod tests {
         assert!(model.selection.select_all());
         let selected = model.selected_entries_snapshot();
         model.apply_filter("match".into());
+        assert!(
+            model.materialized_entries_are_current(&selected),
+            "a filter does not invalidate hidden targets"
+        );
         model.reconcile_selection(&selected, None);
         assert_eq!(
             model.selection.selection().size(),
@@ -8575,7 +8643,7 @@ mod tests {
                 )
             }
         });
-        let shown = gtk4::FilterListModel::new(Some(model), Some(filter.clone()));
+        let shown = gtk4::FilterListModel::new(Some(model.clone()), Some(filter.clone()));
         assert_eq!(shown.n_items(), 2, "public directory and root status");
         let query = "match";
         {
@@ -8600,6 +8668,18 @@ mod tests {
         state.borrow_mut().show_hidden = false;
         reapply_filter_parts(&root, &stores, &state, &filter);
         assert_eq!(shown.n_items(), 1, "root status remains visible");
+
+        let targets = [
+            filter_test_entry("/fixture/.hidden", true),
+            filter_test_entry("/fixture/.hidden/match.txt", false),
+        ];
+        assert!(entries_remain_current(&targets, materialized_rows(&model)));
+        model.row(0).unwrap().set_expanded(false);
+        assert!(!entries_remain_current(&targets, materialized_rows(&model)));
+        assert!(entries_remain_current(
+            &targets[..1],
+            materialized_rows(&model)
+        ));
     }
 
     #[test]
