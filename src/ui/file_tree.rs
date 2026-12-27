@@ -1865,10 +1865,19 @@ impl FileTreeModel {
     }
 
     fn selected_entries_snapshot(&self) -> Vec<FileEntry> {
-        self.selected_entries()
-            .into_iter()
-            .map(|(_, entry)| entry)
-            .collect()
+        let selected = self.selection.selection();
+        let Some((iter, first)) = gtk4::BitsetIter::init_first(&selected) else {
+            return Vec::new();
+        };
+        let mut entries = Vec::with_capacity(selected.size() as usize);
+        for position in std::iter::once(first).chain(iter) {
+            if let Some((_, entry)) = self.row_entry(position) {
+                if entry.is_item() {
+                    entries.push(entry);
+                }
+            }
+        }
+        entries
     }
 
     fn reconcile_selection(&self, selected_before: &[FileEntry], preferred: Option<&[PathBuf]>) {
@@ -2235,40 +2244,41 @@ impl FileTreeModel {
         Some((row, entry))
     }
 
-    /// The selected entries in flat-model order, with their positions in the
-    /// selection's current model.
-    fn selected_entries(&self) -> Vec<(u32, FileEntry)> {
-        let bitset = self.selection.selection();
-        let mut positions = Vec::new();
-        if let Some((iter, first)) = gtk4::BitsetIter::init_first(&bitset) {
-            positions.push(first);
-            positions.extend(iter);
-        }
-        positions
-            .into_iter()
-            .filter_map(|position| {
-                self.row_entry(position)
-                    .filter(|(_, entry)| entry.is_item())
-                    .map(|(_, entry)| (position, entry))
-            })
-            .collect()
-    }
-
-    /// The position of `path` in the selection's current model, if visible.
-    fn flat_position_of(&self, path: &Path) -> Option<u32> {
-        let model = self.selection.model()?;
-        for index in 0..model.n_items() {
-            let Some(row) = model
+    /// Filtering preserves tree order. Search the original row positions
+    /// without copying paths, and reject detached rows even if the position
+    /// has since been reused.
+    fn flat_position_of(&self, target: &TreeListRow) -> Option<u32> {
+        let position = target.position();
+        let mut start = 0;
+        let mut end = self.filter_model.n_items();
+        while start < end {
+            let index = start + (end - start) / 2;
+            let row = self
+                .filter_model
                 .item(index)
-                .and_then(|item| item.downcast::<TreeListRow>().ok())
-            else {
-                continue;
-            };
-            if entry_from_row(&row).is_some_and(|entry| entry.is_item() && entry.path == path) {
-                return Some(index);
+                .and_downcast::<TreeListRow>()?;
+            match row.position().cmp(&position) {
+                std::cmp::Ordering::Less => start = index + 1,
+                std::cmp::Ordering::Greater => end = index,
+                std::cmp::Ordering::Equal => return (row == *target).then_some(index),
             }
         }
         None
+    }
+
+    fn menu_targets(
+        &self,
+        target: Option<(TreeListRow, FileEntry)>,
+    ) -> (Arc<[FileEntry]>, Option<u32>) {
+        let target = target.and_then(|(row, entry)| {
+            self.flat_position_of(&row)
+                .map(|position| (position, entry))
+        });
+        resolve_menu_target(
+            target,
+            |position| self.selection.is_selected(position),
+            || self.selected_entries_snapshot(),
+        )
     }
 
     /// Filter the loaded tree without changing its expansion or starting scans.
@@ -2728,23 +2738,13 @@ fn reapply_filter_parts(
 /// position to collapse to, if any.
 fn resolve_menu_target(
     target: Option<(u32, FileEntry)>,
-    selected: &[(u32, FileEntry)],
-) -> (Vec<FileEntry>, Option<u32>) {
+    is_selected: impl FnOnce(u32) -> bool,
+    snapshot: impl FnOnce() -> Vec<FileEntry>,
+) -> (Arc<[FileEntry]>, Option<u32>) {
     match target {
-        None => (Vec::new(), None),
-        Some((position, entry)) => {
-            if selected
-                .iter()
-                .any(|(selected_pos, _)| *selected_pos == position)
-            {
-                (
-                    selected.iter().map(|(_, entry)| entry.clone()).collect(),
-                    None,
-                )
-            } else {
-                (vec![entry], Some(position))
-            }
-        }
+        None => (Arc::default(), None),
+        Some((position, _)) if is_selected(position) => (snapshot().into(), None),
+        Some((position, entry)) => (Arc::from([entry]), Some(position)),
     }
 }
 
@@ -4952,13 +4952,13 @@ impl UiState {
         // GTK build, so direct connect_clicked closures are used.
         let location = self.file_tree_location.borrow().clone();
         let context_generation = self.file_tree_model.generation.get();
-        let selected = self.file_tree_model.selected_entries();
-        let target_with_pos = target.clone().and_then(|(_, entry)| {
-            self.file_tree_model
-                .flat_position_of(&entry.path)
-                .map(|position| (position, entry))
-        });
-        let (entries, collapse_to) = resolve_menu_target(target_with_pos, &selected);
+        let target_dir = directory_action_target(
+            &self.file_tree_root.borrow(),
+            target.as_ref().map(|(_, entry)| entry),
+        );
+        // All actions share the same immutable snapshot, including the
+        // delete confirmation and its eventual worker.
+        let (entries, collapse_to) = self.file_tree_model.menu_targets(target);
         if let Some(position) = collapse_to {
             // Right-clicked a row outside the selection: the selection
             // collapses to that row before any action runs.
@@ -4967,17 +4967,22 @@ impl UiState {
         }
         let has_target = !entries.is_empty();
         let multi = entries.len() > 1;
-        let target_dir = directory_action_target(
-            &self.file_tree_root.borrow(),
-            target.as_ref().map(|(_, entry)| entry),
-        );
-
         let popover = gtk4::Popover::new();
         popover.add_css_class("forge-popup");
         popover.add_css_class("terminal-context-menu");
         popover.set_parent(file_tree);
         popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         popover.set_has_arrow(false);
+        popover.connect_closed(|popover| {
+            // GTK restores focus after emitting "closed". Detaching here
+            // would leave the window holding a hidden button and its snapshot.
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || {
+                if popover.parent().is_some() {
+                    popover.unparent();
+                }
+            });
+        });
 
         let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         vbox.add_css_class("menu");
@@ -4990,18 +4995,24 @@ impl UiState {
                 child.set_halign(gtk4::Align::Start);
             }
             btn.add_css_class("flat");
+            // Dismiss before dispatching the action. A strong capture here
+            // would retain every button and its snapshot after dismissal.
+            let menu = popover.downgrade();
+            btn.connect_clicked(move |_| {
+                if let Some(menu) = menu.upgrade() {
+                    menu.popdown();
+                }
+            });
             btn
         };
 
-        if let [entry] = entries.as_slice() {
+        if let [entry] = entries.as_ref() {
             if !entry.is_dir {
                 let item = make_item("Preview file");
-                let popover = popover.clone();
                 let ui = self.clone();
                 let expected_location = location.clone();
                 let entry = entry.clone();
                 item.connect_clicked(move |_| {
-                    popover.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5047,11 +5058,9 @@ impl UiState {
                 .filter(|entry| !multi && entry.is_dir);
             item.set_sensitive(folder.is_some());
             if let Some(folder) = folder {
-                let popover_c = popover.clone();
                 let ui = self.clone();
                 let expected_location = location.clone();
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5072,13 +5081,11 @@ impl UiState {
             // Creation dialogs name one entry; under multi-selection they
             // would be ambiguous about which rows they relate to.
             item.set_sensitive(!multi);
-            let popover_c = popover.clone();
             let ui = self.clone();
             let dir = target_dir.clone();
             let expected_location = location.clone();
             let expected_entries = entries.clone();
             item.connect_clicked(move |_| {
-                popover_c.popdown();
                 if !ui.require_current_file_tree_entries(
                     context_generation,
                     &expected_location,
@@ -5095,12 +5102,10 @@ impl UiState {
             let item = make_item("Rename");
             item.set_sensitive(has_target && !multi);
             if let Some(entry) = entries.first().cloned().filter(|_| !multi) {
-                let popover_c = popover.clone();
                 let ui = self.clone();
                 let expected_location = location.clone();
                 let expected_entry = entry.clone();
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5132,12 +5137,10 @@ impl UiState {
             let item = make_item(&delete_label);
             item.set_sensitive(has_target);
             if has_target {
-                let popover_c = popover.clone();
                 let ui = self.clone();
                 let entries = entries.clone();
                 let expected_location = location.clone();
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5155,13 +5158,11 @@ impl UiState {
             let item = make_item(label);
             item.set_sensitive(has_target);
             if has_target {
-                let popover_c = popover.clone();
                 let ui = self.clone();
                 let location = location.clone();
                 let entries = entries.clone();
                 let expected_location = location.clone();
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5196,12 +5197,10 @@ impl UiState {
             let item = make_item("Copy Path");
             item.set_sensitive(has_target);
             if has_target {
-                let popover_c = popover.clone();
                 let ui = self.clone();
                 let entries = entries.clone();
                 let expected_location = location.clone();
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5210,7 +5209,7 @@ impl UiState {
                         return;
                     }
                     let mut texts = Vec::with_capacity(entries.len());
-                    for entry in &entries {
+                    for entry in entries.iter() {
                         match copy_path_payload(&entry.path) {
                             Some(text) => texts.push(text),
                             None => {
@@ -5231,7 +5230,7 @@ impl UiState {
         {
             // Cross-location paste is a streaming transfer: label it so the
             // direction is visible before committing to it.
-            let clipboard = self.file_tree_clipboard.borrow().clone();
+            let clipboard = self.file_tree_clipboard.borrow();
             let transfer_hosts = self.config.borrow().remote_hosts.clone();
             let label = match clipboard.as_ref().and_then(|clip| {
                 remote_fs::transfer_plan_with_hosts(&clip.loc, &location, &transfer_hosts)
@@ -5241,33 +5240,29 @@ impl UiState {
                 Some(remote_fs::TransferPlan::Relay) => "Paste (via local relay)",
                 None => "Paste",
             };
+            let empty = clipboard.is_none();
+            let paste_intent = clipboard
+                .as_ref()
+                .filter(|clip| {
+                    !clip.items.is_empty()
+                        && clip
+                            .items
+                            .iter()
+                            .all(|item| item.path.file_name().is_some())
+                })
+                .map(|clip| clip.intent_id);
+            drop(clipboard);
             let item = make_item(label);
-            let pasteable = clipboard.as_ref().is_some_and(|clip| {
-                !clip.items.is_empty()
-                    && clip
-                        .items
-                        .iter()
-                        .all(|item| item.path.file_name().is_some())
-            });
-            item.set_sensitive(pasteable);
-            if clipboard.is_none() {
+            item.set_sensitive(paste_intent.is_some());
+            if empty {
                 item.set_tooltip_text(Some("Copy or cut an item first"));
             }
-            if let Some(clip) = clipboard.filter(|clip| {
-                !clip.items.is_empty()
-                    && clip
-                        .items
-                        .iter()
-                        .all(|item| item.path.file_name().is_some())
-            }) {
-                let popover_c = popover.clone();
+            if let Some(expected_clipboard_intent) = paste_intent {
                 let ui = self.clone();
                 let dir = target_dir.clone();
                 let expected_location = location.clone();
                 let expected_entries = entries.clone();
-                let expected_clipboard_intent = clip.intent_id;
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5298,13 +5293,11 @@ impl UiState {
 
         {
             let item = make_item("Refresh");
-            let popover_c = popover.clone();
             let ui = self.clone();
             let expected_location = location;
             let dir = target_dir;
             let expected_entries = entries;
             item.connect_clicked(move |_| {
-                popover_c.popdown();
                 if !ui.require_current_file_tree_entries(
                     context_generation,
                     &expected_location,
@@ -5512,7 +5505,7 @@ impl UiState {
     /// carries the count, the body up to five names. One worker job deletes
     /// the items in order, continuing past per-item errors, then every
     /// affected parent refreshes in place.
-    fn confirm_file_tree_delete(&self, entries: Vec<FileEntry>) {
+    fn confirm_file_tree_delete(&self, entries: Arc<[FileEntry]>) {
         if entries.is_empty() {
             return;
         }
@@ -5537,15 +5530,13 @@ impl UiState {
             ) {
                 return;
             }
-            // The response closure is Fn: clone the entry list into the
-            // one-shot worker.
             let entries = entries.clone();
             let location = ui.file_tree_location.borrow().clone();
             let overlay = ui.file_tree_execution_overlay.borrow().clone();
             let hosts = ui.config.borrow().remote_hosts.clone();
             let total = entries.len();
             let mut affected: Vec<PathBuf> = Vec::new();
-            for entry in &entries {
+            for entry in entries.iter() {
                 if let Some(parent) = entry.path.parent() {
                     let parent = parent.to_path_buf();
                     if !affected.contains(&parent) {
@@ -5562,7 +5553,7 @@ impl UiState {
                 None,
                 affected,
                 move || {
-                    for entry in &entries {
+                    for entry in entries.iter() {
                         if let Err(error) =
                             remote_fs::delete_with_overlay(&location, &hosts, &overlay, &entry.path)
                         {
@@ -8327,10 +8318,12 @@ mod tests {
         let a = test_entry("/p/a", false);
         let b = test_entry("/p/b", true);
         let c = test_entry("/p/c", false);
-        let selected = vec![(0_u32, a.clone()), (2_u32, c.clone())];
+        let selected = |position| matches!(position, 0 | 2);
+        let unexpected_snapshot = || panic!("unrelated selections must not be read");
 
         // Right-click on a selected row: the whole selection is the target.
-        let (entries, collapse) = resolve_menu_target(Some((2, c.clone())), &selected);
+        let (entries, collapse) =
+            resolve_menu_target(Some((2, c.clone())), selected, || vec![a, c]);
         assert_eq!(
             entries
                 .iter()
@@ -8342,7 +8335,8 @@ mod tests {
 
         // Right-click outside the selection: just that row, and the caller
         // collapses the selection to it.
-        let (entries, collapse) = resolve_menu_target(Some((1, b.clone())), &selected);
+        let (entries, collapse) =
+            resolve_menu_target(Some((1, b.clone())), selected, unexpected_snapshot);
         assert_eq!(
             entries
                 .iter()
@@ -8353,12 +8347,12 @@ mod tests {
         assert_eq!(collapse, Some(1));
 
         // Empty space: no row targets, nothing to collapse.
-        let (entries, collapse) = resolve_menu_target(None, &selected);
+        let (entries, collapse) = resolve_menu_target(None, selected, unexpected_snapshot);
         assert!(entries.is_empty());
         assert_eq!(collapse, None);
 
         // Nothing selected: the clicked row alone, collapsed to.
-        let (entries, collapse) = resolve_menu_target(Some((1, b)), &[]);
+        let (entries, collapse) = resolve_menu_target(Some((1, b)), |_| false, unexpected_snapshot);
         assert_eq!(entries.len(), 1);
         assert_eq!(collapse, Some(1));
     }
@@ -8534,6 +8528,17 @@ mod tests {
         ));
         assert_eq!(model.filter_model.n_items(), 2, "show the root status row");
         assert_eq!(changes.get(), 2, "status rows cannot change the path set");
+        let hidden = model.tree_model.row(1).unwrap();
+        assert_eq!(model.flat_position_of(&hidden), None);
+        let target = model.row_entry(0).unwrap();
+        assert_eq!(target.0.position(), 2);
+        assert_eq!(model.flat_position_of(&target.0), Some(0));
+        assert!(model.selection.select_all());
+        let (snapshot, collapse) = model.menu_targets(Some(target));
+        assert_eq!(collapse, None);
+        assert_eq!(snapshot.len(), 1, "skip the selected status row");
+        assert_eq!(snapshot[0].path, Path::new("/r/future-match.txt"));
+        model.selection.unselect_all();
         clear_directory_status(&model.root_store);
         model.reapply_filter();
         assert_eq!(model.filter_model.n_items(), 1);
@@ -8580,6 +8585,10 @@ mod tests {
         model.reconcile_selection(&selected, Some(&preferred));
         assert_eq!(model.selection.selection().size(), 1);
         assert!(model.selection.is_selected(1), "use the filtered position");
+        let (outside, collapse) = model.menu_targets(model.row_entry(0));
+        assert_eq!(collapse, Some(0));
+        assert_eq!(outside[0].path, Path::new("/r/match.txt"));
+        assert_eq!(snapshot[0].path, Path::new("/r/future-match.txt"));
     }
 
     #[test]
