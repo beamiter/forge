@@ -188,7 +188,17 @@ pub(crate) fn search(
     snapshot: &Snapshot,
     query: &str,
     use_regex: bool,
+    cancelled: impl FnMut() -> bool,
+) -> Result<Matches, PreviewError> {
+    search_with_clock(snapshot, query, use_regex, cancelled, Instant::now)
+}
+
+fn search_with_clock(
+    snapshot: &Snapshot,
+    query: &str,
+    use_regex: bool,
     mut cancelled: impl FnMut() -> bool,
+    mut now: impl FnMut() -> Instant,
 ) -> Result<Matches, PreviewError> {
     if query.len() > QUERY_LIMIT {
         return Err(PreviewError::QueryLimit);
@@ -199,7 +209,7 @@ pub(crate) fn search(
     if query.is_empty() {
         return Ok(Matches::default());
     }
-    let started = Instant::now();
+    let started = now();
     if cancelled() {
         return Err(PreviewError::Cancelled);
     }
@@ -223,7 +233,7 @@ pub(crate) fn search(
     let mut check = || {
         if cancelled() {
             Err(PreviewError::Cancelled)
-        } else if started.elapsed() > SCAN_TIME {
+        } else if now().duration_since(started) > SCAN_TIME {
             Err(PreviewError::TimeLimit)
         } else {
             Ok(())

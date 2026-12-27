@@ -11,15 +11,21 @@ fn snapshot_with(fields: &[(u64, Field, &str)]) -> Snapshot {
     snapshot
 }
 
+// Scheduling delays must not turn a model assertion into a timeout.
+fn fixed_clock() -> impl Fn() -> Instant {
+    let start = Instant::now();
+    move || start
+}
+
 fn hits(snapshot: &Snapshot, query: &str, regex: bool) -> Vec<Hit> {
-    search(snapshot, query, regex, || false)
+    search_with_clock(snapshot, query, regex, || false, fixed_clock())
         .expect("complete search")
         .hits
 }
 
 fn assert_error(snapshot: &Snapshot, query: &str, regex: bool, expected: PreviewError) {
     assert_eq!(
-        search(snapshot, query, regex, || false).unwrap_err(),
+        search_with_clock(snapshot, query, regex, || false, fixed_clock()).unwrap_err(),
         expected
     );
 }
@@ -345,7 +351,7 @@ fn exactly_hit_limit_is_complete_and_one_extra_discards_all_hits() {
 }
 
 #[test]
-fn cancellation_discards_partial_results_and_time_limit_is_an_error() {
+fn cancellation_discards_partial_results() {
     let snapshot = snapshot_with(&[(1, Field::Output, "a a a a a a")]);
     assert_eq!(
         search(&snapshot, "a", false, || true).unwrap_err(),
@@ -353,22 +359,45 @@ fn cancellation_discards_partial_results_and_time_limit_is_an_error() {
     );
     let mut checks = 0;
     assert_eq!(
-        search(&snapshot, "a", false, || {
-            checks += 1;
-            checks >= 5
-        })
+        search_with_clock(
+            &snapshot,
+            "a",
+            false,
+            || {
+                checks += 1;
+                checks >= 5
+            },
+            fixed_clock()
+        )
         .unwrap_err(),
         PreviewError::Cancelled
     );
     assert_eq!(checks, 5);
-    assert_eq!(
-        search(&snapshot, "a", false, || {
-            std::thread::sleep(SCAN_TIME + Duration::from_millis(10));
-            false
-        })
-        .unwrap_err(),
-        PreviewError::TimeLimit
+}
+
+#[test]
+fn scan_accepts_the_deadline_and_discards_partial_hits_after_it() {
+    let snapshot = snapshot_with(&[(1, Field::Output, "a a")]);
+    let start = Instant::now();
+    let deadline = start + SCAN_TIME;
+    let mut reads = 0;
+    let result = search_with_clock(
+        &snapshot,
+        "a",
+        false,
+        || false,
+        || {
+            reads += 1;
+            match reads {
+                1 => start,
+                // After compilation, before the line and before the first hit.
+                2..=4 => deadline,
+                _ => deadline + Duration::from_nanos(1),
+            }
+        },
     );
+    assert_eq!(result.unwrap_err(), PreviewError::TimeLimit);
+    assert_eq!(reads, 5, "the second hit should exceed the deadline");
 }
 
 #[test]
