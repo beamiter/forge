@@ -906,6 +906,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             ("Ctrl+Enter", "Copy marks or matches"),
             ("Shift+Enter", "Copy as JSON"),
             ("Ctrl+Shift+Enter", "Copy paths"),
+            ("Alt+N", "Copy file names"),
             ("F1", "Filter examples"),
             ("Insert", "Toggle mark"),
             ("F2", "Mark matches"),
@@ -1058,12 +1059,13 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         }
     };
     let copy_paths = copy_files(QuickSelect::copy_paths);
+    let copy_names = copy_files(QuickSelect::copy_file_names);
     filters::install_mark_menu(
         &query,
         &results,
         copy_paths.clone(),
         copy_files(QuickSelect::copy_directories),
-        copy_files(QuickSelect::copy_file_names),
+        copy_names.clone(),
     );
     list.connect_row_activated({
         let snapshot = snapshot.clone();
@@ -1272,6 +1274,9 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             }
         } else if key == Key::Escape {
             close_picker(&dialog, &key_closing);
+        } else if mods == ModifierType::ALT_MASK && matches!(key, Key::n | Key::N) {
+            crate::enter_ownership::claim_shortcut(code);
+            copy_names();
         } else if mods == ModifierType::ALT_MASK {
             let Some(number) = key
                 .to_unicode()

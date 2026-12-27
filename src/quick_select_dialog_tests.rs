@@ -263,6 +263,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         press(Key::F2, invert);
         assert!(!clear.is_visible());
         press(Key::_1, ModifierType::ALT_MASK);
+        press(Key::n, ModifierType::ALT_MASK);
         press(Key::Return, ModifierType::CONTROL_MASK);
         press(Key::Return, ModifierType::SHIFT_MASK);
         press(
@@ -451,6 +452,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::F4, ModifierType::SHIFT_MASK);
     assert!(text.is_focus());
     assert!(!copy.is_sensitive() && !all.is_sensitive() && !json.is_sensitive());
+    press(Key::n, ModifierType::ALT_MASK);
     press(Key::Return, ModifierType::CONTROL_MASK);
     press(Key::Return, ModifierType::SHIFT_MASK);
     assert!(owns_keyboard(&window));
@@ -784,6 +786,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         (Key::F2, invert),
         (Key::Insert, ModifierType::empty()),
         (Key::_1, ModifierType::ALT_MASK),
+        (Key::n, ModifierType::ALT_MASK),
         (Key::Return, ModifierType::CONTROL_MASK),
         (
             Key::Return,
@@ -935,6 +938,31 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         assert_eq!(copied, expected, "action={action:?}");
         wait_for("path copy closes picker", || !owns_keyboard(&window));
     }
+    let mut picker = QuickSelect::new();
+    picker.scan("./src/one.rs:2 ./src/two.rs:3 ./tests/one.rs:7");
+    owner.clipboard().set_text("untouched");
+    present(
+        &window,
+        owner.upcast_ref(),
+        Source {
+            initial: picker.into(),
+            reload: Box::new(|| None),
+        },
+    );
+    wait_for("file names picker", || {
+        window
+            .visible_dialog()
+            .is_some_and(|dialog| dialog.is_mapped())
+    });
+    press(Key::Down, ModifierType::empty());
+    press(Key::Insert, ModifierType::empty());
+    press(Key::n, ModifierType::ALT_MASK);
+    wait_for("Alt+N closes picker", || !owns_keyboard(&window));
+    let copied = gtk::glib::MainContext::default()
+        .block_on(owner.clipboard().read_text_future())
+        .unwrap()
+        .unwrap();
+    assert_eq!(copied, "two.rs");
     window.close();
 }
 

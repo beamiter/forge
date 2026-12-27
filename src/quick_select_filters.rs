@@ -201,7 +201,7 @@ pub(super) fn install_mark_menu(
     on_choice(&directories, &popup, query, &results.input, move |_| {
         copy_directories()
     });
-    let names = choice("Copy file names", "");
+    let names = choice("Copy file names", "Alt+N");
     on_choice(&names, &popup, query, &results.input, move |_| {
         copy_file_names()
     });
