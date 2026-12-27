@@ -444,10 +444,14 @@ forge --safe-mode
 
 `--safe-mode` 不读取指定或默认配置，也不采用 `FORGE_*` 外观/行为覆盖；它使用内置终端主题与默认快捷键，并禁用配置重载、恢复、持久化、远程主机、历史、仓库探测、AI/Agent 与 Notebook 执行，适合排查损坏配置或启动环境。
 
+要打开之前保存的某个窗口，先用 `forge --list-windows` 查看编号、保存时间和大小，
+再用 `forge --restore-window ID` 选择其中一个编号。若它已被另一个进程领取，Forge 会报告失败并保留其余快照。
+
 诊断命令均可在没有图形显示的 SSH/CI 环境运行：
 
 ```bash
 forge --help
+forge --list-windows --json # 按保存时间列出可选择的窗口快照
 forge --doctor --json       # 同时报告 ready / active 会话快照数量
 forge --check-config --json
 forge --config-path
@@ -658,6 +662,9 @@ Static 模式只限制动画，仍支持用户明确开启的文字提醒。
 再次按 `F3` 或选择 **Back to filter** 可返回原筛选和选中行，编辑筛选词也会退出查看。
 在此视图中取消最后一项勾选后，列表会保持为空，批量复制也会停用。
 
+按 `Insert` 勾选起点，移到终点后按 `Shift+F3`，即可勾选两端之间的可见项。
+也可以在下拉菜单中选择 **Mark range**。这次范围勾选可以一步撤销。
+
 按 `F4` 撤销上一次勾选变更，按 `Shift+F4` 重做，也可在下拉菜单中选择 **Undo marks** 或 **Redo marks**。
 每个快照最多保留 32 步，批量勾选、反选或清空各算一步。切换筛选后仍能恢复隐藏项的勾选，筛选词保持不变。
 筛选条件无效或正在用输入法选字时，撤销和重做暂停。撤销后再改变勾选会清除可重做的步骤。
@@ -786,6 +793,7 @@ AI provider、model、endpoint 和 API key 均可在 Settings 的 **AI & Agent**
 
 按 `Ctrl+Shift+H` 后输入 `status:failed cwd:/project cargo`，即可查找在路径含 `/project` 的目录中运行失败的 Cargo 命令。
 也可以在 `Ctrl+Shift+P` 中输入 `@状态：失败 目录：/project cargo`。用 `exit:127` 查找特定退出码，用 `status:interrupted` 找回被停止的命令。
+用 `cmd:"cargo test" -cmd:--doc -cwd:/tmp` 匹配含连续文本 `cargo test` 的命令，并排除含 `--doc` 的命令和工作目录含 `/tmp` 的记录。
 每条命令只检查最新记录，当前窗格优先。历史面板最多搜索 2,000 条命令，显示前 100 条。
 即使预览被截短，仍检索完整保留命令，按 `Enter` 仅回填原文。[更多筛选示例](docs/USER_GUIDE.md#6-统一命令面板历史与-workflow)
 
