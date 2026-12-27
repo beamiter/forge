@@ -45,6 +45,7 @@ pub(super) fn whole_word_body(pattern: &str) -> Result<String, String> {
 pub(super) struct CompiledPattern {
     fast: regex::Regex,
     whole_word: Option<Rc<WholeWordPattern>>,
+    single_line_literal: bool,
 }
 
 #[derive(Debug)]
@@ -78,6 +79,9 @@ impl CompiledPattern {
 
 pub(super) trait LinePattern {
     fn fast(&self) -> &regex::Regex;
+    fn single_line_literal(&self) -> bool {
+        false
+    }
     fn repeated_literal(&self, _line: &str) -> Option<RepeatedLiteral<'_>> {
         None
     }
@@ -96,6 +100,10 @@ impl LinePattern for regex::Regex {
 impl LinePattern for CompiledPattern {
     fn fast(&self) -> &regex::Regex {
         &self.fast
+    }
+
+    fn single_line_literal(&self) -> bool {
+        self.single_line_literal
     }
 
     fn repeated_literal(&self, line: &str) -> Option<RepeatedLiteral<'_>> {
@@ -171,7 +179,14 @@ fn compile(
     } else {
         (build(&pattern, options.case_sensitive, size_limit)?, None)
     };
-    Ok(CompiledPattern { fast, whole_word })
+    Ok(CompiledPattern {
+        fast,
+        whole_word,
+        single_line_literal: !options.regex
+            && !options.whole_word
+            && !query.is_empty()
+            && !query.contains(['\r', '\n']),
+    })
 }
 
 impl PreparedSearch {

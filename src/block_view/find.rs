@@ -1476,6 +1476,8 @@ fn pattern_search_hits_with_budget<'a>(
             let output_start = if skip_command { start_line } else { 0 };
             let mut occurrence = if skip_command { occurrence } else { 0usize };
             let output = record.output().unwrap_or("");
+            let mut search =
+                super::cross_block_matches::OutputSearch::new(output, re, options.whole_word);
             for (ln_idx, line) in super::cross_block_matches::lines_from(output, output_start) {
                 if hits.len() >= max_hits {
                     return (hits, None);
@@ -1493,11 +1495,16 @@ fn pattern_search_hits_with_budget<'a>(
                         }),
                     );
                 }
+                // A resumed slice can owe one row even after its deadline.
+                // In that case do no speculative work on subsequent lines.
+                let probe_bytes = if must_advance {
+                    0
+                } else {
+                    scan_budget.remaining_bytes()
+                };
                 must_advance = false;
                 scan_budget.consume_bytes(line.len());
-                if let Some((line_text, matches)) =
-                    super::cross_block_matches::line_hit(re, line, options.whole_word)
-                {
+                if let Some((line_text, matches)) = search.hit(line, probe_bytes) {
                     hits.push(CrossBlockHit {
                         block_id: record.id(),
                         is_output: true,

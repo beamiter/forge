@@ -35,6 +35,49 @@ mod prepared_search;
 use cross_block_matches::line_hit;
 use prepared_search::{PatternOptions, PreparedSearch};
 
+#[test]
+fn output_windows_match_individual_lines_at_every_kind_of_boundary() {
+    use cross_block_matches::{lines_from, OutputSearch};
+
+    let text = format!(
+        "{}Key ſuccess\r\n\n{}kEy KEY\n.[]+\\x\n{}\n𐐀\r\nend",
+        "x\n".repeat(2047),
+        "界🙂\r\n".repeat(637),
+        "Key".repeat(4096),
+    );
+    for (query, regex, whole_word) in [
+        ("key", false, false),
+        ("success", false, false),
+        ("𐐨", false, false),
+        (r".[]+\x", false, false),
+        ("🙂\r\n界", false, false),
+        ("key", false, true),
+        (r"\Akey|^$|end\z", true, false),
+        (r"(?i:key)|\b", true, true),
+        ("", true, false),
+    ] {
+        for case_sensitive in [true, false] {
+            let options = PatternOptions {
+                regex,
+                whole_word,
+                case_sensitive,
+            };
+            let mut prepared = PreparedSearch::default();
+            let re = prepared.prepare(query, options, 2 * 1024 * 1024).unwrap();
+            for (start, budget) in [(0, 4096), (5, 257), (2046, 8192), (2240, 1024)] {
+                let mut scan = OutputSearch::new(&text, re, whole_word);
+                for (index, line) in lines_from(&text, start) {
+                    assert_eq!(
+                        scan.hit(line, budget),
+                        line_hit(re, line, whole_word),
+                        "{query:?} {options:?} row {index}, resume {start}, remaining {budget}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn whole_word(query: &str, regex: bool) -> prepared_search::CompiledPattern {
     PreparedSearch::default()
         .prepare(

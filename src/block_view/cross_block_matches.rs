@@ -267,6 +267,71 @@ impl Iterator for NumericMatches<'_> {
     }
 }
 
+/// Rule out runs of short output lines with one search. Only a nonempty
+/// literal without boundary assertions has the same matches across rows.
+/// Use the compiled expression itself so Unicode case folding stays exact.
+/// Offsets live only for this borrowed output and this budget slice.
+pub(super) struct OutputSearch<'a> {
+    text: &'a str,
+    expression: &'a dyn LinePattern,
+    whole_word: bool,
+    next_probe: usize,
+    clear_until: usize,
+}
+
+impl<'a> OutputSearch<'a> {
+    const WINDOW: usize = 4096;
+    const MIN_BYTES: usize = 256;
+
+    pub(super) fn new(text: &'a str, expression: &'a dyn LinePattern, whole_word: bool) -> Self {
+        let probe =
+            text.len() >= Self::MIN_BYTES && !whole_word && expression.single_line_literal();
+        Self {
+            text,
+            expression,
+            whole_word,
+            next_probe: if probe { 0 } else { usize::MAX },
+            clear_until: 0,
+        }
+    }
+
+    /// `line` is a subslice of `text` from lines_from, visited in order.
+    /// The caller still checks the deadline and charges each individual row.
+    pub(super) fn hit(&mut self, line: &str, budget: usize) -> Option<(String, usize)> {
+        if self.next_probe != usize::MAX {
+            let start = line.as_ptr().addr() - self.text.as_ptr().addr();
+            if start >= self.next_probe && line.len() < Self::MIN_BYTES && budget >= Self::MIN_BYTES
+            {
+                let size = (self.text.len() - start).min(Self::WINDOW).min(budget);
+                if size < Self::MIN_BYTES {
+                    self.next_probe = usize::MAX;
+                } else {
+                    let end = self.text.floor_char_boundary(start + size);
+                    let window = &self.text[start..end];
+                    if let Some(found) = self.expression.fast().find(window) {
+                        self.clear_until = start + found.start();
+                        // A nearby hit suggests dense output. Avoid probing
+                        // again in this window and use the usual row scan.
+                        self.next_probe = if found.start() < Self::MIN_BYTES {
+                            end
+                        } else {
+                            start + found.end()
+                        };
+                    } else {
+                        self.clear_until = end;
+                        self.next_probe = end;
+                    }
+                }
+            }
+            // A hit may straddle the window edge. Skip only complete rows.
+            if start + line.len() <= self.clear_until {
+                return None;
+            }
+        }
+        line_hit(self.expression, line, self.whole_word)
+    }
+}
+
 /// One row per matching line, but the jump cursor counts every match.
 pub(super) fn line_hit(
     expression: &dyn LinePattern,
@@ -423,6 +488,51 @@ pub(super) fn activation(
 #[cfg(test)]
 mod search_tests {
     use super::*;
+
+    #[test]
+    fn output_probes_respect_the_remaining_bytes_and_utf8_boundaries() {
+        use super::super::prepared_search::{PatternOptions, PreparedSearch};
+        let mut prepared = PreparedSearch::default();
+        let re = prepared
+            .prepare("needle", PatternOptions::default(), 2 * 1024 * 1024)
+            .unwrap();
+        let output = format!("{}🙂needle\r\n{}", "a\n".repeat(127), "x\n".repeat(200));
+        let mut search = OutputSearch::new(&output, re, false);
+        let first = output.lines().next().unwrap();
+        assert!(search.hit(first, 0).is_none());
+        assert_eq!(
+            search.clear_until, 0,
+            "forced resume processes only one row"
+        );
+        assert!(search.hit(first, 256).is_none());
+        assert_eq!(search.clear_until, 254, "stop before the split emoji");
+        for line in output.lines().skip(1) {
+            assert_eq!(search.hit(line, 256), line_hit(re, line, false));
+        }
+    }
+
+    #[test]
+    fn short_negative_rows_share_one_regex_search_per_window() {
+        use std::cell::Cell;
+        struct CountingLiteral(regex::Regex, Cell<usize>);
+        impl LinePattern for CountingLiteral {
+            fn fast(&self) -> &regex::Regex {
+                self.1.set(self.1.get() + 1);
+                &self.0
+            }
+
+            fn single_line_literal(&self) -> bool {
+                true
+            }
+        }
+        let re = CountingLiteral(regex::Regex::new("needle").unwrap(), Cell::new(0));
+        let text = "log\n".repeat(OutputSearch::WINDOW);
+        let mut search = OutputSearch::new(&text, &re, false);
+        for line in text.lines() {
+            assert!(search.hit(line, usize::MAX).is_none());
+        }
+        assert_eq!(re.1.get(), 4);
+    }
 
     #[test]
     fn long_preview_tracks_the_first_accepted_match_and_counts_duplicates() {
