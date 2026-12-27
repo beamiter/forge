@@ -1119,6 +1119,22 @@ os.read(0, 1)
                     if node.get_state_set().contains(Atspi.StateType.CHECKED)]
 
         assert not marked()
+        # Release F2 in the filter popover. The next Shift+F2 back in the
+        # entry must be a fresh gesture, not a repeat of this one.
+        xdotool('keydown', 'F2')
+        try:
+            wait_for('F2 marks all current matches', lambda: marked() == [ready, middle, health])
+            xdotool('key', 'F1')
+            wait_for('filter menu while F2 is held', lambda: focused('Type, type:path'))
+        finally:
+            xdotool('keyup', 'F2')
+        xdotool('key', 'Escape')
+        wait_for('filter focus after releasing F2 in the menu', lambda: focused(field))
+        # Releasing Shift during a held clear must not turn repeats into
+        # unmodified F2 presses that immediately mark everything again.
+        xdotool('keydown', 'Shift_L', 'keydown', 'F2', 'keyup', 'Shift_L',
+                'sleep', '1.3', 'keyup', 'F2')
+        wait_for('Shift+F2 clears the batch once', lambda: not marked())
         xdotool('key', '--clearmodifiers', 'Insert')
         wait_for('Insert marks just the first result', lambda: marked() == [ready])
         bounds = rows[health].get_component_iface().get_extents(Atspi.CoordType.WINDOW)

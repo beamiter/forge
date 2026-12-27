@@ -1072,6 +1072,13 @@ impl QuickSelect {
         }
     }
 
+    /// Add this filter's matches without losing marks from previous queries.
+    pub fn mark_matches(&mut self) {
+        for &id in &self.visible {
+            self.marked |= 1 << id;
+        }
+    }
+
     pub fn clear_marks(&mut self) {
         self.marked = 0;
     }
@@ -2782,6 +2789,32 @@ mod tests {
         assert_eq!(
             picker.copy_json(),
             Some(serde_json::to_string(&values).unwrap())
+        );
+    }
+
+    #[test]
+    fn mark_matches_unions_filters_and_never_marks_an_invalid_exclusion() {
+        let mut picker = QuickSelect::new();
+        picker.scan("https://example.org/a ./other.rs ssh://example.org/b");
+        picker.scan_archive("https://example.org/c", std::iter::empty());
+        picker.filter("scheme:https");
+        picker.mark_matches();
+        picker.mark_matches();
+        assert_eq!(picker.status(), "2 of 4 · 2/2 marked");
+        for query in ["-scheme:https,unknown", "no-such-needle"] {
+            picker.filter(query);
+            picker.mark_matches();
+            assert_eq!(picker.marked_len(), 2);
+            assert_eq!(picker.copy_json(), None);
+        }
+        picker.filter("协议：ssh");
+        picker.mark_matches();
+        assert_eq!(picker.status(), "1 of 4 · 1/3 marked");
+        assert_eq!(picker.copy_all().unwrap(), "ssh://example.org/b");
+        picker.filter("");
+        assert_eq!(
+            picker.copy_json().unwrap(),
+            r#"["https://example.org/a","ssh://example.org/b","https://example.org/c"]"#
         );
     }
 

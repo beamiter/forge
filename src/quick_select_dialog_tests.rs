@@ -127,6 +127,11 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     };
     let all = button("Copy matches");
     let json = button("Copy JSON");
+    let mark_matches = widgets
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::Button>())
+        .find(|button| button.icon_name().as_deref() == Some("edit-select-all-symbolic"))
+        .unwrap();
     let clear = widgets
         .iter()
         .filter_map(|w| w.downcast_ref::<gtk::Button>())
@@ -214,10 +219,18 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(!copy.is_sensitive());
     // Editing an exclusion must clear all copy targets, including keyboard
     // shortcuts, until the whole condition is valid again.
-    for invalid in ["dir:历史 -col:2-", "col:9876 -目录：", "-port:443,65536"] {
+    for invalid in [
+        "dir:历史 -col:2-",
+        "col:9876 -目录：",
+        "-port:443,65536",
+        "-scheme:https,unknown",
+    ] {
         query.set_text(invalid);
         assert!(empty.text().starts_with("Try "));
         assert!(!copy.is_sensitive());
+        assert!(!mark_matches.is_sensitive());
+        press(Key::F2, ModifierType::empty());
+        assert!(!clear.is_visible());
         press(Key::_1, ModifierType::ALT_MASK);
         press(Key::Return, ModifierType::CONTROL_MASK);
         press(Key::Return, ModifierType::SHIFT_MASK);
@@ -252,6 +265,22 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(!clear.is_visible());
     assert_eq!(all.label().as_deref(), Some("Copy matches"));
     assert!(all.is_sensitive() && json.is_sensitive());
+
+    // Build a batch across multiple filters without moving the active row.
+    query.set_text("协议：https");
+    press(Key::Down, ModifierType::empty());
+    press(Key::F2, ModifierType::empty());
+    assert_eq!(list.selected_row().unwrap().index(), 1);
+    assert!(status.text().contains("40/40 marked"));
+    query.set_text("source:history");
+    assert!(status.text().contains("0/40 marked"));
+    assert!(mark_matches.is_sensitive());
+    mark_matches.emit_clicked();
+    assert!(status.text().contains("40/80 marked"));
+    assert!(mark(0).is_active() && mark(79).is_active());
+    press(Key::F2, ModifierType::SHIFT_MASK);
+    assert!(!mark(0).is_active() && !mark(79).is_active());
+    assert!(!clear.is_visible());
 
     // A rapid key can arrive before GTK reallocates a changed filter.
     // These two filters keep exactly the same number of rows.
@@ -320,6 +349,8 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     for (key, mods) in [
         (Key::F5, ModifierType::empty()),
         (Key::F1, ModifierType::empty()),
+        (Key::F2, ModifierType::empty()),
+        (Key::F2, ModifierType::SHIFT_MASK),
         (Key::Insert, ModifierType::empty()),
         (Key::_1, ModifierType::ALT_MASK),
         (Key::Return, ModifierType::CONTROL_MASK),

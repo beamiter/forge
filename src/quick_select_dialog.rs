@@ -619,13 +619,28 @@ impl Results {
         }
     }
 
+    fn mark_matches(&self) {
+        if self.input.resume_preedit() {
+            return;
+        }
+        self.snapshot.borrow_mut().mark_matches();
+        self.sync_marks();
+    }
+
     fn clear_marks(&self) {
         if self.input.resume_preedit() {
             return;
         }
         self.snapshot.borrow_mut().clear_marks();
-        for result in self.rows.borrow().iter() {
-            result.mark.set_active(false);
+        self.sync_marks();
+    }
+
+    fn sync_marks(&self) {
+        // Update the model first. The toggled handlers can then ignore
+        // every programmatic change and leave the current row in place.
+        let snapshot = self.snapshot.borrow();
+        for (index, result) in self.rows.borrow().iter().enumerate() {
+            result.mark.set_active(snapshot.is_marked(index));
         }
         self.update_actions();
     }
@@ -734,7 +749,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     body.append(&footer);
     // Keep each shortcut and its description on the same line.
     let help = gtk::Label::builder()
-        .label("F1 Filters   F5 Refresh   ↑ ↓ Navigate   Insert Mark   Enter Copy   Alt+1–9 Copy   Ctrl+Enter Batch copy   Shift+Enter JSON   Esc Cancel")
+        .label("F1 Filters   F2 Mark matches   F5 Refresh   ↑ ↓ Navigate   Insert Mark   Enter Copy   Alt+1–\u{2060}9 Copy   Ctrl+Enter Batch copy   Shift+Enter JSON   Esc Cancel")
         .wrap(true)
         .build();
     help.add_css_class("caption");
@@ -748,9 +763,19 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     find_input.bind(&query);
     let filters = filters::menu(&query, &find_input);
     header.pack_start(&filters);
+    let mark_matches = gtk::Button::builder()
+        .icon_name("edit-select-all-symbolic")
+        .tooltip_text("Mark all matches (F2)")
+        .focus_on_click(false)
+        .build();
+    mark_matches.update_property(&[gtk::accessible::Property::Label("Mark all matches")]);
+    copy.bind_property("sensitive", &mark_matches, "sensitive")
+        .sync_create()
+        .build();
+    header.pack_end(&mark_matches);
     let clear = gtk::Button::builder()
         .icon_name("edit-clear-symbolic")
-        .tooltip_text("Clear all marks, including hidden results")
+        .tooltip_text("Clear all marks, including hidden results (Shift+F2)")
         .focus_on_click(false)
         .build();
     clear.update_property(&[gtk::accessible::Property::Label("Clear all marks")]);
@@ -773,6 +798,14 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         all: all.clone(),
         json: json.clone(),
         clear: clear.clone(),
+    });
+    mark_matches.connect_clicked({
+        let results = Rc::downgrade(&results);
+        move |_| {
+            if let Some(results) = results.upgrade() {
+                results.mark_matches();
+            }
+        }
     });
     clear.connect_clicked({
         let results = Rc::downgrade(&results);
@@ -896,25 +929,33 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     let weak_dialog = dialog.downgrade();
     let weak_query = query.downgrade();
     let weak_filters = filters.downgrade();
-    let f5_held = Rc::new(Cell::new(false));
-    let insert_held = Rc::new(Cell::new(false));
-    keys.connect_key_released({
-        let f5_held = f5_held.clone();
-        let insert_held = insert_held.clone();
-        move |_, key, _, _| {
-            if key == Key::F5 {
-                f5_held.set(false);
-            } else if key == Key::Insert {
-                insert_held.set(false);
-            }
-        }
-    });
+    // Releasing Shift while holding Shift+F2 must not mark every result.
+    let held = Rc::new([Key::F2, Key::F5, Key::Insert].map(|key| (key, Cell::new(false))));
+    let track = move |key: Key, pressed: bool| {
+        held.iter()
+            .find(|(tracked, _)| *tracked == key)
+            .is_some_and(|(_, down)| down.replace(pressed))
+    };
+    // F1 can transfer focus between a shortcut's press and release. Observe
+    // both sides of that transfer without handling the popover's keys here.
+    let menu_keys = gtk::EventControllerKey::new();
+    menu_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    for controller in [&keys, &menu_keys] {
+        let track = track.clone();
+        controller.connect_key_released(move |_, key, _, _| {
+            track(key, false);
+        });
+    }
+    if let Some(popup) = filters.popover() {
+        let track = track.clone();
+        menu_keys.connect_key_pressed(move |_, key, _, _| {
+            track(key, true);
+            false.into()
+        });
+        popup.add_controller(menu_keys);
+    }
     keys.connect_key_pressed(move |_, key, _, state| {
-        let repeat = match key {
-            Key::F5 => f5_held.replace(true),
-            Key::Insert => insert_held.replace(true),
-            _ => false,
-        };
+        let repeat = track(key, true);
         if find_input.composing() {
             return false.into();
         }
@@ -938,7 +979,15 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
                 return true.into();
             }
         }
-        if key == Key::F5 && mods.is_empty() {
+        if key == Key::F2 && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
+            if !repeat {
+                if mods.is_empty() {
+                    results.mark_matches();
+                } else {
+                    results.clear_marks();
+                }
+            }
+        } else if key == Key::F5 && mods.is_empty() {
             if !repeat {
                 if let Some(query) = weak_query.upgrade() {
                     refresh(&query);
