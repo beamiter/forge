@@ -48,6 +48,115 @@ fn pane_rectangles(shape: &PaneShape, bounds: [f64; 4], rects: &mut Vec<[f64; 4]
     pane_rectangles(&pair[1], second, rects);
 }
 
+/// Rendering data for a single tab. The popup and the large diagram both
+/// use the same surviving tab order and geometry, without holding a Picker.
+struct PaneDiagram {
+    description: String,
+    rects: Vec<[f64; 4]>,
+}
+
+impl PaneDiagram {
+    fn new(tab: u32, shape: &PaneShape) -> Self {
+        let mut rects = Vec::with_capacity(shape.count());
+        pane_rectangles(shape, [0., 0., 1., 1.], &mut rects);
+        Self {
+            description: format!("Tab {tab} · {shape}"),
+            rects,
+        }
+    }
+
+    fn show(&self, preview: &gtk::DrawingArea) {
+        preview.set_tooltip_text(Some(&self.description));
+        preview.update_property(&[gtk::accessible::Property::Label(&self.description)]);
+        let rects = self.rects.clone();
+        preview.set_draw_func(move |area, cr, width, height| {
+            let color = area.color();
+            let (r, g, b) = (
+                color.red().into(),
+                color.green().into(),
+                color.blue().into(),
+            );
+            let (w, h) = (f64::from(width), f64::from(height));
+            cr.set_line_width(1.0);
+            for &[x, y, right, bottom] in &rects {
+                // A 16-way split can leave only two pixels per pane in a
+                // thumbnail. Keep a one-pixel gap between adjacent leaves.
+                let x = (x * w).round();
+                let y = (y * h).round();
+                let width = (right * w).round() - x;
+                let height = (bottom * h).round() - y;
+                let inset = if width.min(height) < 4. { 0.5 } else { 1.5 };
+                cr.rectangle(
+                    x + inset,
+                    y + inset,
+                    (width - inset - 1.5).max(0.),
+                    (height - inset - 1.5).max(0.),
+                );
+            }
+            cr.set_source_rgba(r, g, b, 0.18);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(r, g, b, 0.92);
+            let _ = cr.stroke();
+        });
+        preview.queue_draw();
+    }
+}
+
+fn tab_list_factory(report: &WindowInspection) -> gtk::SignalListItemFactory {
+    let diagrams: Vec<_> = report
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, shape)| PaneDiagram::new(index as u32 + 1, shape))
+        .collect();
+    let saved = report.selected_tab;
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_bind(move |_, object| {
+        let item = object.downcast_ref::<gtk::ListItem>().unwrap();
+        let Some(text) = item.item().and_downcast::<gtk::StringObject>() else {
+            return;
+        };
+        // Row zero means "Saved selection", even in an older snapshot
+        // where the starting tab is unknown. Never invent a preview for it.
+        let position = item.position();
+        let index = if position == 0 { saved } else { Some(position) };
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let area = gtk::DrawingArea::new();
+        area.set_content_width(64);
+        area.set_content_height(36);
+        area.set_valign(gtk::Align::Center);
+        if let Some(diagram) = index
+            .and_then(|tab| tab.checked_sub(1))
+            .and_then(|i| diagrams.get(i as usize))
+        {
+            area.set_accessible_role(gtk::AccessibleRole::Img);
+            area.add_css_class("accent");
+            diagram.show(&area);
+        }
+        row.append(&area);
+        let label = gtk::Label::new(Some(&text.string()));
+        if let (0, Some(tab)) = (position, saved) {
+            label.set_text(&format!("{} · Tab {tab}", text.string()));
+        }
+        label.set_xalign(0.);
+        label.set_hexpand(true);
+        row.append(&label);
+        let check = gtk::Image::from_icon_name("object-select-symbolic");
+        item.bind_property("selected", &check, "visible")
+            .sync_create()
+            .build();
+        row.append(&check);
+        item.set_child(Some(&row));
+    });
+    factory.connect_unbind(|_, object| {
+        object
+            .downcast_ref::<gtk::ListItem>()
+            .unwrap()
+            .set_child(None::<&gtk::Widget>);
+    });
+    factory
+}
+
 struct Picker {
     windows: RefCell<Vec<SavedWindow>>,
     reviewed: RefCell<Option<(SavedWindowId, WindowInspection)>>,
@@ -242,53 +351,24 @@ impl Picker {
     }
 
     fn refresh_preview(&self) {
-        let mut rects = Vec::new();
-        let description = self.reviewed.borrow().as_ref().and_then(|(_, report)| {
+        let diagram = self.reviewed.borrow().as_ref().and_then(|(_, report)| {
             if !report.tabs.iter().any(|tab| tab.count() > 1) {
                 return None;
             }
-            // No implied starting tab for an older multi-tab snapshot
-            // that did not record a selection.
             let tab = self
                 .starting_tab()
                 .or(report.selected_tab)
                 .or_else(|| (report.tabs.len() == 1).then_some(1))?;
             let shape = report.tabs.get(tab.checked_sub(1)? as usize)?;
-            pane_rectangles(shape, [0., 0., 1., 1.], &mut rects);
-            Some(format!("Tab {tab} · {shape}"))
+            Some(PaneDiagram::new(tab, shape))
         });
-        self.preview.set_visible(description.is_some());
-        self.preview.set_tooltip_text(description.as_deref());
-        let Some(description) = description else {
-            return;
-        };
-        self.preview
-            .update_property(&[gtk::accessible::Property::Label(&description)]);
-        self.preview.set_draw_func(move |area, cr, width, height| {
-            let color = area.color();
-            let (r, g, b) = (
-                color.red().into(),
-                color.green().into(),
-                color.blue().into(),
-            );
-            let (w, h) = (f64::from(width), f64::from(height));
-            cr.set_line_width(1.0);
-            for &[x, y, right, bottom] in &rects {
-                let x0 = (x * w).round() + 1.5;
-                let y0 = (y * h).round() + 1.5;
-                cr.rectangle(
-                    x0,
-                    y0,
-                    (right * w).round() - x0 - 1.5,
-                    (bottom * h).round() - y0 - 1.5,
-                );
-            }
-            cr.set_source_rgba(r, g, b, 0.18);
-            let _ = cr.fill_preserve();
-            cr.set_source_rgba(r, g, b, 0.92);
-            let _ = cr.stroke();
-        });
-        self.preview.queue_draw();
+        self.preview.set_visible(diagram.is_some());
+        if let Some(diagram) = diagram {
+            diagram.show(&self.preview);
+        } else {
+            self.preview.unset_draw_func();
+            self.preview.set_tooltip_text(None);
+        }
     }
 
     fn update(&self, busy: bool, text: &str) {
@@ -302,8 +382,10 @@ impl Picker {
         let ready = self.ready().is_some();
         self.open.set_sensitive(ready);
         self.tab.set_sensitive(ready);
-        if self.reviewed.borrow().is_none() {
+        if !self.tab_row.get_visible() || self.reviewed.borrow().is_none() {
             self.tab_row.set_visible(false);
+            self.tab
+                .set_list_factory(None::<&gtk::SignalListItemFactory>);
         }
         self.refresh_preview();
     }
@@ -402,6 +484,14 @@ impl Picker {
                 let unit = if panes == 1 { "pane" } else { "panes" };
                 rows.append(&format!("Tab {} · {panes} {unit}", index + 1));
             }
+            // Only the popup needs thumbnails. Keep the collapsed control
+            // compact and preserve its native keyboard navigation.
+            let factory = report
+                .tabs
+                .iter()
+                .any(|tab| tab.count() > 1)
+                .then(|| tab_list_factory(&report));
+            self.tab.set_list_factory(factory.as_ref());
             self.tab.set_model(Some(&rows));
             self.tab.set_selected(0);
             self.tab_row.set_visible(true);
@@ -612,6 +702,7 @@ mod tests {
         assert!(picker.open.is_sensitive());
         assert_eq!(picker.ready(), Some((first.clone(), "fixture".into())));
         assert!(picker.tab_row.get_visible());
+        let list_factory = picker.tab.list_factory().unwrap().downgrade();
         assert_eq!(picker.starting_tab(), None);
         let description = || picker.preview.tooltip_text();
         assert!(picker.preview.get_visible());
@@ -630,6 +721,8 @@ mod tests {
         assert_eq!(picker.starting_tab(), Some(2));
         picker.chooser.set_selected(1);
         assert!(!picker.preview.get_visible() && description().is_none());
+        assert!(picker.tab.list_factory().is_none());
+        assert!(list_factory.upgrade().is_none());
         assert!(!picker.tab_row.get_visible());
         assert_eq!(picker.starting_tab(), None);
         assert!(picker.ready().is_none());
