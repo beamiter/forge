@@ -69,7 +69,14 @@ def main():
                      "README.md", "config.toml.example", "rust-toolchain.toml"):
             source = ROOT / name
             destination = overlay / name
-            if source.exists() and not destination.is_symlink():
+            # A copied or moved target directory may still point to a
+            # different checkout. Refresh the link, never its target.
+            exists = source.exists()
+            if destination.is_symlink():
+                if exists and destination.readlink() == source:
+                    continue
+                destination.unlink()
+            if exists:
                 destination.symlink_to(source, target_is_directory=source.is_dir())
         manifest = (ROOT / "Cargo.toml").read_text()
         manifest = once(manifest, "test = false\n\n[[bin]]", "test = true\n\n[[bin]]")
