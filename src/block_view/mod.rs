@@ -34614,6 +34614,8 @@ mod tests {
                     command_end(Some(code)),
                 ]);
             }
+            // The reader publishes a finished command at the next prompt.
+            harness.feed(ParserEvent::PromptStart);
             let records = harness.backend.records();
             let expected = [
                 crate::palette::HistoryEntry::new("cargo test", Some("/new"), Some(101)).unwrap(),
