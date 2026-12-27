@@ -119,6 +119,8 @@ impl SharedTerminal {
             #[cfg(not(target_os = "linux"))]
             legacy(theme, links, close)?
         };
+        #[cfg(target_os = "linux")]
+        crate::terminal_remote_gtk::runtime(crate::terminal_remote::App::Forge, &pane);
         pane.set_history_row_limit(config.terminal_scrollback_lines as usize);
         #[cfg(target_os = "linux")]
         Self::refresh_clipboard_policy(&pane, config.allow_remote_clipboard_write)
@@ -521,6 +523,8 @@ impl SharedPane {
                 jterm_core::review_input::safe_inline_display,
                 SharedTerminal::links(),
             )?;
+            #[cfg(target_os = "linux")]
+            crate::terminal_remote_gtk::runtime(crate::terminal_remote::App::Forge, &pane);
             pane.set_history_row_limit(config.terminal_scrollback_lines as usize);
             SharedTerminal::refresh_clipboard_policy(&pane, config.allow_remote_clipboard_write)
                 .unwrap_or_else(|error| {

@@ -10587,6 +10587,10 @@ pub(crate) fn restore_live_focus_deferred(target: &impl IsA<gtk4::Widget>) {
 /// (restore, resize, submit) share them.
 impl RenderBackend for BlockBackend {
     fn hard_reset(&self) {
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        if let Some(terminal) = self.shared_surface() {
+            terminal.phone.clear();
+        }
         // A reset and the next PromptStart can share one batch; layout need
         // not observe Idle before that new, still unconfirmed prompt.
         if let Some(chat) = &self.chat_presentation {
@@ -11576,6 +11580,21 @@ impl RenderBackend for BlockBackend {
         );
 
         let preserve = self.config_for_cb.borrow().preserve_live_scrollback;
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        if let Some(terminal) = self.shared_surface().filter(|_| !preserve) {
+            let cards = Rc::downgrade(&self.finished_blocks_for_cb);
+            terminal.phone.capture(terminal.embedded(), move || {
+                cards.upgrade().is_some_and(|cards| {
+                    cards.try_borrow().is_ok_and(|cards| {
+                        cards
+                            .iter()
+                            .rev()
+                            .find(|card| card.id == block_id)
+                            .is_some_and(|card| !card.is_collapsed())
+                    })
+                })
+            });
+        }
         self.active_rc.borrow().reset_active(preserve);
         // Drop any half-uploaded kitty chunks so they can't
         // leak into the next command (the finalize above

@@ -21,6 +21,8 @@ use std::{
 type DirectoryReport = Box<dyn Fn(&str)>;
 
 pub(super) struct SharedActiveTerminal {
+    #[cfg(target_os = "linux")]
+    pub(super) phone: Rc<crate::terminal_remote_gtk::Recent>,
     terminal: Rc<EmbeddedTerminal<Transport>>,
     output: Rc<ActiveTerminalOutput>,
     transcript: Option<TranscriptView<Transport>>,
@@ -365,6 +367,9 @@ impl SharedActiveTerminal {
             .set_history_row_limit(config.terminal_scrollback_lines as usize);
         terminal.enable_transcript_sources();
         #[cfg(target_os = "linux")]
+        let phone =
+            crate::terminal_remote_gtk::embedded(crate::terminal_remote::App::Forge, &terminal);
+        #[cfg(target_os = "linux")]
         install_agent_paging(&widget, &terminal, matches!(mode, TerminalMode::Chat));
         terminal
             .pane()
@@ -380,6 +385,8 @@ impl SharedActiveTerminal {
         Ok(Rc::new(Self {
             #[cfg(target_os = "linux")]
             codex_grid: crate::codex_preview_gtk::Grid::attach(&terminal, &space_layout),
+            #[cfg(target_os = "linux")]
+            phone,
             terminal,
             output: Rc::new(ActiveTerminalOutput {
                 runtime,

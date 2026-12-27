@@ -9,6 +9,15 @@ use jterm_core::codex_conversation;
 mod agent_cli;
 mod artifact_uri;
 mod child_pipe;
+#[cfg(target_os = "linux")]
+use gtk4 as remote_gtk;
+#[cfg(target_os = "linux")]
+#[path = "../vendor/terminal_remote/mod.rs"]
+mod terminal_remote;
+#[cfg(target_os = "linux")]
+#[path = "../vendor/terminal_remote/gtk.rs"]
+mod terminal_remote_gtk;
+
 mod cli_tab;
 mod codex_presentation;
 #[cfg(all(forge_shared_terminal, target_os = "linux"))]
