@@ -6,6 +6,14 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Filter Quick Select by directory and column, for example
+  `dir:src/ui line:8 col:2` or `目录：src/ui 列号：2`.
+- Jump between completed Find hits using cached GTK offsets, preserving
+  separate targets for adjacent matches and rejecting stale buffers.
+- Find text in local HTML previews with Ctrl+F, move between matches
+  with F3 and Shift+F3, and keep reading while Live refreshes the count.
+- Resume live Codex HTML previews when a build temporarily removes a page
+  or one of its previously loaded local resources.
 - Keep the selected Quick Select row visible after filtering or resizing.
   While text is being composed, pause copy and refresh actions.
 - Retry timed-out Find scans of completed commands when navigating past

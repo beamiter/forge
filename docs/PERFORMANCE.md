@@ -79,6 +79,27 @@ cargo build --release --locked
 
 脚本报告二进制大小、headless CLI 启动耗时、测试耗时和直接依赖数。GUI 冷启动、渲染吞吐和 RSS 应在相同的 Xvfb/Xephyr 或 Wayland compositor 环境单独测量，不能用 `timeout GUI --help` 代替。
 
+### 测量 Find 的跳转和绘制
+
+在 Linux 开发环境中安装 `xvfb`、`xauth` 和 `dbus-run-session` 后运行
+`make benchmark-search`。使用 Nix 时可运行 `nix develop --command make benchmark-search`。
+每次测量在独立进程中使用 X11、Cairo 和 800×480 的 GTK 窗口，关闭滚动动画。
+测试文档包含 10,000 行中英文混排文本，每行有一处匹配。完成索引和高亮后，
+在文档首尾之间来回跳转。先预热 6 次，再测量 40 次。
+
+`target/find-navigation.json` 包含原始样本、GTK 版本和以下指标。
+
+| 指标 | 含义 |
+| --- | --- |
+| `selection_p95_us` | 选中匹配项并请求滚动的同步耗时，第 95 百分位，单位为微秒 |
+| `after_paint_p95_us` | 从发起跳转到选区进入可见区域并收到 GTK 的 after-paint 信号，单位为微秒 |
+| `peak_rss_kib` | 该测试进程整个生命周期的峰值常驻内存，取自 Linux 的 VmHWM |
+
+默认上限为 100,000 微秒和 262,144 KiB。任一指标超限会先写出报告，再返回失败。
+同一台机器上多次测量后，可用 `FORGE_FIND_P95_US=50000 FORGE_FIND_RSS_KIB=196608 make benchmark-search`
+调整上限。比较时保持硬件、工具链、编译参数、GTK 和字体一致。
+测量范围仅覆盖已建立索引的 GTK 文本文档，不包含初次扫描、实时终端、合成器呈现或物理显示延迟。
+
 调试日志：
 
 ```bash
