@@ -1594,6 +1594,9 @@ mod tests {
         let unavailable = vec![entry("Unavailable", Accept::Unavailable)];
         for (edit, selection, replacement, entries) in [
             ("Left", Some((2, 2)), "abzc", commands()),
+            // With no focusable results, GTK can leave focus in the editor
+            // while temporarily selecting all of its opening text.
+            ("Left", Some((2, 2)), "abzc", Vec::new()),
             ("ctrl+a", Some((0, 3)), "z", commands()),
             ("shift+Left", Some((3, 2)), "abz", commands()),
             ("End", None, "abcz", commands()),
@@ -1618,13 +1621,18 @@ mod tests {
             toolbar.set_content(Some(&body));
             dialog.set_child(Some(&toolbar));
             let refresh = list.clone();
+            let navigated = Rc::new(Cell::new(false));
+            let observed = navigated.clone();
             dialog.add_controller(palette_controller(
                 |_, _| false,
                 &list,
                 &dialog,
                 Rc::new(RefCell::new(None)),
                 &filter,
-                Rc::new(move |_| render_rows(&refresh, &entries)),
+                Rc::new(move |_| {
+                    render_rows(&refresh, &entries);
+                    observed.set(true);
+                }),
                 Rc::new(|_| {}),
             ));
             present_palette(&dialog, &window, &filter);
@@ -1633,8 +1641,20 @@ mod tests {
             input(&["key", "--delay", "0", "a", "b", "c", edit, "Down"]);
             wait_for("mapped editor", || filter.is_mapped());
             if let Some(expected) = selection {
+                // map and focus can both precede the controller's HIGH
+                // priority selection repair. Observe the next dispatch at
+                // normal input priority without waiting for another frame.
+                let handoff = Rc::new(Cell::new(false));
+                let observed = handoff.clone();
+                gtk4::glib::idle_add_local_full(gtk4::glib::Priority::DEFAULT, move || {
+                    observed.set(true);
+                    gtk4::glib::ControlFlow::Break
+                });
                 wait_for("opening edit after navigation", || {
-                    text.has_focus() && list.selected_row().is_some_and(|row| row.index() == 1)
+                    handoff.get()
+                        && navigated.get()
+                        && text.has_focus()
+                        && (!navigable || list.selected_row().is_some_and(|row| row.index() == 1))
                 });
                 assert_eq!(text.text(), "abc");
                 assert_eq!((text.selection_bound(), text.position()), expected);
