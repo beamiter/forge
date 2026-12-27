@@ -246,7 +246,6 @@ fn show_blocks(content: &GtkBox, status: &Label, records: Arc<LoadedHistory>, co
                 .as_deref()
                 .and_then(known_output_notice),
         );
-        finished.header_row.set_tooltip_text(None);
         finished.action_box.set_visible(false);
         card.append(finished.widget());
     };

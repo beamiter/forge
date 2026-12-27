@@ -2339,6 +2339,31 @@ fn update_context_summary(label: &gtk4::Label, segments: &[(String, String)]) {
     label.update_property(&[gtk4::accessible::Property::Label(&details.join("; "))]);
 }
 
+/// GTK queries the X11 pointer synchronously when setting tooltip text,
+/// even on an unmapped widget. Supply fixed card hints only on request.
+/// With no tooltip property GTK cannot infer the accessible description.
+fn install_card_tooltip(
+    widget: &impl IsA<gtk4::Widget>,
+    text: impl Into<std::borrow::Cow<'static, str>>,
+) {
+    let widget = widget.as_ref();
+    let text = text.into();
+    widget.update_property(&[gtk4::accessible::Property::Description(&text)]);
+    widget.set_has_tooltip(true);
+    widget.connect_query_tooltip(move |_, _, _, _, tooltip| {
+        tooltip.set_text(Some(&text));
+        true
+    });
+}
+
+/// Feedback and provenance controls also read the native tooltip property.
+/// Keep it current without sending a pointer query for an unchanged value.
+fn update_card_tooltip(widget: &impl IsA<gtk4::Widget>, text: Option<&str>) {
+    if widget.tooltip_text().as_deref() != text {
+        widget.set_tooltip_text(text);
+    }
+}
+
 fn install_context_tooltip(label: &gtk4::Label, segments: &Rc<RefCell<Vec<(String, String)>>>) {
     // Setting tooltip text after each lookup makes GTK query the X11 pointer,
     // including for unmapped history cards. Read the current details on demand.
@@ -2641,11 +2666,6 @@ impl FinishedBlock {
         // ── Header row ──────────────────────────────────────────────────────
         let header_row = gtk4::Box::new(Orientation::Horizontal, 6);
         header_row.add_css_class("block-header");
-        header_row.set_tooltip_text(Some(if is_background {
-            "Click to select · Shift-click range · Ctrl+Shift-click toggle"
-        } else {
-            "Click to select · Shift-click range · Ctrl+Shift-click toggle · Enter recalls"
-        }));
         apply_header_density(&header_row, config.block_compact);
 
         // Bookmark marker, hidden until the block is bookmarked. Use a normal
@@ -2664,7 +2684,7 @@ impl FinishedBlock {
             outcome.accessible_label(),
         )]);
         if outcome == BlockOutcome::Unknown {
-            status_icon.set_tooltip_text(Some(UNKNOWN_EXIT_TOOLTIP));
+            install_card_tooltip(&status_icon, UNKNOWN_EXIT_TOOLTIP);
         }
         status_icon.set_halign(gtk4::Align::Start);
         header_row.append(&status_icon);
@@ -2790,9 +2810,10 @@ impl FinishedBlock {
                 let _ = card.activate_action("block.review", None);
             }
         });
-        review_button.set_tooltip_text(Some(
+        install_card_tooltip(
+            &review_button,
             "Review full command, working directory and capture details",
-        ));
+        );
         review_button.update_property(&[gtk4::accessible::Property::Label("Review block details")]);
         header_row.append(&review_button);
 
@@ -2803,7 +2824,7 @@ impl FinishedBlock {
                 let badge = match signal_name_for_exit(code) {
                     Some(sig) => {
                         let badge = gtk4::Label::new(Some(&format!("exit:{code} {sig}")));
-                        badge.set_tooltip_text(Some(&failure_badge_tooltip(code, sig)));
+                        install_card_tooltip(&badge, failure_badge_tooltip(code, sig));
                         badge
                     }
                     None => gtk4::Label::new(Some(&format!("exit:{code}"))),
@@ -2816,7 +2837,7 @@ impl FinishedBlock {
             BlockOutcome::Interrupted(code) => {
                 let (text, tooltip) = BlockOutcome::interrupted_badge(code);
                 let badge = gtk4::Label::new(Some(&text));
-                badge.set_tooltip_text(Some(&tooltip));
+                install_card_tooltip(&badge, tooltip);
                 badge.add_css_class("block-exit-interrupted");
                 badge.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                 badge.set_max_width_chars(HEADER_META_MAX_CHARS);
@@ -2824,7 +2845,7 @@ impl FinishedBlock {
             }
             BlockOutcome::Unknown => {
                 let badge = gtk4::Label::new(Some("exit:?"));
-                badge.set_tooltip_text(Some(UNKNOWN_EXIT_TOOLTIP));
+                install_card_tooltip(&badge, UNKNOWN_EXIT_TOOLTIP);
                 badge.add_css_class("block-exit-unknown");
                 badge.set_ellipsize(gtk4::pango::EllipsizeMode::End);
                 badge.set_max_width_chars(HEADER_META_MAX_CHARS);
@@ -2847,23 +2868,17 @@ impl FinishedBlock {
         // rather than one undifferentiated cluster.
         action_box.set_margin_start(6);
         let copy_cmd_btn = gtk4::Button::from_icon_name("edit-copy-symbolic");
-        copy_cmd_btn.set_tooltip_text(Some("Copy command"));
-        copy_cmd_btn.update_property(&[gtk4::accessible::Property::Label("Copy command")]);
         let copy_output_btn = gtk4::Button::from_icon_name("text-x-generic-symbolic");
         copy_output_btn.set_tooltip_text(Some("Copy output"));
         copy_output_btn.update_property(&[gtk4::accessible::Property::Label("Copy output")]);
         let rerun_btn = gtk4::Button::from_icon_name("insert-text-symbolic");
-        rerun_btn.set_tooltip_text(Some("Recall command · fill prompt without running"));
-        rerun_btn.update_property(&[gtk4::accessible::Property::Label(
-            "Recall command · fill prompt without running",
-        )]);
         copy_cmd_btn.set_visible(!is_background);
         rerun_btn.set_visible(!is_background);
         let filter_btn = gtk4::Button::from_icon_name("edit-find-symbolic");
-        filter_btn.set_tooltip_text(Some("Filter output"));
+        install_card_tooltip(&filter_btn, "Filter output");
         filter_btn.update_property(&[gtk4::accessible::Property::Label("Filter output")]);
         let jump_bottom_btn = gtk4::Button::from_icon_name("go-bottom-symbolic");
-        jump_bottom_btn.set_tooltip_text(Some("Jump to bottom of this block"));
+        install_card_tooltip(&jump_bottom_btn, "Jump to bottom of this block");
         jump_bottom_btn.update_property(&[gtk4::accessible::Property::Label(
             "Jump to bottom of this block",
         )]);
@@ -2899,7 +2914,7 @@ impl FinishedBlock {
         more_btn.add_css_class("block-action-btn");
         more_btn.add_css_class("block-more-btn");
         more_btn.add_css_class("flat");
-        more_btn.set_tooltip_text(Some("Block actions"));
+        install_card_tooltip(&more_btn, "Block actions");
         more_btn.update_property(&[gtk4::accessible::Property::Label("Block actions")]);
         more_btn.set_focus_on_click(false);
         // No action owner until the backend binds this exact card.
@@ -2980,9 +2995,10 @@ impl FinishedBlock {
                 let _ = card.activate_action("block.review", None);
             }
         });
-        review_selection.set_tooltip_text(Some(
+        install_card_tooltip(
+            &review_selection,
             "Review selected blocks in terminal order; copy only, nothing runs",
-        ));
+        );
         review_selection.set_visible(false);
         content.append(&review_selection);
 
@@ -3617,7 +3633,8 @@ impl FinishedBlock {
         let output_scrollbar =
             gtk4::Scrollbar::new(Orientation::Vertical, output_adjustment.as_ref());
         output_scrollbar.add_css_class("block-output-scrollbar");
-        output_scrollbar.set_tooltip_text(Some("Scroll within this block"));
+        output_scrollbar.update_property(&[gtk4::accessible::Property::Label("Block output")]);
+        install_card_tooltip(&output_scrollbar, "Scroll within this block");
         output_scrollbar.set_visible(false);
         output_box.append(&output_scrollbar);
         // Drive visibility from the adjustment itself rather than from each
@@ -3693,7 +3710,6 @@ impl FinishedBlock {
         collapsed_summary.set_margin_start(BLOCK_GUTTER_PX);
         collapsed_summary.set_margin_end(8);
         collapsed_summary.set_margin_bottom(4);
-        collapsed_summary.set_tooltip_text(Some("Show block output"));
         collapsed_summary.set_focus_on_click(false);
         let summary_title = collapsed_summary.label().unwrap_or_default();
         set_folded_summary(&collapsed_summary, &summary_title, Some(&original_preview));
@@ -4491,11 +4507,12 @@ impl FinishedBlock {
                 BlockOutcome::Unknown => ("Unknown", None),
             };
         let status = super::developer_block::status_badge(status_text, status_icon);
-        status.set_tooltip_text(Some(
-            &exit_code
+        install_card_tooltip(
+            &status,
+            exit_code
                 .map(|code| format!("Observed shell exit status: {code}"))
                 .unwrap_or_else(|| "Shell completion status unavailable".into()),
-        ));
+        );
         self.header_row
             .insert_child_after(&status, self.more_btn.prev_sibling().as_ref());
         if let Some(duration) = duration_ms {
@@ -4566,7 +4583,7 @@ impl FinishedBlock {
             )
         };
         self.command_source_notice.set_text(label);
-        self.command_source_notice.set_tooltip_text(Some(detail));
+        update_card_tooltip(&self.command_source_notice, Some(detail));
         self.command_source_notice.update_property(&[
             gtk4::accessible::Property::Label(label),
             gtk4::accessible::Property::Description(detail),
@@ -4583,10 +4600,10 @@ impl FinishedBlock {
         } else {
             "Insert captured text for review · fill prompt without running"
         };
-        self.copy_cmd_btn.set_tooltip_text(Some(copy));
+        update_card_tooltip(&self.copy_cmd_btn, Some(copy));
         self.copy_cmd_btn
             .update_property(&[gtk4::accessible::Property::Label(copy)]);
-        self.rerun_btn.set_tooltip_text(Some(recall));
+        update_card_tooltip(&self.rerun_btn, Some(recall));
         self.rerun_btn
             .update_property(&[gtk4::accessible::Property::Label(recall)]);
     }
@@ -4598,14 +4615,14 @@ impl FinishedBlock {
         match badge {
             Some(badge) => {
                 self.lifecycle_chip.set_text(badge);
-                self.lifecycle_chip.set_tooltip_text(notice);
+                update_card_tooltip(&self.lifecycle_chip, notice);
                 self.lifecycle_chip
                     .update_property(&[gtk4::accessible::Property::Label(notice.unwrap_or(badge))]);
                 self.lifecycle_chip.set_visible(true);
             }
             None => {
                 self.lifecycle_chip.set_visible(false);
-                self.lifecycle_chip.set_tooltip_text(None);
+                update_card_tooltip(&self.lifecycle_chip, None);
             }
         }
     }
@@ -4616,15 +4633,14 @@ impl FinishedBlock {
         match notice {
             Some(notice) => {
                 self.output_notice.set_text(notice);
-                self.output_notice
-                    .set_tooltip_text(output_notice_tooltip(notice));
+                update_card_tooltip(&self.output_notice, output_notice_tooltip(notice));
                 self.output_notice
                     .update_property(&[gtk4::accessible::Property::Label(notice)]);
                 self.output_notice.set_visible(true);
             }
             None => {
                 self.output_notice.set_visible(false);
-                self.output_notice.set_tooltip_text(None);
+                update_card_tooltip(&self.output_notice, None);
             }
         }
     }
@@ -5223,6 +5239,15 @@ impl FinishedBlock {
         active: &Rc<RefCell<ActiveBlock>>,
         bracketed_paste: &Rc<Cell<bool>>,
     ) {
+        // Read-only archive cards have no selection or recall actions.
+        install_card_tooltip(
+            &self.header_row,
+            if self.is_background {
+                "Click to select · Shift-click range · Ctrl+Shift-click toggle"
+            } else {
+                "Click to select · Shift-click range · Ctrl+Shift-click toggle · Enter recalls"
+            },
+        );
         // Supply the late-bound focus hand-back the filter row needs. Weak on
         // the live block so a card outliving its pane cannot resurrect it.
         {
@@ -7680,7 +7705,12 @@ mod tests {
         // unresolved, which makes GTK disable the permanent More button.
         assert!(card.more_btn.action_name().is_none());
         assert!(!card.more_btn.is_sensitive(), "unbound More is inactive");
+        assert!(
+            !card.header_row.has_tooltip(),
+            "archive has no selection actions"
+        );
         view.mount_rebuilt_block(&card, None);
+        assert!(card.header_row.has_tooltip());
         let mut child = card.header_row.first_child();
         let mut more = None;
         while let Some(widget) = child {
@@ -7847,6 +7877,38 @@ mod tests {
         };
         assert!(mismatch.is_none(), "accessible context label: {mismatch:?}");
         assert_eq!(card.header_row.spacing(), 6);
+
+        // Both pointer and keyboard help must survive without an eager
+        // tooltip property, including the dynamically built header.
+        for widget in [
+            card.more_btn.upcast_ref::<gtk4::Widget>(),
+            card.context_button.upcast_ref(),
+            card.output_scrollbar.upcast_ref(),
+            card.review_selection.upcast_ref(),
+        ] {
+            assert!(widget.has_tooltip());
+            assert_eq!(widget.tooltip_text(), None);
+            for keyboard in [false, true] {
+                assert!(widget
+                    .emit_by_name::<bool>("query-tooltip", &[&0_i32, &0_i32, &keyboard, &tooltip]));
+            }
+        }
+        let expected = c"Block actions";
+        // SAFETY: Description is a string property, just like Label above.
+        let mismatch: Option<gtk4::glib::GString> = unsafe {
+            from_glib_full(gtk4::ffi::gtk_test_accessible_check_property(
+                card.more_btn
+                    .upcast_ref::<gtk4::Accessible>()
+                    .to_glib_none()
+                    .0,
+                gtk4::AccessibleProperty::Description.into_glib(),
+                expected.as_ptr(),
+            ))
+        };
+        assert!(
+            mismatch.is_none(),
+            "accessible More description: {mismatch:?}"
+        );
     }
 
     /// The pointer crossing a card must not move its metadata. The quick-action
