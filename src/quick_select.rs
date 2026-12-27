@@ -1094,6 +1094,12 @@ impl QuickSelect {
         self.marked &= !self.matches_mask();
     }
 
+    /// Toggle only the visible rows. A second inversion of the same
+    /// filter restores the batch, including any marks hidden by it.
+    pub fn invert_matches(&mut self) {
+        self.marked ^= self.matches_mask();
+    }
+
     pub fn clear_marks(&mut self) {
         self.marked = 0;
     }
@@ -2901,6 +2907,40 @@ mod tests {
     }
 
     #[test]
+    fn inverting_matches_preserves_hidden_rows_and_snapshot_order() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./one.rs ./note.md ./two.rs");
+        picker.scan_archive("./old.rs", std::iter::empty());
+        picker.set_marked(1, true);
+        picker.set_marked(2, true);
+
+        picker.filter("ext:rs");
+        picker.invert_matches();
+        assert_eq!(picker.status(), "3 of 4 · 2/3 marked");
+        assert_eq!(picker.copy_all().as_deref(), Some("./one.rs\n./old.rs"));
+        assert_eq!(picker.copy_at(1).as_deref(), Some("./two.rs"));
+        for query in [
+            "-port:443-",
+            "no-such-needle",
+            &"x".repeat(MAX_QUERY_CHARS + 1),
+        ] {
+            picker.filter(query);
+            picker.invert_matches();
+            assert_eq!(picker.marked_len(), 3);
+            assert_eq!(picker.copy_json(), None);
+        }
+
+        picker.filter("ext:rs");
+        picker.invert_matches();
+        assert_eq!(picker.copy_all().as_deref(), Some("./two.rs"));
+        picker.filter("");
+        assert_eq!(
+            picker.copy_json().as_deref(),
+            Some(r#"["./note.md","./two.rs"]"#)
+        );
+    }
+
+    #[test]
     fn marks_cover_the_full_snapshot_without_aliasing_out_of_bounds_ids() {
         let mut picker = QuickSelect::new();
         for id in 0..MAX_ITEMS {
@@ -2915,6 +2955,11 @@ mod tests {
         }
         assert!(picker.is_marked(0));
         assert!(picker.is_marked(MAX_ITEMS - 1));
+        picker.invert_matches();
+        assert_eq!(picker.marked_len(), 0);
+        assert_eq!(picker.batch_len(), MAX_ITEMS);
+        picker.invert_matches();
+        assert_eq!(picker.marked_len(), MAX_ITEMS);
         for id in 0..MAX_ITEMS - 1 {
             picker.set_marked(id, false);
         }

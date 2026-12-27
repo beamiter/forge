@@ -132,6 +132,11 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         .filter_map(|w| w.downcast_ref::<gtk::Button>())
         .find(|button| button.icon_name().as_deref() == Some("edit-select-all-symbolic"))
         .unwrap();
+    let invert = ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK;
+    assert!(mark_matches
+        .tooltip_text()
+        .unwrap()
+        .contains("Ctrl+Shift+F2"));
     let clear = widgets
         .iter()
         .filter_map(|w| w.downcast_ref::<gtk::Button>())
@@ -230,6 +235,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         assert!(!copy.is_sensitive());
         assert!(!mark_matches.is_sensitive());
         press(Key::F2, ModifierType::empty());
+        press(Key::F2, invert);
         assert!(!clear.is_visible());
         press(Key::_1, ModifierType::ALT_MASK);
         press(Key::Return, ModifierType::CONTROL_MASK);
@@ -251,6 +257,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(status.text().starts_with("Filter too long"));
     assert!(!copy.is_sensitive() && !all.is_sensitive() && !json.is_sensitive());
     press(Key::F2, ModifierType::empty());
+    press(Key::F2, invert);
     assert!(!clear.is_visible());
     press(Key::Return, ModifierType::CONTROL_MASK);
     assert!(owns_keyboard(&window));
@@ -270,6 +277,22 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(copy.is_sensitive());
     assert!(!all.is_sensitive() && !json.is_sensitive());
     assert!(status.text().contains("0/2 marked"));
+    // Invert a partially marked result set without touching the hidden
+    // history marks or moving the selected grid row.
+    press(Key::Down, ModifierType::empty());
+    press(Key::Insert, ModifierType::empty());
+    press(Key::F2, invert);
+    assert_eq!(list.selected_row().unwrap().index(), 1);
+    assert!(mark(0).is_active() && !mark(1).is_active() && mark(39).is_active());
+    assert!(mark(40).is_active() && mark(42).is_active());
+    assert!(status.text().contains("39/41 marked"));
+    assert!(all.is_sensitive() && json.is_sensitive());
+    press(Key::F2, invert);
+    assert!(mark(1).is_active());
+    assert!(status.text().contains("1/3 marked"));
+    press(Key::Insert, ModifierType::empty());
+    assert!(status.text().contains("0/2 marked"));
+    assert!(!all.is_sensitive() && !json.is_sensitive());
     press(Key::Return, ModifierType::CONTROL_MASK);
     press(Key::Return, ModifierType::SHIFT_MASK);
     assert!(owns_keyboard(&window));
@@ -389,6 +412,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         (Key::F2, ModifierType::empty()),
         (Key::F2, ModifierType::CONTROL_MASK),
         (Key::F2, ModifierType::SHIFT_MASK),
+        (Key::F2, invert),
         (Key::Insert, ModifierType::empty()),
         (Key::_1, ModifierType::ALT_MASK),
         (Key::Return, ModifierType::CONTROL_MASK),

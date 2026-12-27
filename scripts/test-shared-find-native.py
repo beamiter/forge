@@ -1160,6 +1160,13 @@ os.read(0, 1)
         type_query(url_query)
         rows = wait_for('all three URLs return after blocked batch copy', choices)
         wait_for('only the hidden marks survived Ctrl+F2', lambda: marked() == [ready, health])
+        # Releasing a modifier before F2 must not clear, re-invert or
+        # expand the batch during key repeat.
+        xdotool('keydown', 'Control_L', 'keydown', 'Shift_L', 'keydown', 'F2',
+                'keyup', 'Shift_L', 'keyup', 'Control_L', 'sleep', '1.3', 'keyup', 'F2')
+        wait_for('Ctrl+Shift+F2 inverts the visible marks once', lambda: marked() == [middle])
+        xdotool('key', '--clearmodifiers', 'ctrl+shift+F2')
+        wait_for('a second inversion restores the batch', lambda: marked() == [ready, health])
         wait_for('batch copy targets the marked rows', lambda: first_named(process.pid, 'Copy marked'))
         xdotool('key', '--clearmodifiers', 'shift+Return')
         wait_for('focus after copying marked URLs', lambda: focused('Shared terminal screen'))

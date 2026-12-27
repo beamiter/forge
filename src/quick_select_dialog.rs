@@ -755,7 +755,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     header.pack_start(&filters);
     let mark_matches = gtk::Button::builder()
         .icon_name("edit-select-all-symbolic")
-        .tooltip_text("Mark all matches (F2)")
+        .tooltip_text("Mark all matches (F2)\nInvert marks for current matches (Ctrl+Shift+F2)")
         .focus_on_click(false)
         .build();
     mark_matches.update_property(&[gtk::accessible::Property::Label("Mark all matches")]);
@@ -921,7 +921,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     let weak_dialog = dialog.downgrade();
     let weak_query = query.downgrade();
     let weak_filters = filters.downgrade();
-    // Releasing Ctrl or Shift while holding F2 must not mark every result.
+    // Releasing modifiers while holding F2 must not trigger another action.
     let held = Rc::new([Key::F2, Key::F5, Key::Insert].map(|key| (key, Cell::new(false))));
     let track = move |key: Key, pressed: bool| {
         held.iter()
@@ -978,6 +978,8 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
                 QuickSelect::unmark_matches
             } else if mods == ModifierType::SHIFT_MASK {
                 QuickSelect::clear_marks
+            } else if mods == (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK) {
+                QuickSelect::invert_matches
             } else {
                 return false.into();
             };
