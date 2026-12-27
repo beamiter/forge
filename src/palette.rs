@@ -317,6 +317,7 @@ fn chinese_terminal_action(query: &str) -> Option<Action> {
         "缩小字体" | "减小字号" | "字体缩小" => Some(Action::FontDecrease),
         "重置字体" | "重置字号" | "恢复字号" => Some(Action::FontReset),
         "设置" | "打开设置" | "终端设置" => Some(Action::ToggleSettings),
+        "已保存窗口" | "已保存的窗口" | "恢复窗口" => Some(Action::SavedWindows),
         _ => None,
     }
 }
@@ -525,6 +526,9 @@ pub(crate) fn gather(
                 score: if launch { -2 * FUZZY_SCORE_WEIGHT } else { 0 },
                 label: action.name().to_string(),
                 sublabel: match action {
+                    Action::SavedWindows => {
+                        Some("Inspect a snapshot and restore it in a separate window".into())
+                    }
                     Action::OpenCodexSessions => {
                         Some("Codex sidebar · Search without starting a session".into())
                     }
@@ -753,6 +757,8 @@ mod tests {
             ("减小字号", Action::FontDecrease),
             ("重置字号", Action::FontReset),
             ("打开设置", Action::ToggleSettings),
+            ("已保存窗口", Action::SavedWindows),
+            ("恢复窗口", Action::SavedWindows),
             ("> 快速选择", Action::QuickSelect),
         ] {
             let entries = gather(
@@ -865,6 +871,23 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e.accept, Accept::Action(_))));
         }
+    }
+
+    #[test]
+    fn saved_windows_is_searchable_without_reserving_a_key_or_bypassing_safe_mode() {
+        let action = Action::SavedWindows;
+        let defaults = KeybindingMap::from_defaults();
+        assert_eq!(Action::from_config_key("saved_windows"), Some(action));
+        assert!(defaults.binding_display(&action).is_empty());
+        assert!(!action.available_in_safe_mode());
+        let entries = gather(
+            &Query::parse("Saved windows", PaletteMode::All),
+            &defaults,
+            &[],
+            &[],
+            1,
+        );
+        assert_eq!(entries[0].accept, Accept::Action(action));
     }
 
     #[test]

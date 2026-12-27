@@ -57,6 +57,7 @@ pub(crate) enum Action {
     CollapseVteCompanion,
     ToggleSettings,
     ReloadConfig,
+    SavedWindows,
     ToggleSidebar,
     SplitHorizontal,
     SplitVertical,
@@ -212,6 +213,7 @@ impl Action {
             Action::CollapseVteCompanion => "Collapse VTE neutral companion",
             Action::ToggleSettings => "Toggle settings panel",
             Action::ReloadConfig => "Reload configuration",
+            Action::SavedWindows => "Saved windows",
             Action::ToggleSidebar => "Toggle sidebar",
             Action::SplitHorizontal => "Split left/right",
             Action::SplitVertical => "Split top/bottom",
@@ -346,6 +348,7 @@ impl Action {
             Action::ExpandVteCompanion | Action::CollapseVteCompanion => None,
             Action::ToggleSettings => Some("toggle_settings"),
             Action::ReloadConfig => Some("reload_config"),
+            Action::SavedWindows => Some("saved_windows"),
             Action::ToggleSidebar => Some("toggle_sidebar"),
             Action::SplitHorizontal => Some("split_horizontal"),
             Action::SplitVertical => Some("split_vertical"),
@@ -471,6 +474,7 @@ impl Action {
             Action::CollapseVteCompanion,
             Action::ToggleSettings,
             Action::ReloadConfig,
+            Action::SavedWindows,
             Action::ToggleSidebar,
             Action::SplitHorizontal,
             Action::SplitVertical,
@@ -1127,6 +1131,7 @@ mod tests {
         // and/or user TOML overrides — they have no default chord on
         // purpose (chord exhaustion + low frequency of use).
         let palette_only: &[Action] = &[
+            Action::SavedWindows,
             Action::NewShellTab,
             Action::NewBlockTab,
             Action::NewUnifiedTab,

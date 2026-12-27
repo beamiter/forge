@@ -52,6 +52,7 @@ pub(crate) mod reference_conversation;
 pub(crate) mod reference_shell;
 mod remote_desktop;
 mod remote_fs;
+mod saved_windows;
 mod search;
 #[cfg(test)]
 mod search_native_tests;

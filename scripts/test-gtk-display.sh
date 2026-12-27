@@ -54,6 +54,7 @@ elif [[ ! -r /etc/dbus-1/session.conf ]]; then
 fi
 
 tests=(
+    ui::saved_windows::tests::only_the_inspected_selection_can_be_restored
     ui::command_palette::tests::opening_editor_selects_to_bounds_and_routes_clipboard_once
     ui::command_palette::tests::compact_palette_opening_preserves_edits_and_explicit_focus
     ui::workspace_context_ui::tests::eva_review_requires_a_saved_clean_context_revision

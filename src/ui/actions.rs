@@ -454,6 +454,7 @@ impl UiState {
                 log::debug!("Toggle settings panel");
                 self.toggle_settings_panel();
             }
+            Action::SavedWindows => self.show_saved_windows(),
             Action::ReloadConfig => {
                 log::info!("Reload configuration");
                 self.reload_config();

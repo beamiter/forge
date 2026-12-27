@@ -51,7 +51,11 @@ impl crate::keybindings::Action {
         self.new_tab_mode().is_none()
             && !matches!(
                 self,
-                Self::OpenCodexCli | Self::OpenAgyCli | Self::ResumeCodexCli | Self::ResumeAgyCli
+                Self::OpenCodexCli
+                    | Self::OpenAgyCli
+                    | Self::ResumeCodexCli
+                    | Self::ResumeAgyCli
+                    | Self::SavedWindows
             )
     }
 }
