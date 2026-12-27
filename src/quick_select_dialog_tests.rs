@@ -258,3 +258,96 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     });
     window.close();
 }
+
+#[cfg(all(forge_shared_terminal, target_os = "linux"))]
+#[test]
+#[ignore = "requires an isolated GTK display and a runtime PTY"]
+fn history_snapshot_excludes_overscan_and_wrapped_tails() {
+    use jterm_gtk_view::{LinkActions, RuntimeShell, TerminalPane, Theme};
+
+    gtk::init().unwrap();
+    let argv = [
+        "/bin/sh",
+        "-c",
+        "stty raw -echo && printf ready && exec cat",
+    ]
+    .map(String::from);
+    let mut path = std::ffi::OsString::from("PATH=");
+    path.push(std::env::var_os("PATH").expect("test PATH for stty and cat"));
+    let environment = vec![
+        std::ffi::CString::new("TERM=xterm-256color").unwrap(),
+        std::ffi::CString::new(path.as_encoded_bytes()).unwrap(),
+    ];
+    let runtime = RuntimeShell::spawn_program(&argv, &std::env::temp_dir(), environment).unwrap();
+    let (widget, pane) = TerminalPane::with_runtime(
+        runtime,
+        Theme {
+            font: gtk::pango::FontDescription::from_string("Monospace 10"),
+            foreground: gtk::gdk::RGBA::WHITE,
+            background: gtk::gdk::RGBA::BLACK,
+            palette: jterm_gtk_view::default_ansi_palette(),
+            cursor: None,
+        },
+        |s, _| s.to_owned(),
+        LinkActions {
+            admit: |_, _| false,
+            find_plain: None,
+            attach_opener: |_| Box::new(|_| {}),
+        },
+        |_| {},
+    )
+    .unwrap();
+    pane.set_history_row_limit(500);
+    let window = gtk::Window::builder()
+        .default_width(500)
+        .default_height(290)
+        .child(&widget)
+        .build();
+    window.present();
+    let text = || {
+        let buffer = pane.screen().buffer();
+        let (start, end) = buffer.bounds();
+        buffer.text(&start, &end, false)
+    };
+    wait_for("PTY ready at the allocated grid size", || {
+        pane.grid_matches_allocation() && text().contains("ready")
+    });
+    let (cols, rows) = pane.grid_size();
+    let width = usize::from(cols);
+    let height = usize::from(rows);
+    let head = format!("./{}", "x".repeat(width * 2 - 2));
+    // One hard newline exactly at the margin, then a path wrapping
+    // through that same margin. Its head spans two physical rows.
+    let edge = format!("{:>width$}", "./edge.rs");
+    let data = format!(
+        "\x1b[H\x1b[2Jstart\r\n./visible.rs\r\n\x1b[8m./secret.rs\x1b[0m\r\n{}{edge}\r\n./outside.rs\r\n{head}-tail.rs\r\n{}done",
+        "line\r\n".repeat(height - 4),
+        "more\r\n".repeat(height * 2),
+    );
+    pane.write_input(data.into_bytes()).unwrap();
+    wait_for("history collected", || text().contains("done"));
+    pane.scroll(i64::MIN);
+    wait_for("first history window", || text().starts_with("start"));
+    let snapshot = || capture_screen(&pane).unwrap().ready;
+    // Check the backing buffer really has the extra paragraph in each case.
+    assert_eq!(text().lines().nth(height), Some("./outside.rs"));
+    assert_eq!(
+        snapshot().copy_all().as_deref(),
+        Some("./edge.rs\n./visible.rs")
+    );
+    pane.scroll(3);
+    wait_for("wrapped tail in overscan", || {
+        text().lines().nth(height) == Some("-tail.rs")
+    });
+    assert_eq!(
+        snapshot().copy_all().as_deref(),
+        Some("./outside.rs\n./edge.rs")
+    );
+    pane.scroll(1);
+    wait_for("whole wrapped path visible", || {
+        text().lines().nth(height - 1) == Some("-tail.rs")
+    });
+    assert_eq!(snapshot().copy_at(0), Some(format!("{head}-tail.rs")));
+    pane.stop();
+    window.close();
+}

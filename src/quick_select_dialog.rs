@@ -186,7 +186,13 @@ fn capture_screen(pane: &jterm_gtk_view::TerminalPane<crate::pty::OwnedPty>) -> 
     }
     let buffer = view.buffer();
     let mut snapshot = QuickSelect::new();
-    let cols = usize::from(pane.grid_size().0);
+    let (cols, rows) = pane.grid_size();
+    let cols = usize::from(cols);
+    // The history canvas renders an extra paragraph below the terminal
+    // grid for smooth scrolling. It can belong to the preceding logical
+    // line, so limiting the loop alone would still copy offscreen text.
+    let rows = i32::from(rows).min(buffer.line_count());
+    let overscan = rows < buffer.line_count();
     // A standalone pane exposes a physical-row scrollbar next to its
     // overlay, but not the offscreen wrap flag. At the live edge we cannot
     // certify the first logical line if earlier history exists. A scrolled
@@ -206,10 +212,14 @@ fn capture_screen(pane: &jterm_gtk_view::TerminalPane<crate::pty::OwnedPty>) -> 
     let mut skip_next = false;
     let mut group_start = 0;
     let mut missing_wraps = false;
-    let mut may_observe = !following && !preceding;
-    for row in 0..buffer.line_count() {
+    let mut may_observe = !overscan && !following && !preceding;
+    for row in 0..rows {
         let start = buffer.iter_at_line(row)?;
         if start.ends_line() {
+            if skip_next {
+                lines.truncate(group_start);
+                snapshot.mark_limited();
+            }
             skip_next = false;
             continue;
         }
@@ -256,8 +266,11 @@ fn capture_screen(pane: &jterm_gtk_view::TerminalPane<crate::pty::OwnedPty>) -> 
                 break false;
             }
         };
+        // The head may already contain the offscreen tail. If the bottom
+        // row has no context, its trimmed width cannot prove a hard break.
+        let uncertain_end = overscan && (wraps || context.is_none());
         let uncertain_edge = (row == 0 && preceding && !following)
-            || (row + 1 == buffer.line_count() && following && full);
+            || (row + 1 == rows && (uncertain_end || (following && full)));
         may_observe &= !concealed;
         if concealed || uncertain_edge {
             lines.truncate(group_start);
