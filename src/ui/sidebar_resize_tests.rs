@@ -114,12 +114,8 @@ fn native_sidebar_drags_preserve_requests_and_input_focus() {
     body.append(&rail);
     left.set_hexpand(true);
     body.append(&left);
-    let observer = gtk::DrawingArea::new();
-    observer.set_can_target(false);
     let frame = gtk::Overlay::new();
-    frame.set_child(Some(&body));
-    frame.add_overlay(&observer);
-    frame.set_measure_overlay(&observer, false);
+    let observer = super::observe_before_panes(&frame, &body);
     // Use the same CSD native window family as the app. A plain GtkWindow has
     // no surface inset and would miss surface-to-widget hit-testing mistakes.
     let window = adw::Window::new();
@@ -198,6 +194,12 @@ fn native_sidebar_drags_preserve_requests_and_input_focus() {
     observer.connect_resize(move |_, _, _| update());
     window.present();
     settle();
+    // GTK clamps the initial width on a 1280px Xvfb display. Ensure both
+    // test drags have room before inspecting their saved preferences.
+    if window.width() < 1356 {
+        window.set_default_size(1440, 704);
+        settle();
+    }
     reflow();
     settle();
     let (surface_x, surface_y) = window.surface_transform();
@@ -297,6 +299,12 @@ fn native_sidebar_drags_preserve_requests_and_input_focus() {
         config.borrow().ai_panel_width,
     );
     assert_eq!(saves.get(), 2);
+    // A single jump to a phone-width window used to leave focus on
+    // GtkPaned. The very next key should still reach the editor.
+    window.set_default_size(320, 410);
+    settle();
+    assert!(owns_input());
+    assert_eq!(input.text().as_str(), draft);
     // Leave enough room for a visible minimum-width navigation and the center,
     // but less than the saved navigation width. Smaller windows hide it.
     window.set_default_size(narrow_width, 600);
@@ -308,10 +316,7 @@ fn native_sidebar_drags_preserve_requests_and_input_focus() {
         left.position() < saved.0 as i32,
         "narrow layout must exercise a real clamp"
     );
-    // GtkPaned's automatic child collapse can select its keyboard handle.
-    // Establish the input owner after that separate layout operation, then
-    // verify that the actual no-motion pointer gesture preserves it.
-    focus_input();
+    assert!(owns_input(), "clamping a sidebar preserves keyboard focus");
     drag(&left, 0);
     assert_eq!(
         (

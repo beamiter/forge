@@ -2795,7 +2795,7 @@ pub(crate) fn install(
     body.append(&rail);
     body.append(content);
     let frame = gtk4::Overlay::new();
-    frame.set_child(Some(&body));
+    let observer = super::sidebar_resize::observe_before_panes(&frame, &body);
     frame.set_vexpand(true);
     let changed_ui = Rc::downgrade(ui);
     let reflow_ui = Rc::downgrade(ui);
@@ -2962,13 +2962,6 @@ pub(crate) fn install(
             chrome_for_click.sync(&ui, frame.width(), frame.height());
         }
     });
-    let observer = gtk4::DrawingArea::new();
-    observer.set_can_target(false);
-    observer.set_focusable(false);
-    observer.set_hexpand(true);
-    observer.set_vexpand(true);
-    frame.add_overlay(&observer);
-    frame.set_measure_overlay(&observer, false);
     let ui_for_resize = Rc::downgrade(ui);
     let palette_for_resize = palette.clone();
     let compact_palette_for_resize = compact_palette.clone();

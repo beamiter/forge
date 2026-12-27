@@ -11,6 +11,23 @@ const NAV_MAX: i32 = 800;
 const INSPECTOR_MIN: i32 = token::MIN_INSPECTOR_WIDTH as i32;
 const INSPECTOR_MAX: i32 = token::MAX_INSPECTOR_WIDTH as i32;
 
+pub(super) fn observe_before_panes(
+    frame: &gtk::Overlay,
+    body: &impl IsA<gtk::Widget>,
+) -> gtk::DrawingArea {
+    // Allocate the observer first so collapsing sidebars cannot squeeze
+    // the terminal out of GtkPaned before the new layout takes effect.
+    let observer = gtk::DrawingArea::new();
+    observer.set_can_target(false);
+    observer.set_focusable(false);
+    observer.set_hexpand(true);
+    observer.set_vexpand(true);
+    frame.set_child(Some(&observer));
+    frame.add_overlay(body);
+    frame.set_measure_overlay(body, true);
+    observer
+}
+
 pub(super) fn layout(
     width: f32,
     height: f32,
