@@ -234,6 +234,7 @@ class PageFind:
     """Keep the query in native controls, scoped to one local document."""
 
     LIMIT = 1000
+    MAX_QUERY_CHARS = 1024
 
     def __init__(self, view, add_button, gtk, flags):
         self.view = view
@@ -247,7 +248,9 @@ class PageFind:
         self.bar = gtk.SearchBar(show_close_button=True)
         row = gtk.Box(spacing=6)
         self.bar.add(row)
-        self.entry = gtk.SearchEntry(placeholder_text="Find in page", max_length=1024)
+        # Keep one extra character so GTK cannot turn an overlong paste into
+        # a valid search for just its prefix.
+        self.entry = gtk.SearchEntry(placeholder_text="Find in page", max_length=self.MAX_QUERY_CHARS + 1)
         self.entry.get_accessible().set_name("Find in page")
         self.bar.connect_entry(self.entry)
         row.add(self.entry)
@@ -321,7 +324,13 @@ class PageFind:
         # GtkSearchBar clears its entry on close. Retain the term for F3.
         if self.bar.get_search_mode():
             self.last_query = entry.get_text()
-            self.pending_edit = True
+            self.pending_edit = self.valid_query(self.last_query)
+
+    def valid_query(self, text):
+        if len(text) > self.MAX_QUERY_CHARS:
+            self.matches.set_text(f"Max {self.MAX_QUERY_CHARS} chars")
+            return False
+        return bool(text)
 
     def find(self, back=False, step=True):
         if not self.bar.get_search_mode():
@@ -331,7 +340,9 @@ class PageFind:
         text = self.entry.get_text()
         # The delayed edit signal still refers to committed text, even if
         # the next IME candidate is already being composed.
-        if not text or not self.available or self.view.is_loading() or (step and self.composing):
+        if not self.valid_query(text) or not self.available or self.view.is_loading():
+            return
+        if step and self.composing:
             return
         self.pending_edit = False
         if text == self.active and not step:
@@ -351,7 +362,9 @@ class PageFind:
         # delayed GtkSearchEntry notifications from the previous document.
         self.pending_edit = False
         text = self.entry.get_text()
-        if not text or not self.available or not self.bar.get_search_mode() or self.view.is_loading():
+        if not self.bar.get_search_mode() or not self.valid_query(text):
+            return
+        if not self.available or self.view.is_loading():
             return
         # WebKit replies carry no query id. get_search_text() reports the
         # newest request, even for old results. Allow one outstanding count

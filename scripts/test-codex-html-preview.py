@@ -318,6 +318,39 @@ class HtmlPreview(unittest.TestCase):
         search.counted(finder, 3)
         search.matches.set_text.assert_called_once_with("3 matches")
 
+    def test_find_rejects_overflow_until_edited_even_after_live_reload(self):
+        search = self.page_search()
+        finder, entry = search.finder, search.entry
+        entry.get_text.return_value = "earlier"
+        search.find()
+        finder.search.reset_mock()
+        finder.count_matches.reset_mock()
+
+        term = "章节" * 512
+        entry.get_text.return_value = term + "尾"
+        search.changed(entry)
+        finder.search_finish.assert_called_once_with()
+        search.matches.set_text.assert_called_with("Max 1024 chars")
+        search.find()
+        search.find(back=True)
+        search.case_changed()
+        search.reset()
+        search.loaded()
+        search.counted(finder, 99)  # Late count for the earlier valid term.
+        search.matches.set_text.assert_called_with("Max 1024 chars")
+        finder.search.assert_not_called()
+        finder.search_next.assert_not_called()
+        finder.search_previous.assert_not_called()
+        finder.count_matches.assert_not_called()
+
+        entry.get_text.return_value = term
+        search.changed(entry)
+        search.find()
+        finder.search.assert_called_once_with(term, search.options(), search.LIMIT)
+        finder.count_matches.assert_called_once_with(term, search.options(), search.LIMIT)
+        search.counted(finder, 1)
+        search.matches.set_text.assert_called_with("1 match")
+
     def test_find_recovers_if_f3_is_pressed_while_webkit_is_stopped(self):
         search = self.page_search(match_case=True)
         search.entry.get_text.return_value = "first"
@@ -388,6 +421,15 @@ class HtmlPreview(unittest.TestCase):
                         row = entry.get_parent().get_children()
                         status = next(w for w in row if isinstance(w, Gtk.Label))
                         case = next(w for w in row if isinstance(w, Gtk.ToggleButton))
+                        # Exercise GTK's real entry truncation, including F3
+                        # restoring the rejected term after the bar closes.
+                        entry.set_text("章节" * 512 + "missing suffix")
+                        self.assertEqual(len(entry.get_text()), 1025)
+                        self.assertEqual(status.get_text(), "Max 1024 chars")
+                        key(Gdk.KEY_Escape)
+                        key(Gdk.KEY_F3)
+                        self.assertEqual(status.get_text(), "Max 1024 chars")
+                        self.assertFalse(view.get_find_controller().get_search_text())
                         entry.set_text("absent")
                     elif stage == 1 and count == "No matches":
                         window.get_focus().set_text("章节")
