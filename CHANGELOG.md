@@ -6,6 +6,13 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Press F2 to mark all Quick Select matches across successive filters.
+  Clear the query to copy the combined set, or press Shift+F2 to unmark all rows.
+- Filter Quick Select links by protocol with `scheme:https,wss` or `协议：https、ssh`.
+- Refresh the match count when stepping through a dynamic HTML preview.
+  Rapid navigation still visits each match in order.
+- Preserve keystrokes, selections and explicit Tab navigation during the
+  first frame of the compact command palette.
 - Mark Quick Select rows with Insert or the mouse. Ctrl+Enter copies visible
   marks one per line and Shift+Enter copies them as JSON. With no marks, both
   shortcuts still copy all matches.

@@ -216,12 +216,15 @@ filter, or to both endpoints if no positive line filter is present.
 Host and port filters share a single parse of the URL authority or standalone
 address without network lookups. IP addresses compare by value and DNS wildcards
 require a label boundary. Only explicit ports participate in numeric ranges.
+Scheme filters use the scanner's protocol list and compare only the prefix
+before `://`. A separate bit keeps non-URL rows eligible under exclusions.
 The example menu appends a complete filter or leaves the query untouched if the
 entry lacks space.
 
 The 128-row snapshot uses one bit per original index to track marks across
-filter edits. Both batch formats use the same ordered intersection of visible
-rows and marks. Hidden marks prevent fallback to copying every match. A refresh
+filter edits. F2 adds the current matches to that set. Shift+F2 clears it,
+including hidden rows. Both batch formats use the same ordered intersection
+of visible rows and marks. Hidden marks prevent fallback to copying every match. A refresh
 replaces the snapshot and invalidates callbacks from the previous generation.
 
 The Shell picker bounds history by the grid height. A logical line may
@@ -233,8 +236,10 @@ description.
 The isolated WebKitGTK preview uses the native find controller for page
 search. WebKit count replies carry no query identifier, so the viewer
 keeps one count in flight, discards replies for older revisions and requests
-the newest pending count. Process termination drops outstanding requests
-and pauses search until a new document loads. Navigation to a different
+the newest pending count. Each navigation step advances the revision so that
+scripted changes to the document can update the total. The viewer forwards
+every step to WebKit even when it coalesces counts. Process termination drops
+outstanding requests and pauses search until a new document loads. Navigation to a different
 page clears the local query and resets case sensitivity.
 
 Live coalesces saves during a load into one pending refresh. The debounce timer
