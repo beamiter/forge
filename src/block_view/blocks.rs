@@ -1733,6 +1733,8 @@ pub(crate) struct FinishedBlockPrecomputed {
     pub(crate) document_command: bool,
     #[cfg(forge_shared_terminal)]
     pub(crate) document_output: bool,
+    command_exact: bool,
+    command_truncated: bool,
     pub(crate) output_preview: Option<String>,
     pub(crate) output_rows: Option<i64>,
 }
@@ -2350,7 +2352,12 @@ fn install_card_tooltip(
     let text = text.into();
     widget.update_property(&[gtk4::accessible::Property::Description(&text)]);
     widget.set_has_tooltip(true);
-    widget.connect_query_tooltip(move |_, _, _, _, tooltip| {
+    widget.connect_query_tooltip(move |widget, _, _, _, tooltip| {
+        // A later state change (e.g. folding the output) may give the
+        // widget a native tooltip. Let GTK show that newer text instead.
+        if widget.tooltip_text().is_some() {
+            return false;
+        }
         tooltip.set_text(Some(&text));
         true
     });
@@ -2420,7 +2427,7 @@ impl FinishedBlock {
     }
 
     pub(super) fn from_retained(block: &BlockData, config: &Config, cols: i64) -> Self {
-        let card = Self::new_with_pool(
+        Self::new_with_pool(
             block.id,
             &block.prompt,
             &block.cmd,
@@ -2436,6 +2443,8 @@ impl FinishedBlock {
             block.output.len(),
             None,
             FinishedBlockPrecomputed {
+                command_exact: block.command_exact,
+                command_truncated: block.command_truncated,
                 finished_document: block
                     .finished_document
                     .as_ref()
@@ -2443,9 +2452,7 @@ impl FinishedBlock {
                     .cloned(),
                 ..FinishedBlockPrecomputed::documents(config)
             },
-        );
-        card.set_command_provenance(block.command_exact, block.command_truncated);
-        card
+        )
     }
 
     #[cfg(test)]
@@ -2886,8 +2893,6 @@ impl FinishedBlock {
         // Expand button: kept for the capped-height path. Full-height finished
         // blocks hide it because their viewport already contains every row.
         let expand_btn = gtk4::Button::from_icon_name("view-fullscreen-symbolic");
-        expand_btn.set_tooltip_text(Some("Expand block"));
-        expand_btn.update_property(&[gtk4::accessible::Property::Label("Expand block")]);
         for btn in [
             &copy_cmd_btn,
             &copy_output_btn,
@@ -3354,7 +3359,12 @@ impl FinishedBlock {
 
         // Geometry is finalized on map, so install the handler for every
         // block and let the map callback decide whether expansion is useful.
-        expand_btn.set_visible(uses_output_vte && (long_output));
+        // Document-backed cards never expose this legacy viewport control.
+        if uses_output_vte {
+            expand_btn.set_tooltip_text(Some("Expand block"));
+            expand_btn.update_property(&[gtk4::accessible::Property::Label("Expand block")]);
+        }
+        expand_btn.set_visible(uses_output_vte && long_output);
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(output_vte) = &output_vte {
             let expand_for_btn = expanded.clone();
@@ -3696,23 +3706,20 @@ impl FinishedBlock {
         // had scrolled away from the pointer. Keep a compact, keyboard-focusable
         // summary in the document instead; it both preserves the output's scale
         // and is a large, obvious target to restore it.
-        let summary = collapsed_content_summary(output_rows, has_output, hidden_image_count);
-        let original_preview = Rc::new(
-            precomputed
-                .output_preview
-                .filter(|_| !repaint_collapsed)
-                .unwrap_or_else(|| super::fold_preview::from_output(output)),
-        );
-        let collapsed_summary = gtk4::Button::with_label(&summary);
+        // Restored cards start unfolded. Keep the button for its fold state,
+        // but defer the preview scan, labels and tooltip until a fold or filter
+        // actually needs them. Live commands may already have a cached preview.
+        let original_preview = Rc::new(std::cell::OnceCell::new());
+        if let Some(preview) = precomputed.output_preview.filter(|_| !repaint_collapsed) {
+            let _ = original_preview.set(preview);
+        }
+        let collapsed_summary = gtk4::Button::new();
         collapsed_summary.add_css_class("block-output-summary");
         collapsed_summary.add_css_class("flat");
-        collapsed_summary.set_halign(gtk4::Align::Start);
         collapsed_summary.set_margin_start(BLOCK_GUTTER_PX);
         collapsed_summary.set_margin_end(8);
         collapsed_summary.set_margin_bottom(4);
         collapsed_summary.set_focus_on_click(false);
-        let summary_title = collapsed_summary.label().unwrap_or_default();
-        set_folded_summary(&collapsed_summary, &summary_title, Some(&original_preview));
         collapsed_summary.set_visible(false);
         content.append(&collapsed_summary);
 
@@ -3733,14 +3740,16 @@ impl FinishedBlock {
         if !has_output {
             output_widget.set_visible(false);
         } else {
-            collapse_btn.set_tooltip_text(Some(&format!(
-                "Toggle output ({})",
-                line_count_text(output_rows)
-            )));
+            install_card_tooltip(
+                &collapse_btn,
+                format!("Toggle output ({})", line_count_text(output_rows)),
+            );
         }
         // Header chevron and the inline summary share one folded-state update,
         // so either target consistently restores the same output surface.
         let set_collapsed: Rc<dyn Fn(bool)> = {
+            let original_preview = original_preview.clone();
+            let full_output = full_output.clone();
             let output_widget = output_widget.downgrade();
             let collapsed_summary = collapsed_summary.downgrade();
             let collapse_btn = collapse_btn.downgrade();
@@ -3762,22 +3771,30 @@ impl FinishedBlock {
                 if let Some(ib) = images_box.as_ref().and_then(|ib| ib.upgrade()) {
                     ib.set_visible(!collapsed);
                 }
+                if collapsed && collapsed_summary.child().is_none() {
+                    let preview = original_preview
+                        .get_or_init(|| super::fold_preview::from_output(&full_output.borrow()));
+                    set_folded_summary(
+                        &collapsed_summary,
+                        &collapsed_content_summary(output_rows, has_output, hidden_image_count),
+                        Some(preview),
+                    );
+                }
                 collapsed_summary.set_visible(collapsed);
                 collapse_btn.set_icon_name(if collapsed {
                     "pan-end-symbolic"
                 } else {
                     "pan-down-symbolic"
                 });
-                collapse_btn.set_tooltip_text(Some(if collapsed {
+                let action = if collapsed {
                     "Show output"
                 } else {
                     "Hide output"
-                }));
-                collapse_btn.update_property(&[gtk4::accessible::Property::Label(if collapsed {
-                    "Show output"
-                } else {
-                    "Hide output"
-                })]);
+                };
+                collapse_btn.set_tooltip_text(Some(action));
+                collapse_btn.update_property(&[gtk4::accessible::Property::Label(action)]);
+                // Retire the initial line-count hint alongside its text.
+                collapse_btn.reset_property(gtk4::AccessibleProperty::Description);
             })
         };
         {
@@ -4180,17 +4197,20 @@ impl FinishedBlock {
                                 filter_status.remove_css_class("block-filter-empty");
                                 filter_status.set_visible(false);
                             }
-                            let preview = display_changed.then(|| {
-                                if display_override.is_none() {
-                                    original_preview.as_ref().clone()
-                                } else {
-                                    #[cfg(forge_shared_terminal)]
-                                    if output_archive.is_some() {
-                                        return super::fold_preview::from_plain(shown);
+                            let preview = (display_changed || collapsed_summary.child().is_none())
+                                .then(|| {
+                                    if display_override.is_none() {
+                                        original_preview
+                                            .get_or_init(|| super::fold_preview::from_output(&full))
+                                            .clone()
+                                    } else {
+                                        #[cfg(forge_shared_terminal)]
+                                        if output_archive.is_some() {
+                                            return super::fold_preview::from_plain(shown);
+                                        }
+                                        super::fold_preview::from_output(shown)
                                     }
-                                    super::fold_preview::from_output(shown)
-                                }
-                            });
+                                });
                             set_folded_summary(
                                 &collapsed_summary,
                                 &collapsed_content_summary(
@@ -4413,9 +4433,9 @@ impl FinishedBlock {
             long_output,
             estimated_retained_bytes,
         };
-        // Constructors do not receive provenance. Old/restored records and
-        // direct callers start uncertain until the owner supplies metadata.
-        block.set_command_provenance(false, false);
+        // Restored cards already know their provenance. Direct callers
+        // start uncertain until the owner supplies metadata.
+        block.set_command_provenance(precomputed.command_exact, precomputed.command_truncated);
         if matches!(config.terminal_mode, crate::config::TerminalMode::Block) {
             block.set_developer_layout(exit_code, duration_ms);
         }
@@ -4582,8 +4602,12 @@ impl FinishedBlock {
                 "Best-effort terminal capture. Spacing or wrapping may differ from what the shell ran. Insert the capture to review it before running.",
             )
         };
+        if !self.command_source_notice.has_tooltip() {
+            install_card_tooltip(&self.command_source_notice, detail);
+        } else if self.command_source_notice.text().as_str() != label {
+            update_card_tooltip(&self.command_source_notice, Some(detail));
+        }
         self.command_source_notice.set_text(label);
-        update_card_tooltip(&self.command_source_notice, Some(detail));
         self.command_source_notice.update_property(&[
             gtk4::accessible::Property::Label(label),
             gtk4::accessible::Property::Description(detail),
@@ -7882,6 +7906,7 @@ mod tests {
         // tooltip property, including the dynamically built header.
         for widget in [
             card.more_btn.upcast_ref::<gtk4::Widget>(),
+            card.command_source_notice.upcast_ref(),
             card.context_button.upcast_ref(),
             card.output_scrollbar.upcast_ref(),
             card.review_selection.upcast_ref(),
@@ -8040,6 +8065,8 @@ mod tests {
             output.len(),
             None,
             super::FinishedBlockPrecomputed {
+                command_exact: false,
+                command_truncated: false,
                 finished_document: None,
                 display_projection: None,
                 output_rows: Some(rows),
@@ -9493,5 +9520,14 @@ mod command_reuse_labels_tests {
             card.command_source_notice.text().as_str(),
             "Command report incomplete"
         );
+        assert!(card
+            .command_source_notice
+            .tooltip_text()
+            .is_some_and(|tip| tip.starts_with("The complete command is unavailable")));
+        card.set_command_provenance(false, false);
+        assert!(card
+            .command_source_notice
+            .tooltip_text()
+            .is_some_and(|tip| tip.starts_with("Best-effort terminal capture")));
     }
 }

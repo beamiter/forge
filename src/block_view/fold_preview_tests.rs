@@ -52,6 +52,10 @@ fn folded_preview_tracks_filters_and_preserves_output() {
         .build();
     window.present();
     settle();
+    assert!(
+        block.collapsed_summary.child().is_none(),
+        "unfolded cards defer the preview"
+    );
     block.set_collapsed(true);
     settle();
     let preview = block
@@ -103,14 +107,41 @@ fn folded_preview_tracks_filters_and_preserves_output() {
         None,
         80,
     );
-    let empty_preview = empty
+    assert!(!empty.set_collapsed(true));
+    assert!(empty.collapsed_summary.child().is_none());
+
+    // Filtering can be the first operation on a restored, unfolded card.
+    let filtered = FinishedBlock::new(
+        103,
+        "$ ",
+        "cat example.log",
+        None,
+        output,
+        Some(0),
+        &config,
+        None,
+        None,
+        None,
+        80,
+    );
+    window.set_child(Some(filtered.widget()));
+    settle();
+    (filtered.toggle_filter)();
+    let entry = search_entry(filtered.widget().upcast_ref()).expect("block filter");
+    entry.set_text("keep");
+    settle();
+    assert!(filtered.set_collapsed(true));
+    let preview = filtered
         .collapsed_summary
         .child()
         .unwrap()
         .last_child()
         .and_downcast::<gtk::Label>()
-        .expect("empty preview label");
-    assert!(!empty_preview.get_visible());
+        .unwrap();
+    assert_eq!(preview.text(), "Preview: keep visible match");
+    entry.set_text("");
+    settle();
+    assert_eq!(preview.text(), "Preview: private final�");
     window.close();
     settle();
 }
