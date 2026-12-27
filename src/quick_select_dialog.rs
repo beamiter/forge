@@ -685,6 +685,10 @@ impl Results {
         self.list
             .select_row(self.list.row_at_index(index as i32).as_ref());
         self.update_actions();
+        // A checkbox can select a different row without changing the
+        // viewport size. Follow it even when the adjustment never emits
+        // "changed" (for example after marking a range with Page Down).
+        self.reveal_after_layout();
     }
 
     fn toggle_selected(&self) {
