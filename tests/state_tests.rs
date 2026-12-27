@@ -510,6 +510,8 @@ fn saved_window_cli_lists_metadata_without_a_display_or_a_restore() {
         vec!["--restore-tab=1"],
         vec!["--restore-window=1-2-3", "--restore-tab", "0"],
         vec!["--inspect-window", "1-2-3", "--restore-tab=1"],
+        vec!["--inspect-window", "1-2-3", "--layouts"],
+        vec!["--json", "--list-windows", "--layouts"],
     ] {
         assert_eq!(run(&args).status.code(), Some(2));
     }
@@ -569,15 +571,32 @@ fn saved_window_cli_lists_metadata_without_a_display_or_a_restore() {
     );
     assert_eq!(fs::read_to_string(&source).unwrap(), nested);
 
+    let with_layouts = || {
+        let result = run(&["--layouts", "--inspect-window=1-2-3", "--json"]);
+        assert!(result.stderr.is_empty(), "{result:?}");
+        let json = serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap();
+        (result.status.code(), json)
+    };
+    let mut expected = report;
+    expected["window"]["layouts"] = serde_json::json!([
+        "pane", {"columns":["pane", {"rows":["pane", "pane"]}]}
+    ]);
+    assert_eq!(with_layouts(), (Some(0), expected));
+    assert_eq!(fs::read_to_string(&source).unwrap(), nested);
+
     fs::write(&source, "current_page=0").unwrap();
     let (rc, report) = inspect("1-2-3");
     assert_eq!(rc, Some(1));
     assert_eq!(report["window"]["restorable"], false);
+    let mut expected = report;
+    expected["window"]["layouts"] = serde_json::json!([]);
+    assert_eq!(with_layouts(), (Some(1), expected));
     fs::write(&source, [0xff]).unwrap();
     let (rc, report) = inspect("1-2-3");
     assert_eq!(rc, Some(1));
     assert!(report["window"].is_null());
     assert!(report["error"].is_string());
+    assert_eq!(with_layouts(), (Some(1), report));
     assert_eq!(fs::read(&source).unwrap(), [0xff]);
     assert_eq!(fs::read_dir(&windows).unwrap().count(), 2);
     fs::write(&source, private).unwrap();

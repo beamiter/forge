@@ -1930,7 +1930,8 @@ fn window_revision(id: &SavedWindowId, metadata: &fs::Metadata) -> String {
 
 /// Geometry only. Leaves never carry terminal data, and absolute divider
 /// positions have no useful scale without the old window's allocation.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum PaneShape {
     Pane,
     Columns(Box<[Self; 2]>),

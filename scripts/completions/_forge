@@ -17,6 +17,10 @@ _forge_window_ids()
 
 _forge()
 {
+  local -a layouts
+  if (( ${words[(I)--json]} && ${words[(I)--inspect-window(|=*)]} )); then
+    layouts=('--layouts[include anonymous pane trees in JSON]')
+  fi
   _arguments -s -S \
     '(-h --help)'{-h,--help}'[show command help]' \
     '(-V --version)'{-V,--version}'[show version]' \
@@ -30,6 +34,7 @@ _forge()
     '--safe-mode[use isolated VTE defaults without persistence]' \
     '--list-windows[list saved windows by ID]' \
     '--inspect-window=[inspect saved tabs and panes without restoring]:window ID:_forge_window_ids' \
+    "${layouts[@]}" \
     '--restore-window=[restore a saved window]:window ID:_forge_window_ids' \
     '--restore-tab=[start on a tab of the restored window]:tab number:_numbers -l 1' \
     '--doctor[run headless environment diagnostics]' \

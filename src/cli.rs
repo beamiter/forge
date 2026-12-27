@@ -36,6 +36,12 @@ enum WindowListFormat {
     Ids,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InspectionFormat {
+    Human,
+    Json { layouts: bool },
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LaunchOptions {
     pub(crate) working_directory: Option<PathBuf>,
@@ -66,7 +72,7 @@ enum EarlyCommand {
     CheckConfig(Option<PathBuf>, ReportFormat),
     Doctor(ReportFormat),
     ListWindows(WindowListFormat),
-    InspectWindow(crate::state::SavedWindowId, ReportFormat),
+    InspectWindow(crate::state::SavedWindowId, InspectionFormat),
     RestoreConfigBackup,
     ConfigPath,
     InitConfig,
@@ -115,8 +121,9 @@ Utilities:
       --list-windows [--json | --ids]
                               List saved windows, newest first
                               Use --ids for one window ID per line
-      --inspect-window ID [--json]
+      --inspect-window ID [--json [--layouts]]
                               Check saved tabs and panes without restoring
+                              Add --layouts for anonymous split trees in JSON
       --check-config [PATH] [--json]
                               Validate syntax, values, and keybindings
       --restore-config-backup Restore the newest valid rotating config backup
@@ -208,6 +215,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
         return Ok(parsed);
     }
     let mut report_json = false;
+    let mut layouts = false;
     let mut ids_only = false;
     let mut index = 0;
 
@@ -250,7 +258,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
                     if key == "--inspect-window" {
                         set_command(
                             &mut parsed,
-                            EarlyCommand::InspectWindow(id, ReportFormat::Human),
+                            EarlyCommand::InspectWindow(id, InspectionFormat::Human),
                         )?;
                     } else if parsed.launch.restore_window.replace(id).is_some() {
                         return Err("only one saved window can be selected".into());
@@ -266,6 +274,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
             "--init-config" => set_command(&mut parsed, EarlyCommand::InitConfig)?,
             "--print-default-config" => set_command(&mut parsed, EarlyCommand::PrintDefaultConfig)?,
             "--json" => report_json = true,
+            "--layouts" => layouts = true,
             "--ids" => ids_only = true,
             "-c" | "--config" => {
                 index += 1;
@@ -420,6 +429,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
         }
     }
 
+    if layouts && !(report_json && matches!(parsed.command, Some(EarlyCommand::InspectWindow(..))))
+    {
+        return Err("--layouts requires --inspect-window ID --json".into());
+    }
     if ids_only {
         if report_json {
             return Err("--ids and --json cannot be combined".into());
@@ -435,9 +448,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
             Some(EarlyCommand::ListWindows(_)) => {
                 Some(EarlyCommand::ListWindows(WindowListFormat::Json))
             }
-            Some(EarlyCommand::InspectWindow(id, _)) => {
-                Some(EarlyCommand::InspectWindow(id, ReportFormat::Json))
-            }
+            Some(EarlyCommand::InspectWindow(id, _)) => Some(EarlyCommand::InspectWindow(
+                id,
+                InspectionFormat::Json { layouts },
+            )),
             Some(EarlyCommand::CheckConfig(path, _)) => {
                 Some(EarlyCommand::CheckConfig(path, ReportFormat::Json))
             }
@@ -849,14 +863,14 @@ fn list_windows(format: WindowListFormat) -> bool {
     true
 }
 
-fn inspect_window(id: &crate::state::SavedWindowId, format: ReportFormat) -> bool {
+fn inspect_window(id: &crate::state::SavedWindowId, format: InspectionFormat) -> bool {
     let report = match crate::state::inspect_saved_window(id) {
         Ok(report) => report,
         Err(error) => {
             // Bounded read errors can contain the full storage path. Keep
             // both command-line formats free of paths and payload contents.
             let reason = error.kind().to_string();
-            if format == ReportFormat::Json {
+            if matches!(format, InspectionFormat::Json { .. }) {
                 println!(
                     "{}",
                     serde_json::json!({"id":id, "window":null, "error":reason})
@@ -870,8 +884,14 @@ fn inspect_window(id: &crate::state::SavedWindowId, format: ReportFormat) -> boo
             return false;
         }
     };
-    if format == ReportFormat::Json {
-        println!("{}", serde_json::json!({"id":id, "window":report}));
+    if let InspectionFormat::Json { layouts } = format {
+        let mut response = serde_json::json!({"id":id, "window":report});
+        if layouts {
+            // Use only the already validated anonymous shapes in surviving
+            // tab order. The ordinary JSON report remains counts-only.
+            response["window"]["layouts"] = serde_json::json!(report.tabs);
+        }
+        println!("{response}");
     } else {
         let panes: usize = report.tabs.iter().map(crate::state::PaneShape::count).sum();
         println!(
@@ -1858,6 +1878,7 @@ mod tests {
             assert!(script.contains("inspect-window"));
             assert!(script.contains("restore-window"));
             assert!(script.contains("restore-tab"));
+            assert!(script.contains("layouts"));
             assert!(script.contains("generate-completion"));
             assert!(script.contains("--terminal") || script.contains("-l terminal"));
             assert!(script.ends_with('\n'));
@@ -1876,7 +1897,7 @@ mod tests {
                 parsed.command,
                 Some(EarlyCommand::InspectWindow(
                     crate::state::SavedWindowId::parse("12-34").unwrap(),
-                    ReportFormat::Json
+                    InspectionFormat::Json { layouts: false }
                 ))
             );
         }
@@ -1889,6 +1910,36 @@ mod tests {
             vec!["--inspect-window", "12-34", "--safe-mode"],
             vec!["--list-windows", "--inspect-window=12-34"],
             vec!["--inspect-window", "12-34", "--execute", "true"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn layout_trees_require_an_explicit_json_inspection() {
+        for args in [
+            vec!["--layouts", "--json", "--inspect-window=1-2"],
+            vec!["--inspect-window", "1-2", "--json", "--layouts"],
+        ] {
+            let parsed = parse(&args).unwrap();
+            assert_eq!(parsed.launch, LaunchOptions::default());
+            assert!(matches!(
+                parsed.command,
+                Some(EarlyCommand::InspectWindow(
+                    _,
+                    InspectionFormat::Json { layouts: true }
+                ))
+            ));
+        }
+        for args in [
+            vec!["--layouts"],
+            vec!["--layouts", "--json"],
+            vec!["--inspect-window=1-2", "--layouts"],
+            vec!["--restore-window=1-2", "--json", "--layouts"],
+            vec!["--inspect-window=1-2", "--json", "--layouts", "--ids"],
+            vec!["--doctor", "--json", "--layouts"],
+            vec!["--list-windows", "--json", "--layouts"],
+            vec!["--check-config", "--json", "--layouts"],
         ] {
             assert!(parse(&args).is_err(), "{args:?}");
         }

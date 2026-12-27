@@ -12,13 +12,15 @@ _forge()
         return
     fi
 
-    local formats="--ids --json" child=0 i word
+    local formats="--ids --json" child=0 inspect=0 json=0 layouts="" i word
     for (( i=1; i<COMP_CWORD; ++i )); do
         # Readline can retain quotes in COMP_WORDS. Never evaluate them.
         word="${COMP_WORDS[i]//[\"\'\\]/}"
         case "$word" in
             --|-e|--execute) child=1; break ;;
-            --ids|--json) formats="" ;;
+            --inspect-window|--inspect-window=*) inspect=1 ;;
+            --json) formats=""; json=1 ;;
+            --ids) formats="" ;;
         esac
     done
 
@@ -102,11 +104,14 @@ _forge()
             ;;
     esac
 
+    if (( inspect && json && !child )); then
+        layouts="--layouts"
+    fi
     local options="
         -h --help -V --version
         -c --config -d --working-directory -e --execute
         --mode --no-restore --safe-mode --ide --terminal
-        --list-windows $formats --inspect-window --restore-window --restore-tab --doctor --check-config --restore-config-backup
+        --list-windows $formats --inspect-window $layouts --restore-window --restore-tab --doctor --check-config --restore-config-backup
         --config-path --init-config --print-default-config
         --shell-integration --generate-completion --completion
     "
