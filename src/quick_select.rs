@@ -75,6 +75,7 @@ enum FilterError {
     Extension,
     Filename,
     Directory,
+    DirectoryPath,
     Line,
     Column,
 }
@@ -410,9 +411,20 @@ struct FileParts {
     name: std::ops::Range<usize>,
     span: Option<SourceSpan>,
     directory: Option<String>,
+    parent: Option<Box<str>>,
 }
 
 impl FileParts {
+    // Filename filters also ignore certain malformed suffixes. Only a
+    // validated location authorizes stripping one for path operations.
+    fn path<'a>(&self, value: &'a str) -> &'a str {
+        if self.span.is_some() {
+            &value[..self.name.end]
+        } else {
+            value
+        }
+    }
+
     fn matches_position(&self, lines: &[PositionGroup], columns: &[PositionGroup]) -> bool {
         let matches_lines = |span: Option<LineRange>| {
             lines
@@ -494,7 +506,7 @@ fn file_parts(kind: &str, value: &str) -> FileParts {
     FileParts {
         name: start..start + name.len(),
         span,
-        directory: None,
+        ..FileParts::default()
     }
 }
 
@@ -570,6 +582,73 @@ fn directory_pattern(pattern: &str) -> Option<String> {
         return None;
     }
     Some(format!("/{}/", pattern.replace('\\', "/")))
+}
+
+// Unlike dir:, these compare the complete parent from Copy directories.
+// Keep roots distinct and leave literal "." and ".." components untouched.
+fn directory_path(pattern: &str) -> Option<String> {
+    let mut path = pattern.replace('\\', "/");
+    if path == "/" || matches!(path.as_bytes(), [b'a'..=b'z', b':', b'/']) {
+        return Some(path);
+    }
+    if path.ends_with('/') {
+        path.pop();
+    }
+    let components = if let Some(unc) = path.strip_prefix("//") {
+        let (host, _) = unc.split_once('/')?;
+        if matches!(host, "." | "..") || host.contains([':', ' ']) {
+            return None;
+        }
+        unc
+    } else {
+        path.strip_prefix('/').unwrap_or(&path)
+    };
+    if path.contains(['*', '?'])
+        || components.split('/').any(str::is_empty)
+        || matches!(path.as_bytes(), [b'a'..=b'z', b':', ..] if !path[2..].starts_with('/'))
+    {
+        return None;
+    }
+    Some(path)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DirectoryScope {
+    Segment,
+    Parent,
+    Tree,
+}
+
+impl DirectoryScope {
+    fn matches(self, key: &str, file: &mut FileParts, kind: &str, value: &str) -> bool {
+        if self == Self::Segment {
+            return file
+                .directory
+                .get_or_insert_with(|| directory_key(kind, &value[..file.name.start]))
+                .contains(key);
+        }
+        if kind != "Path" {
+            return false;
+        }
+        let path = file.path(value);
+        let parent: &str = file.parent.get_or_insert_with(|| {
+            parent_directory(path)
+                .unwrap_or_default()
+                .replace('\\', "/")
+                .into_boxed_str()
+        });
+        if self == Self::Parent {
+            return parent == key;
+        }
+        // A tree rooted at "/" excludes UNC paths. Drive roots already
+        // include the separator, other prefixes must end at a component.
+        if key == "/" {
+            return parent.starts_with('/') && !parent.starts_with("//");
+        }
+        parent
+            .strip_prefix(key)
+            .is_some_and(|tail| tail.is_empty() || key.ends_with('/') || tail.starts_with('/'))
+    }
 }
 
 // The parent slice stops before the filename. Strip network authorities
@@ -979,12 +1058,17 @@ impl QuickSelect {
                 ports.push(group);
                 continue;
             }
-            let directory = matches!(field, "dir" | "目录");
-            if directory || matches!(field, "name" | "文件名") {
-                let error = if directory {
-                    FilterError::Directory
-                } else {
-                    FilterError::Filename
+            let directory = match field {
+                "dir" | "目录" => Some(DirectoryScope::Segment),
+                "parent" | "父目录" => Some(DirectoryScope::Parent),
+                "tree" | "目录树" => Some(DirectoryScope::Tree),
+                _ => None,
+            };
+            if directory.is_some() || matches!(field, "name" | "文件名") {
+                let error = match directory {
+                    Some(DirectoryScope::Segment) => FilterError::Directory,
+                    Some(_) => FilterError::DirectoryPath,
+                    None => FilterError::Filename,
                 };
                 let pattern = if list.starts_with(['"', '“', '「', '『']) {
                     let Some((pattern, tail)) = quoted_term(&input[token.len() - list.len()..])
@@ -1002,12 +1086,16 @@ impl QuickSelect {
                     self.error = Some(error);
                     return;
                 }
-                if directory {
-                    let Some(key) = directory_pattern(pattern) else {
+                if let Some(scope) = directory {
+                    let key = match scope {
+                        DirectoryScope::Segment => directory_pattern(pattern),
+                        DirectoryScope::Parent | DirectoryScope::Tree => directory_path(pattern),
+                    };
+                    let Some(key) = key else {
                         self.error = Some(error);
                         return;
                     };
-                    directories.push((key, exclude));
+                    directories.push((scope, key, exclude));
                 } else if pattern.contains(['/', '\\', '?']) {
                     self.error = Some(error);
                     return;
@@ -1125,16 +1213,10 @@ impl QuickSelect {
                     {
                         return None;
                     }
-                    if !directories.is_empty() {
-                        let path = file.directory.get_or_insert_with(|| {
-                            directory_key(item.kind, &value[..file.name.start])
-                        });
-                        if directories
-                            .iter()
-                            .any(|(key, exclude)| path.contains(key) == *exclude)
-                        {
-                            return None;
-                        }
+                    if directories.iter().any(|(scope, key, exclude)| {
+                        scope.matches(key, file, item.kind, value) == *exclude
+                    }) {
+                        return None;
                     }
                 }
                 (words.iter().all(|word| item.search.contains(*word))
@@ -1299,6 +1381,7 @@ impl QuickSelect {
             FilterError::Line => Some("Invalid line"),
             FilterError::Column => Some("Invalid column"),
             FilterError::Directory => Some("Invalid directory"),
+            FilterError::DirectoryPath => Some("Invalid directory path"),
             FilterError::Filename => Some("Invalid filename"),
             FilterError::Type => Some("Invalid type"),
             FilterError::Source => Some("Invalid source"),
@@ -1321,6 +1404,7 @@ impl QuickSelect {
             FilterError::Line => Some("Try line:7,12-20 or -行号：8-10"),
             FilterError::Column => Some("Try col:3,8-12 or -列号：2"),
             FilterError::Directory => Some("Try dir:src/ui or -目录：“生成 文件”"),
+            FilterError::DirectoryPath => Some("Try parent:src or tree:./src -tree:./src/build"),
             FilterError::Filename => {
                 Some("Try name:main.rs or -文件名：*.test.* · Only * is a wildcard")
             }
@@ -1378,13 +1462,7 @@ impl QuickSelect {
             }
             let value = item.value.as_ref();
             let file = file_parts(item.kind, value);
-            // Filename filters also ignore certain malformed suffixes.
-            // Only a validated location authorizes removing one here.
-            let path = if file.span.is_some() {
-                &value[..file.name.end]
-            } else {
-                value
-            };
+            let path = file.path(value);
             seen.insert(path).then_some(path)
         })
     }
@@ -2406,6 +2484,99 @@ mod tests {
     }
 
     #[test]
+    fn parent_and_tree_filters_use_the_whole_explicit_path_and_component_boundaries() {
+        let mut picker = QuickSelect::new();
+        let values = [
+            "src/a.rs:7:2",
+            "src/ui/B.rs#L8",
+            "src/UI-old/c.rs:9",
+            "src-old/d.rs",
+            "./src/e.rs",
+            "/src/f.rs",
+            "/root.rs",
+            "https://example.org/src/g.rs#L7",
+            "README.md#L1",
+            "./src/",
+            "src/ui/sub/h.rs:8",
+        ];
+        picker.scan(&values[..10].join(" "));
+        picker.scan_archive(values[10], std::iter::empty());
+        assert_eq!(picker.copy_all(), Some(values.join("\n")));
+        for (query, indices) in [
+            ("Parent:SrC/ line:7 col:2", &[0][..]),
+            ("tree:src", &[0, 1, 2, 10]),
+            ("目录树：src -父目录：src -tree:src/ui", &[2]),
+            (r"Tree:src\ui -parent:src/ui/", &[10]),
+            ("tree:src dir:ui -source:history", &[1]),
+            ("parent:./src", &[4]),
+            ("tree:.", &[4]),
+            ("tree:/", &[5, 6]),
+            ("父目录：/", &[6]),
+            ("tree:src -tree:src", &[]),
+            ("-tree:src", &[3, 4, 5, 6, 7, 8, 9]),
+            ("-parent:src type:url dir:src", &[7]),
+        ] {
+            picker.filter(query);
+            assert_eq!(picker.filter_error(), None, "{query}");
+            assert_eq!(
+                picker.results().map(|(id, _)| id).collect::<Vec<_>>(),
+                indices,
+                "{query}"
+            );
+        }
+        picker.filter("tree:src -parent:src");
+        picker.mark_matches();
+        picker.filter("parent:src");
+        assert_eq!(picker.copy_paths(), None);
+        assert_eq!(picker.copy_directories(), None);
+        picker.filter("parent:src/ui");
+        assert_eq!(picker.copy_paths().as_deref(), Some("src/ui/B.rs"));
+        picker.filter_marked();
+        assert_eq!(
+            picker.copy_directories().as_deref(),
+            Some("src/ui\nsrc/UI-old\nsrc/ui/sub")
+        );
+    }
+
+    #[test]
+    fn parent_and_tree_filters_preserve_roots_unc_hosts_and_artifact_paths() {
+        let mut picker = QuickSelect::new();
+        picker.scan(r#"C:\a.cs:2 "C:\My Project/src\case.cs(8,2)" D:/other.cs"#);
+        picker.scan(
+            r#"\\host\share\a.rs \\host\share\lib\b.rs \\host\share-old\c.rs \\other\share\d.rs"#,
+        );
+        picker.scan("sandbox:/mnt/data/图%20表/file.rs#ref/fragment /mnt/data/file.rs:1");
+        picker.scan("「./İtem/年度 报告/表.csv:8」");
+        assert_eq!(picker.len(), 10);
+        for (query, indices) in [
+            (r"parent:C:\", &[0][..]),
+            ("tree:c:/", &[0, 1]),
+            (r#"parent:"c:/My Project\src" col:2"#, &[1]),
+            (r"父目录：\\HOST\share\", &[3]),
+            ("tree://host/share", &[3, 4]),
+            ("tree:/", &[8]),
+            ("parent:sandbox:/mnt/data/图%20表", &[7]),
+            (
+                "目录树：sandbox:/mnt/data -tree:sandbox:/mnt/data/图%20表/file.rs#ref",
+                &[7],
+            ),
+            ("父目录：「./i\u{307}tem/年度 报告」 line:8", &[9]),
+        ] {
+            picker.filter(query);
+            assert_eq!(picker.filter_error(), None, "{query}");
+            assert_eq!(
+                picker.results().map(|(id, _)| id).collect::<Vec<_>>(),
+                indices,
+                "{query}"
+            );
+        }
+        assert_eq!(
+            picker.copy_directories().as_deref(),
+            Some("./İtem/年度 报告")
+        );
+    }
+
+    #[test]
     fn column_filters_require_explicit_valid_coordinates() {
         let mut picker = QuickSelect::new();
         picker.scan(concat!(
@@ -2543,6 +2714,24 @@ mod tests {
                 ][..],
             ),
             (
+                "Invalid directory path",
+                &[
+                    "parent:",
+                    "-目录树：",
+                    "-父目录：“未配对",
+                    "tree:\"src\"tail",
+                    "-tree:src/*",
+                    "parent:src?",
+                    "tree:/src//ui",
+                    "parent:src//",
+                    "-tree://",
+                    r"parent:\\host",
+                    "-parent:C:",
+                    "tree:C:relative",
+                    "-tree:https://host/src",
+                ],
+            ),
+            (
                 "Invalid column",
                 &[
                     "col:",
@@ -2564,6 +2753,8 @@ mod tests {
                 assert_eq!(picker.copy_at(0), None);
                 assert_eq!(picker.copy_json(), None);
                 assert_eq!(picker.copy_all(), None);
+                assert_eq!(picker.copy_paths(), None);
+                assert_eq!(picker.copy_directories(), None);
             }
         }
         picker.filter("dir:src col:2");

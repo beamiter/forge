@@ -785,7 +785,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     );
     query.set_icon_tooltip_text(
         gtk::EntryIconPosition::Primary,
-        Some("Combine filters, for example:\nsource:history type:path -dir:target\ndir:src/ui name:*.rs line:7-20 col:3\n-\"generated\" excludes values containing that text"),
+        Some("Combine filters, for example:\nsource:history type:path -dir:target\ndir:src/ui name:*.rs line:7-20 col:3\nparent:src for direct files, tree:src to include subdirectories\n-\"generated\" excludes values containing that text"),
     );
     query.set_icon_from_icon_name(
         gtk::EntryIconPosition::Secondary,

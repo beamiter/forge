@@ -9,6 +9,8 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("Host", "host:example.org"),
     ("Port", "port:443"),
     ("Directory", "dir:src"),
+    ("Parent directory", "parent:src"),
+    ("Directory tree", "tree:src"),
     ("File name", "name:main.rs"),
     ("Extension", "ext:rs,md"),
     ("Line range", "line:7-20"),

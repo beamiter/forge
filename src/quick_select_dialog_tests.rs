@@ -249,6 +249,8 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     for invalid in [
         "dir:历史 -col:2-",
         "col:9876 -目录：",
+        "tree:./历史 -parent:",
+        "-目录树：./历史//中文项目",
         "-port:443,65536",
         "-scheme:https,unknown",
     ] {
@@ -628,6 +630,19 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
 
     // Always append a complete token. Select only its editable value,
     // using character offsets even when the existing query is non-ASCII.
+    for (title, field) in [("Parent directory", "parent"), ("Directory tree", "tree")] {
+        query.set_text("来源：历史");
+        add_filter(title);
+        let prefix = format!("来源：历史 {field}:");
+        assert_eq!(query.text(), format!("{prefix}src"));
+        let start = prefix.chars().count() as i32;
+        assert_eq!(query.selection_bounds(), Some((start, start + 3)));
+        query.set_text(&format!("{prefix}./历史/中文项目"));
+        assert_eq!(copy.is_sensitive(), field == "tree");
+    }
+    query.set_text("父目录：./历史/中文项目/very-long-directory");
+    assert_visible(40);
+    assert!(copy.is_sensitive());
     query.set_text("类型：网址");
     add_filter("Exclude text");
     assert_eq!(query.text(), "类型：网址 -\"generated\"");
@@ -729,10 +744,12 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
 
     // Both projections share the real clipboard submission and dismissal path.
     let paths = "./one.rs\n./two.rs\nsrc/three.rs";
-    for (action, expected) in [
-        (None, paths),
-        (Some("Copy paths"), paths),
-        (Some("Copy directories"), ".\nsrc"),
+    for (action, filter, expected) in [
+        (None, "", paths),
+        (Some("Copy paths"), "", paths),
+        (Some("Copy directories"), "", ".\nsrc"),
+        (Some("Copy paths"), "parent:src", "src/three.rs"),
+        (Some("Copy directories"), "tree:.", "."),
     ] {
         let mut picker = QuickSelect::new();
         picker
@@ -769,6 +786,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             wait_for("path menu and entry ready", || {
                 menu.is_mapped() && menu.width() > 0 && entry.is_mapped() && entry.width() > 0
             });
+            entry.set_text(filter);
             menu.popup();
             let popup = menu.popover().unwrap();
             let button = menu_item(&popup, name);
@@ -776,14 +794,19 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 button.is_mapped() && button.width() > 0
             });
             assert!(button.is_sensitive());
+            let (path_count, directory_count) = match filter {
+                "parent:src" => ("1 unique path", "1 unique parent directory"),
+                "tree:." => ("2 unique paths", "1 unique parent directory"),
+                _ => ("3 unique paths", "2 unique parent directories"),
+            };
             assert!(menu_item(&popup, "Copy paths")
                 .tooltip_text()
                 .unwrap()
-                .contains("3 unique paths"));
+                .contains(path_count));
             assert!(menu_item(&popup, "Copy directories")
                 .tooltip_text()
                 .unwrap()
-                .contains("2 unique parent directories"));
+                .contains(directory_count));
             button.emit_clicked();
         } else {
             press(
