@@ -2553,6 +2553,15 @@ impl DeletedBlock {
     }
 }
 
+/// Deleted card i comes after gaps[i] live cards and i earlier deletions.
+/// Retiring a prefix leaves the remaining gaps relative to the same live list.
+fn deleted_in_prefix(gaps: &[usize], prefix: usize) -> usize {
+    gaps.iter()
+        .enumerate()
+        .take_while(|&(index, &gap)| index + gap < prefix)
+        .count()
+}
+
 /// Apply the same insertion plan to the widget and history collections
 /// without repeatedly shifting the suffix for each restored card.
 fn merge_deleted<T>(
@@ -21764,18 +21773,20 @@ impl TermView {
             &restored,
             self.finished_blocks.borrow().iter().map(|card| card.id),
         );
-        // If a full window of newer commands follows the last deletion,
-        // even the newest restored card would be immediately evicted.
-        let newer = self.finished_blocks.borrow().len() - gaps[restored.len() - 1];
-        if newer >= max_blocks.max(1) {
+        // Skip cards outside the count limit before constructing any GTK
+        // widgets. Keep the full stash intact until the byte check succeeds.
+        let merged_len = self.finished_blocks.borrow().len() + restored.len();
+        let count_skip = deleted_in_prefix(&gaps, merged_len.saturating_sub(max_blocks.max(1)));
+        let gaps = &gaps[count_skip..];
+        if gaps.is_empty() {
             self.stash_removed_blocks(RemovedBlocks::Deleted(restored));
             return UndoClearResult::AtCapacity;
         }
 
         let fallback_cols = self.active.borrow().grid_cols() as i64;
-        let cards: Vec<_> = {
+        let mut cards: Vec<_> = {
             let config = self.config.borrow();
-            restored
+            restored[count_skip..]
                 .iter_mut()
                 .map(|deleted| {
                     self.rebuild_retained_card(&mut deleted.block, &config, fallback_cols)
@@ -21788,26 +21799,28 @@ impl TermView {
         let candidates = merge_deleted(
             self.finished_blocks.borrow().iter().map(cost),
             cards.iter().map(cost).collect(),
-            &gaps,
+            gaps,
         );
         let retention_plan = completed_block_retention_plan(
             &candidates,
             max_blocks,
             MAX_COMPLETED_BLOCK_RETAINED_BYTES,
         );
-        let retained = gaps
-            .iter()
-            .enumerate()
-            .filter(|(index, gap)| *index + **gap >= retention_plan.evict_prefix)
-            .count();
+        let byte_skip = deleted_in_prefix(gaps, retention_plan.evict_prefix);
+        let gaps = &gaps[byte_skip..];
+        let retained = gaps.len();
         if retained == 0 {
             self.stash_removed_blocks(RemovedBlocks::Deleted(restored));
             return UndoClearResult::AtCapacity;
         }
 
+        // Only the live part of the retired prefix needs unmounting. Never
+        // insert a card just to remove it during this same operation.
+        cards.drain(..byte_skip);
+        let live_evictions = retention_plan.evict_prefix - byte_skip;
         // Invalidate index-based search metadata before any structural change.
         self.clear_find();
-        for (finished, &gap) in cards.iter().zip(&gaps) {
+        for (finished, &gap) in cards.iter().zip(gaps) {
             let sibling = self
                 .finished_blocks
                 .borrow()
@@ -21824,22 +21837,26 @@ impl TermView {
                 .widget()
                 .insert_before(&self.block_list, Some(&sibling));
         }
-        let data = restored.into_iter().map(|deleted| deleted.block).collect();
+        let data = restored
+            .into_iter()
+            .skip(count_skip + byte_skip)
+            .map(|deleted| deleted.block)
+            .collect();
         {
             let mut finished = self.finished_blocks.borrow_mut();
-            *finished = merge_deleted(finished.drain(..), cards, &gaps);
+            *finished = merge_deleted(finished.drain(..), cards, gaps);
         }
         mutate_block_data_and_redraw(
             &self.block_data,
             self.failure_marker_redraw.as_ref(),
-            |blocks| *blocks = merge_deleted(blocks.drain(..), data, &gaps).into(),
+            |blocks| *blocks = merge_deleted(blocks.drain(..), data, gaps).into(),
         );
 
         // Restoring can push the pane back over its budget; evict from the
         // oldest end exactly as a new block would.
         log_completed_block_retention("restoring deleted blocks", retention_plan);
         evict_finished_block_prefix(
-            retention_plan.evict_prefix,
+            live_evictions,
             &self.finished_blocks,
             &self.block_data,
             &self.block_list,
@@ -24532,6 +24549,30 @@ mod tests {
         );
         let actual: Vec<_> = restored.iter().map(|b| (b.id, b.output.as_ptr())).collect();
         assert_eq!(actual, before);
+    }
+
+    #[test]
+    fn undo_skips_retired_deletions_without_shifting_live_gaps() {
+        // Both limits can cut through an adjacent pair or a live range.
+        // Applying them before insertion must keep the same suffix as
+        // merging every card first, even when both drop deleted cards.
+        let live = [20, 50, 70];
+        let removed = [10, 30, 40, 60];
+        let gaps = [0, 1, 1, 2];
+        let document = [10, 20, 30, 40, 50, 60, 70];
+        for count_cut in 0..=document.len() {
+            let skipped = super::deleted_in_prefix(&gaps, count_cut);
+            for final_cut in count_cut..=document.len() {
+                let retired = super::deleted_in_prefix(&gaps[skipped..], final_cut - skipped);
+                let first = skipped + retired;
+                let merged = super::merge_deleted(
+                    live.into_iter(),
+                    removed[first..].to_vec(),
+                    &gaps[first..],
+                );
+                assert_eq!(merged[final_cut - first..], document[final_cut..]);
+            }
+        }
     }
 
     #[test]

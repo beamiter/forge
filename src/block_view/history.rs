@@ -1658,16 +1658,16 @@ fn read_history_snapshot_reserved(
 }
 
 /// Return only the newest loaded blocks that still fit before commands which
-/// completed while the background read was in flight. Live commands always
-/// win; a delayed restore must never erase or reorder them.
+/// completed while the background read was in flight. Borrow the result
+/// until the byte limit has also been applied, before cloning any outputs.
 fn loaded_prefix_for_live(
     loaded: &[BlockData],
     live_len: usize,
     max_blocks: usize,
-) -> Vec<BlockData> {
+) -> &[BlockData] {
     let available = max_blocks.saturating_sub(live_len);
     let start = loaded.len().saturating_sub(available);
-    loaded[start..].to_vec()
+    &loaded[start..]
 }
 
 // Snapshot admission counts bytes to clone. The load and save queues
@@ -2535,19 +2535,19 @@ impl TermView {
     fn apply_loaded_history(&self, loaded: &LoadedHistory) {
         let max_blocks = self.config.borrow().max_visible_blocks as usize;
         let live_len = self.block_data.borrow().len();
-        let mut restored = loaded_prefix_for_live(loaded.blocks.as_ref(), live_len, max_blocks);
-        if restored.is_empty() {
+        let candidates = loaded_prefix_for_live(&loaded.blocks, live_len, max_blocks);
+        if candidates.is_empty() {
             return;
         }
         self.clear_find();
 
         let retention_plan = {
             let finished = self.finished_blocks.borrow();
-            super::plan_completed_block_retention_with_restored(&restored, &finished, max_blocks)
+            super::plan_completed_block_retention_with_restored(candidates, &finished, max_blocks)
         };
         super::log_completed_block_retention("restoring persisted block history", retention_plan);
-        let restored_evictions = retention_plan.evict_prefix.min(restored.len());
-        restored.drain(..restored_evictions);
+        let restored_evictions = retention_plan.evict_prefix.min(candidates.len());
+        let mut restored = candidates[restored_evictions..].to_vec();
         let live_evictions = retention_plan
             .evict_prefix
             .saturating_sub(restored_evictions);
@@ -2926,6 +2926,7 @@ mod tests {
         use super::super::{
             delete_finished_blocks, BlockRemovalRefs, BlockSelectionRefs, UndoClearResult,
         };
+        use gtk4::prelude::*;
 
         fn delete(view: &super::TermView, ids: &[u64]) {
             delete_finished_blocks(
@@ -3016,10 +3017,18 @@ mod tests {
                 delete(view, &[recent, oldest]);
                 assert_order(view, &["middle", "live"]);
                 finish_test_block(view, &sample_block(0, "later"));
+                let children = view.block_list.observe_children();
+                let additions = Rc::new(std::cell::Cell::new(0u32));
+                let observed = additions.clone();
+                let handler = children.connect_items_changed(move |_, _, _, added| {
+                    observed.set(observed.get() + added);
+                });
                 assert_eq!(
                     view.undo_clear_blocks_result(),
                     UndoClearResult::Restored(1)
                 );
+                children.disconnect(handler);
+                assert_eq!(additions.get(), 1, "never insert the retired card");
                 assert_order(view, &kept);
             },
         );
@@ -4820,6 +4829,7 @@ mod tests {
         ];
 
         let kept = loaded_prefix_for_live(&loaded, 2, 4);
+        assert!(std::ptr::eq(kept, &loaded[1..]));
         assert_eq!(
             kept.iter()
                 .map(|block| block.cmd.as_str())
