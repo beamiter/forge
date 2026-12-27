@@ -6,6 +6,11 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Press F3 in Quick Select to review and copy all marked rows across filters.
+  Press F3 again to return to the previous filter and selected row.
+- Wake GTK when Block history finishes loading, defer fold previews and skip
+  mounting discarded cards during Undo. The Block benchmark now reports
+  history application and the wait for visible output separately.
 - Open the arrow beside **Mark all matches** in Quick Select to invert or
   unmark matching rows while preserving hidden marks.
 - Keep each Clear notification's Undo button tied to that particular Clear.

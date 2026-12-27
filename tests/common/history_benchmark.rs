@@ -47,13 +47,19 @@ fn shared_pane(config: &Config, mode: TerminalMode) -> Rc<super::TermView> {
     )
 }
 
+struct RestoreTiming {
+    submitted_us: u64,
+    applied_us: u64,
+    frame_us: u64,
+}
+
 // A GTK frame can precede the disk reply or contain only placeholder widgets.
 // Timestamp at callback entry so inspecting the displayed text is outside the sample.
 fn measure_restore(
     view: &Rc<super::TermView>,
     window: &gtk4::Window,
     ready: impl Fn(&super::TermView) -> bool + 'static,
-) -> (u64, u64) {
+) -> RestoreTiming {
     assert!(window.is_mapped() && view.widget().is_mapped());
     let context = glib::MainContext::default();
     let clock = window.frame_clock().unwrap();
@@ -69,6 +75,14 @@ fn measure_restore(
     let start = Instant::now();
     view.start_history_load();
     let submitted = start.elapsed();
+    // Unified replays synchronously. For Block, observe the end of the
+    // dispatch that applies the loaded cards without adding a timer or
+    // connecting to every child insertion in the measured path.
+    let mut applied = view
+        .history_apply_task
+        .borrow()
+        .is_none()
+        .then_some(submitted);
     view.widget().queue_draw();
     while painted.get().is_none() {
         assert!(
@@ -78,10 +92,22 @@ fn measure_restore(
         if !context.iteration(false) {
             std::thread::sleep(Duration::from_millis(1));
         }
+        if applied.is_none() && view.history_apply_task.borrow().is_none() {
+            applied = Some(start.elapsed());
+        }
     }
     clock.disconnect(handler);
     let frame = painted.get().unwrap().duration_since(start);
-    (submitted.as_micros() as u64, frame.as_micros() as u64)
+    // The visible frame may have arrived in the same dispatch.
+    let applied = applied
+        .expect("history must be applied before its output is visible")
+        .min(frame);
+    assert!(submitted <= applied);
+    RestoreTiming {
+        submitted_us: submitted.as_micros() as u64,
+        applied_us: applied.as_micros() as u64,
+        frame_us: frame.as_micros() as u64,
+    }
 }
 
 #[test]
@@ -129,7 +155,7 @@ fn mapped_restore_and_close() {
         assert!(screen.is_mapped());
         let last_output = marker.clone();
 
-        let (restored, frame) = measure_restore(&view, &window, move |_| {
+        let timing = measure_restore(&view, &window, move |_| {
             let buffer = screen.buffer();
             buffer
                 .text(&buffer.start_iter(), &buffer.end_iter(), true)
@@ -155,8 +181,8 @@ fn mapped_restore_and_close() {
         let persisted = SessionPersistence::default().restore(&path).unwrap();
         assert_eq!(persisted, zones[1..]);
         if iteration >= WARMUP {
-            restore_us.push(restored);
-            frame_us.push(frame);
+            restore_us.push(timing.submitted_us);
+            frame_us.push(timing.frame_us);
             close_us.push(closed.as_micros() as u64);
         }
     }
@@ -189,6 +215,8 @@ fn mapped_block_restore_and_close() {
         .collect();
     let mut frame_us = Vec::new();
     let mut enqueue_us = Vec::new();
+    let mut applied_us = Vec::new();
+    let mut paint_wait_us = Vec::new();
     let mut ui_close_us = Vec::new();
     let mut close_us = Vec::new();
     let mut snapshot_bytes = 0;
@@ -204,7 +232,7 @@ fn mapped_block_restore_and_close() {
         let view = shared_pane(&config, TerminalMode::Block);
         let window = mount_history_window(&view, 800, 560);
         let last_output = blocks[RECORDS - 1].output.clone();
-        let (submitted, frame) = measure_restore(&view, &window, move |pane| {
+        let timing = measure_restore(&view, &window, move |pane| {
             let cards = pane.finished_blocks.borrow();
             let Some(card) = cards.get(RECORDS - 1) else {
                 return false;
@@ -262,8 +290,10 @@ fn mapped_block_restore_and_close() {
             .zip(&blocks)
             .all(|(a, b)| a.cmd == b.cmd && a.output == b.output));
         if iteration >= WARMUP {
-            enqueue_us.push(submitted);
-            frame_us.push(frame);
+            enqueue_us.push(timing.submitted_us);
+            applied_us.push(timing.applied_us);
+            paint_wait_us.push(timing.frame_us - timing.applied_us);
+            frame_us.push(timing.frame_us);
             ui_close_us.push(ui_closed.as_micros() as u64);
             close_us.push(saved.as_micros() as u64);
         }
@@ -277,6 +307,8 @@ fn mapped_block_restore_and_close() {
             "scenario": "gtk-block-history-v1", "records": RECORDS, "snapshot_bytes": snapshot_bytes,
             "compressed": config.block_history_compress,
             "enqueue_us": enqueue_us, "enqueue_p95_us": p95(&enqueue_us),
+            "applied_us": applied_us, "applied_p95_us": p95(&applied_us),
+            "paint_wait_us": paint_wait_us, "paint_wait_p95_us": p95(&paint_wait_us),
             "ui_close_us": ui_close_us, "ui_close_p95_us": p95(&ui_close_us)
         }),
     );

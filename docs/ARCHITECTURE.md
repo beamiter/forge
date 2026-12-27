@@ -81,6 +81,12 @@ The entire compact AI collection, not each chat independently, has an 8 MiB JSON
 
 Window-state parsing records whether complete layouts were omitted without changing the public parser or selected-tab remapping. The startup loader combines this signal with AI-payload rejection and moves the source aside once before autosave. A failed recovery move blocks session writes for the process's immutable active path; normal saves, preserved-workspace AI refreshes, and publication recheck this gate when they execute. Successful actual reload or a genuinely missing source restores write authority. Recovery copies retain the existing eight-file pruning policy; this is bounded recovery, not indefinite archival.
 
+The Block history worker publishes its result to the shared load state before
+signalling a one-shot channel. A GLib task holds a weak pane reference and
+applies the result on the main context. Clear, Retry and pane teardown abort
+any pending delivery. A save queued before delivery still has its own lease
+on the shared result.
+
 Block history can arrive after a live command has finished. The pane prepends
 the restored data and widgets, then applies the current filter once to the
 combined stream. Hidden cards contribute zero height. The alternate screen
@@ -90,9 +96,10 @@ Runtime IDs identify cards but can arrive out of document order. Delete keeps
 the preceding card ID for each removed item. Undo restores neighbors in order.
 If a pending load prepends history after the first live card was removed, the
 newest restored card becomes its predecessor. Undo resolves the predecessor
-IDs to insertion points and merges the deleted ranges in one pass. It counts
-only restored cards that survive the count and byte limits. If none would
-survive, both the current history and the undo entry remain intact.
+IDs to insertion points and merges the deleted ranges in one pass. It skips
+building widgets for cards beyond the count limit and mounts only cards
+that also survive the byte limit. If none would survive, both the current
+history and the undo entry remain intact.
 
 A Clear toast keeps a weak reference to the identity of a single Clear.
 Retry preserves that identity. Empty clears leave the slot alone. A later
@@ -251,8 +258,13 @@ filter edits. F2 adds the current matches to that set. Ctrl+F2 removes
 only the current matches. Ctrl+Shift+F2 toggles each matching bit once
 per key press, preserving hidden marks. Shift+F2 clears the set,
 including hidden rows. Both batch formats use the same ordered intersection
-of visible rows and marks. Hidden marks prevent fallback to copying every match. A refresh
-replaces the snapshot and invalidates callbacks from the previous generation.
+of visible rows and marks. Hidden marks prevent fallback to copying every match.
+
+F3 limits the result list to all marked indices in snapshot order, independent
+of the current filter. Removing the last mark leaves this list empty and
+disables batch copy. The entry retains its text and caret. A second F3 restores
+the original filter and row. Editing the entry or refreshing the snapshot
+exits review. Refresh also invalidates callbacks from the previous generation.
 
 The Shell picker bounds history by the grid height. A logical line may
 include the renderer's extra paragraph below the viewport. In that case
