@@ -6841,17 +6841,62 @@ mod tests {
         toolbar.set_content(Some(&content));
         dialog.set_child(Some(&toolbar));
         dialog.present(Some(&parent));
-        let pump = || {
-            let context = glib::MainContext::default();
-            for _ in 0..60 {
-                while context.pending() {
-                    context.iteration(false);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        };
-        pump();
         let last = last.unwrap();
+        let viewport = content
+            .last_child()
+            .unwrap()
+            .downcast::<gtk4::ScrolledWindow>()
+            .unwrap();
+        let adjustment = viewport.vadjustment();
+        // Focus, scrolling and the resulting allocation can land in separate
+        // frames. Observe two paints without forcing focus or scroll changes.
+        let clock = parent.frame_clock().expect("presented Files window");
+        let paints = Rc::new(Cell::new(0));
+        let seen = paints.clone();
+        let signal = clock.connect_after_paint(move |_| seen.set(seen.get() + 1));
+        let wait_for = |phase: &str, ready: &dyn Fn() -> bool| {
+            let context = glib::MainContext::default();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut previous = paints.get();
+            let mut settled = false;
+            parent.queue_draw();
+            while Instant::now() < deadline {
+                if !context.iteration(false) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                if paints.get() == previous {
+                    continue;
+                }
+                previous = paints.get();
+                let ready = ready();
+                if settled && ready {
+                    return;
+                }
+                settled = ready;
+                parent.queue_draw();
+            }
+            panic!(
+                "waiting for {phase}, paints={previous} focused={} last={:?} viewport={:?} scroll={} page={} upper={}",
+                last.is_focus(),
+                last.compute_bounds(&parent),
+                viewport.compute_bounds(&parent),
+                adjustment.value(),
+                adjustment.page_size(),
+                adjustment.upper()
+            );
+        };
+        let revealed = || {
+            last.is_focus()
+                && adjustment.value() > 0.0
+                && last.compute_bounds(&viewport).is_some_and(|bounds| {
+                    bounds.y() >= 0.0 && bounds.y() + bounds.height() <= viewport.height() as f32
+                })
+        };
+        wait_for("initial layout", &|| {
+            last.is_mapped()
+                && adjustment.page_size() > 0.0
+                && adjustment.upper() > adjustment.page_size()
+        });
         let open_bounds = open.compute_bounds(&parent).unwrap();
         let last_bounds = last.compute_bounds(&parent).unwrap();
         eprintln!(
@@ -6883,28 +6928,23 @@ mod tests {
             );
         }
         assert!(last.grab_focus());
-        pump();
+        wait_for("focused ancestor", &revealed);
         let bounds = last.compute_bounds(&parent).unwrap();
         assert!(
             bounds.y() >= 0.0 && bounds.y() + bounds.height() <= parent.height() as f32,
             "focusing the final ancestor must reveal it"
         );
-        let viewport = content
-            .last_child()
-            .unwrap()
-            .downcast::<gtk4::ScrolledWindow>()
-            .unwrap();
         let viewport_bounds = viewport.compute_bounds(&parent).unwrap();
         assert!(
             bounds.y() >= viewport_bounds.y()
                 && bounds.y() + bounds.height() <= viewport_bounds.y() + viewport_bounds.height(),
             "focused ancestor must be fully inside the scrolling viewport"
         );
-        let adjustment = viewport.vadjustment();
         assert!(adjustment.value() > 0.0);
         capture("FORGE_PATH_SCROLL_FOCUS_SCREENSHOT");
         adjustment.set_value(0.0);
-        pump();
+        // Observe the next paints regardless of the adjustment's value.
+        wait_for("manual scroll", &|| true);
         assert!(
             adjustment.value().abs() < 0.5,
             "idle layout must not undo a manual scroll away from the focused ancestor"
@@ -6915,7 +6955,9 @@ mod tests {
         error.set_visible(true);
         adjustment.set_value(adjustment.upper() - adjustment.page_size());
         assert!(entry.grab_focus());
-        pump();
+        wait_for("validation error", &|| {
+            error.is_mapped() && error.height() > 0
+        });
         let content_bounds = content.compute_bounds(&parent).unwrap();
         for widget in [entry.upcast_ref::<gtk4::Widget>(), error.upcast_ref()] {
             let bounds = widget.compute_bounds(&parent).unwrap();
@@ -6928,7 +6970,8 @@ mod tests {
         capture("FORGE_PATH_SCROLL_ERROR_SCREENSHOT");
         open.grab_focus();
         assert!(last.grab_focus());
-        pump();
+        wait_for("refocused ancestor", &revealed);
+        clock.disconnect(signal);
         assert!(
             adjustment.value() > 0.0,
             "explicit focus reveals the ancestor again"
