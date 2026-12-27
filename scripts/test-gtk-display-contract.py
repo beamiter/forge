@@ -48,7 +48,7 @@ record(name, args)
 if name == "timeout":
     # All three mock wrappers used exec without changing the environment.
     # Validate and record each invocation in the same process, then exec
-    # the actual env/oracle command (or the diagnostic debugger fixture).
+    # the actual env/test executable (or the diagnostic debugger fixture).
     assert args[:2] == ["--signal=TERM", "--kill-after=10s"], args
     assert args[2] in ("120s", "240s") and args[3] == "dbus-run-session", args
     record(args[3], args[4:])
@@ -61,23 +61,33 @@ if name == "timeout":
     assert args[:2] == ["--auto-servernum", f"--server-args=-screen 0 {screen} -nolisten tcp"], args
     os.execvp(args[2], args[2:])
 elif name == "cargo":
-    with open(e["CONTRACT_TESTS"]) as inventory:
-        tests = inventory.read().splitlines()
     manifest = os.path.join(os.getcwd(), "target/vte-oracle/source/Cargo.toml")
     prefix = ["test", "--manifest-path", str(manifest), "--locked", "--features", "vte-oracle",
               "--lib", "--features", "shared-terminal"]
     assert args[:len(prefix)] == prefix, args
     args = args[len(prefix):]
-    if args == ["--", "--ignored", "--list"]:
+    assert args == ["--no-run", "--message-format=json-render-diagnostics"], args
+    import json
+    if e["CONTRACT_MODE"] == "build-failure": sys.exit(41)
+    binary = os.path.join(os.path.dirname(sys.argv[0]), "forge-lib-test")
+    def artifact(path, kind="lib", package="forge"):
+        print(json.dumps({"reason": "compiler-artifact", "executable": path,
+                          "profile": {"test": True}, "target": {"name": package, "kind": [kind]}}))
+    artifact("/unused/another-library", package="other")
+    artifact("/unused/forge-binary", kind="bin")
+    if e["CONTRACT_MODE"] != "missing-artifact":
+        artifact(binary)
+    if e["CONTRACT_MODE"] == "ambiguous-artifact":
+        artifact(binary + "-other")
+elif name == "forge-lib-test":
+    with open(e["CONTRACT_TESTS"]) as inventory:
+        tests = inventory.read().splitlines()
+    if args == ["--ignored", "--list"]:
         if e["CONTRACT_MODE"] == "list-failure": sys.exit(31)
         for test in tests[:-1] if e["CONTRACT_MODE"] == "missing-test" else tests:
             print(test + ": test")
-    elif args == ["--no-run", "--message-format=json"]:
-        import json
-        print(json.dumps({"reason": "compiler-artifact", "executable": "/fake/test-binary",
-                          "profile": {"test": True}, "target": {"kind": ["lib"]}}))
     else:
-        assert args[1:] == ["--", "--ignored", "--exact", "--nocapture"], args
+        assert args[1:] == ["--ignored", "--exact", "--nocapture"], args
         test = args[0]
         assert test in tests
         if e["CONTRACT_MODE"].startswith("cancel-") and test == tests[0]:
@@ -119,14 +129,14 @@ def main():
         policy.parent.mkdir(parents=True)
         policy.write_text("fake policy: never starts a daemon\n")
         # Closed PATH: no real Cargo/display/debugger can be used accidentally.
-        for command in ("dirname", "mktemp", "mkdir", "chmod", "rm", "grep", "tee", "cat", "env"):
+        for command in ("dirname", "mktemp", "mkdir", "chmod", "rm", "grep", "tee", "cat", "env", "cp", "ln"):
             (bindir / command).symlink_to(shutil.which(command))
         # The real oracle also uses only the standard library. Retain its
         # argv and process identity without importing user site hooks.
         python = bindir / "python3"
         python.write_text(f'#!{bash}\nexec {shlex.quote(sys.executable)} -S "$@"\n')
         python.chmod(0o755)
-        fake_commands = ("cargo", "dbus-run-session", "dbus-daemon", "xvfb-run", "xdotool",
+        fake_commands = ("cargo", "forge-lib-test", "dbus-run-session", "dbus-daemon", "xvfb-run", "xdotool",
                          "timeout", "gdb", "git", "sha256sum")
         for command in fake_commands:
             child = bindir / command
@@ -148,6 +158,13 @@ def main():
             ("child-timeout", {tests[0]: 124}, 124),
             ("child-signal", {tests[0]: 143}, 143),
             ("diagnostic", {DIAGNOSTIC: 53}, 53),
+            ("focused", {}, 0),
+            ("copy-fallback", {}, 0),
+            ("unknown", {}, 1),
+            ("duplicate", {}, 1),
+            ("build-failure", {}, 41),
+            ("missing-artifact", {}, 1),
+            ("ambiguous-artifact", {}, 1),
             ("list-failure", {}, 31),
             ("missing-test", {}, 1),
             ("cancel-INT", {}, -signal.SIGINT),
@@ -158,12 +175,20 @@ def main():
             log = root / f"{mode}.log"
             ready, release = root / f"{mode}.ready", root / f"{mode}.release"
             if mode == "missing-wrapper": (bindir / "xvfb-run").unlink()
+            if mode == "copy-fallback":
+                (bindir / "ln").unlink()
+                (bindir / "ln").symlink_to(shutil.which("false"))
             run_env = {**env, "CONTRACT_MODE": mode, "CONTRACT_LOG": str(log),
                        "CONTRACT_FAILURES": "\n".join(f"{k}={v}" for k, v in failures.items()),
                        "CONTRACT_READY": str(ready),
                        "CONTRACT_RELEASE": str(release),
                        "FORGE_NATIVE_CRASH_DIAGNOSTICS": "1" if mode == "diagnostic" else "0"}
-            process = subprocess.Popen([bash, str(runner)], env=run_env, text=True,
+            requested = {"focused": [CHAT, tests[0]], "copy-fallback": [CHAT],
+                         "unknown": [CHAT, "unknown::test"],
+                         "duplicate": [CHAT, CHAT], "missing-test": [CHAT]}.get(mode, [])
+            if mode == "focused":
+                run_env.pop("GTK_IM_MODULE", None)
+            process = subprocess.Popen([bash, str(runner), *requested], env=run_env, text=True,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
             try:
                 if mode.startswith("cancel-"):
@@ -185,29 +210,35 @@ def main():
                 process.communicate()
                 raise
             output = stdout + stderr
+            if mode == "copy-fallback":
+                (bindir / "ln").unlink()
+                (bindir / "ln").symlink_to(shutil.which("ln"))
             assert process.returncode == status, (mode, process.returncode, output)
             records = [ast.literal_eval(line) for line in log.read_text().splitlines()] if log.exists() else []
-            calls = [r for r in records if r["command"] == "cargo"
-                     and "--list" not in r["args"] and "--no-run" not in r["args"]]
+            builds = [r for r in records if r["command"] == "cargo"]
+            assert len(builds) == (0 if mode == "missing-wrapper" else 1), mode
+            calls = [r for r in records if r["command"] == "forge-lib-test" and "--list" not in r["args"]]
             if mode.startswith("cancel-"):
                 assert len(calls) == 1 and "GTK display regressions passed:" not in output, (mode, output)
-            elif mode in ("list-failure", "missing-test", "missing-wrapper"):
+            elif mode in ("list-failure", "missing-test", "missing-wrapper", "build-failure",
+                          "missing-artifact", "ambiguous-artifact", "duplicate", "unknown"):
                 assert not calls and "GTK display regressions passed:" not in output, (mode, output)
             else:
-                assert [r["args"][r["args"].index("--") - 1] for r in calls] == tests, mode
-                assert len({r["pid"] for r in calls}) == len(tests), mode
+                selected = requested or tests
+                assert [r["args"][0] for r in calls] == selected, mode
+                assert len({r["pid"] for r in calls}) == len(selected), mode
                 deadlines = [r for r in records if r["command"] == "timeout"]
-                assert sum(r["args"][2] == "120s" for r in deadlines) == len(tests), mode
+                assert sum(r["args"][2] == "120s" for r in deadlines) == len(selected), mode
                 assert sum(r["args"][2] == "240s" for r in deadlines) == (mode == "diagnostic"), mode
-                for call, test in zip(calls, tests):
+                for call, test in zip(calls, selected):
                     for key, value in {"G_DEBUG": "gc-friendly,fatal-warnings" if test in {CONTEXT, CONTEXT_QUEUE, COMPOSER} else "gc-friendly",
                                        "GTK_A11Y": "test" if test in A11Y else "none",
-                                       "GTK_IM_MODULE": "simple" if test in IME else "inherited",
+                                       "GTK_IM_MODULE": "simple" if test in IME else run_env.get("GTK_IM_MODULE"),
                                        "RUST_TEST_THREADS": "1", "GDK_BACKEND": "x11",
                                        "GSK_RENDERER": "cairo", "LIBGL_ALWAYS_SOFTWARE": "1",
                                        "NO_AT_BRIDGE": "1"}.items():
-                        assert call["env"][key] == value, (mode, test, key)
-                assert f"GTK display regressions passed: {len(tests)-len(failures)}/{len(tests)}." in output, mode
+                        assert call["env"].get(key) == value, (mode, test, key)
+                assert f"GTK display regressions passed: {len(selected)-len(failures)}/{len(selected)}." in output, mode
                 for name, code in failures.items():
                     assert f"  {name} (exit {code})" in output, (mode, output)
                 if mode == "diagnostic":
@@ -215,13 +246,15 @@ def main():
                     assert sum(r["command"] == "gdb" and "--batch" in r["args"] for r in records) == 1
                 if not failures:
                     assert "Failed GTK display regressions" not in output
+            if not mode.startswith("cancel-"):
+                assert not list(bindir.glob(".gtk-display.*")), mode
             # Preserve the original shell's signal semantics. EXIT cleanup is
             # asserted for every ordinary result, not promised for SIGTERM.
             for record in records if not mode.startswith("cancel-") else []:
                 for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"):
                     assert not Path(record["env"][key]).exists(), (mode, "XDG cleanup", key)
             print(f"PASS: fake-command GTK runner contract: {mode}")
-    print(f"11 scenarios, {len(tests)} registered cases; no native GUI execution.")
+    print(f"{len(cases)} scenarios, {len(tests)} registered cases; no native GUI execution.")
 
 
 if __name__ == "__main__":

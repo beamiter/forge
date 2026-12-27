@@ -13,7 +13,9 @@ cd "${PROJECT_ROOT}"
 # geometry asserted by these regressions. Give the suite an empty, private XDG
 # tree just as CI gets from a fresh account; Cargo/Nix keep their own homes.
 test_xdg_root="$(mktemp -d)"
+binary_dir=
 cleanup() {
+    if [[ -n "$binary_dir" ]]; then rm -rf -- "$binary_dir"; fi
     rm -rf -- "${test_xdg_root}"
 }
 trap cleanup EXIT
@@ -283,7 +285,33 @@ export LIBGL_ALWAYS_SOFTWARE=1
 export NO_AT_BRIDGE=1
 export GTK_A11Y=none
 
-listed_tests="$(python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked -- --ignored --list)"
+# Resolve one current executable for preflight, isolated runs and GDB.
+# Re-entering Cargo for every case also rechecks the whole source overlay.
+artifacts="$test_xdg_root/cargo-artifacts.jsonl"
+python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked \
+    --no-run --message-format=json-render-diagnostics > "$artifacts"
+built_binary="$(python3 - "$artifacts" <<'PY_BINARY'
+import json, sys
+paths = set()
+for line in open(sys.argv[1]):
+    item = json.loads(line)
+    target = item.get("target", {})
+    if (item.get("reason") == "compiler-artifact" and item.get("executable")
+            and item.get("profile", {}).get("test") and target.get("name") == "forge"
+            and "lib" in target.get("kind", [])):
+        paths.add(item["executable"])
+if len(paths) != 1:
+    raise SystemExit(f"Expected exactly one current Forge lib-test binary, got {paths!r}")
+print(paths.pop())
+PY_BINARY
+)"
+# A concurrent rebuild may replace Cargo's path. Keep the tested inode on
+# its original filesystem even when TMPDIR is on a noexec mount.
+binary_dir="$(mktemp -d "${built_binary%/*}/.gtk-display.XXXXXXXX")"
+test_binary="$binary_dir/${built_binary##*/}"
+# Some shared target directories support copies but not hard links.
+ln -- "$built_binary" "$test_binary" 2>/dev/null || cp -- "$built_binary" "$test_binary"
+listed_tests="$("$test_binary" --ignored --list)"
 for test_name in "${tests[@]}"; do
     if ! grep -Fqx -- "${test_name}: test" <<<"${listed_tests}"; then
         printf 'Error: GTK display regression is not registered: %s\n' "${test_name}" >&2
@@ -291,31 +319,42 @@ for test_name in "${tests[@]}"; do
     fi
 done
 
+# Optional exact names allow a focused rerun with the same fixture settings.
+# Validate the full registry first, then reject typos and duplicate requests.
+contains_case() {
+    local name="$1" candidate
+    shift
+    for candidate in "$@"; do
+        if [[ "$candidate" == "$name" ]]; then return 0; fi
+    done
+    return 1
+}
+if (( $# )); then
+    requested=()
+    for name in "$@"; do
+        if ! contains_case "$name" "${tests[@]}"; then
+            printf 'Unknown GTK display case: %s\n' "$name" >&2
+            exit 1
+        fi
+        if contains_case "$name" "${requested[@]}"; then
+            printf 'Duplicate GTK display case: %s\n' "$name" >&2
+            exit 1
+        fi
+        requested+=("$name")
+    done
+    tests=("${requested[@]}")
+fi
+
 # One diagnostic replay only, for this exact failed fixture. This function's
-# result never replaces the original cargo-test failure status below.
+# result never replaces the original test failure status below.
 capture_vte_crash() {
-    local original_status="$1" test_binary diagnostic_status=0
+    local original_status="$1" diagnostic_status=0
     local diagnostic_dir="${GTK_PAINT_DIAGNOSTICS_DIR:-$PROJECT_ROOT/gtk-paint-diagnostics}/f08-native-crash"
     mkdir -p "$diagnostic_dir" || return
-    printf 'F08 original cargo-test exit status: %s\n' "$original_status" | tee "$diagnostic_dir/status.txt"
+    printf 'F08 original test exit status: %s\n' "$original_status" | tee "$diagnostic_dir/status.txt"
     command -v gdb >/dev/null || return
     command -v timeout >/dev/null || return
-    # Resolve the exact current lib-test executable from Cargo's structured
-    # artifact output; never guess a hash or select a stale directory entry.
-    python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked --no-run --message-format=json \
-        > "$diagnostic_dir/cargo-artifacts.jsonl" || return
-    test_binary="$(python3 - "$diagnostic_dir/cargo-artifacts.jsonl" <<'PY_BINARY'
-import json, sys
-paths = set()
-for line in open(sys.argv[1]):
-    item = json.loads(line)
-    if item.get("reason") == "compiler-artifact" and item.get("executable") and item.get("profile", {}).get("test") and "lib" in item.get("target", {}).get("kind", []):
-        paths.add(item["executable"])
-if len(paths) != 1:
-    raise SystemExit(f"Expected exactly one current lib-test binary, got {paths!r}")
-print(paths.pop())
-PY_BINARY
-    )" || return
+    cp -- "$artifacts" "$diagnostic_dir/cargo-artifacts.jsonl" || return
     {
         printf 'Exact fixture: %s\n' "$test_name"
         git rev-parse HEAD
@@ -324,7 +363,7 @@ PY_BINARY
     } > "$diagnostic_dir/identity.txt" || return
     # Fresh bus/display, bounded replay. --return-child-result retains the
     # inferior failure; the caller ALSO retains the original execution status.
-    GTK_IM_MODULE="$fixture_im_module" GTK_A11Y="$a11y_backend" \
+    GTK_A11Y="$a11y_backend" env "${im_env[@]}" \
         timeout --signal=TERM --kill-after=10s 240s \
         dbus-run-session "${dbus_run_args[@]}" -- \
         xvfb-run --auto-servernum --server-args='-screen 0 1280x800x24 -nolisten tcp' \
@@ -382,11 +421,13 @@ for test_name in "${tests[@]}"; do
     if [[ "$test_name" == ui::sidebar_resize::tests::native_sidebar_drags_preserve_requests_and_input_focus ]]; then
         screen=1600x900x24
     fi
-    if G_DEBUG="$fixture_g_debug" GTK_IM_MODULE="$fixture_im_module" GTK_A11Y="$a11y_backend" \
+    im_env=(-u GTK_IM_MODULE)
+    if [[ -n "$fixture_im_module" ]]; then im_env=("GTK_IM_MODULE=$fixture_im_module"); fi
+    if G_DEBUG="$fixture_g_debug" GTK_A11Y="$a11y_backend" env "${im_env[@]}" \
         timeout --signal=TERM --kill-after=10s 120s \
         dbus-run-session "${dbus_run_args[@]}" -- \
         xvfb-run --auto-servernum --server-args="-screen 0 $screen -nolisten tcp" \
-        env "${card_backend[@]}" python3 tools/vte-oracle/run.py test --lib --features shared-terminal --locked "${test_name}" -- \
+        env "${card_backend[@]}" "$test_binary" "$test_name" \
         --ignored --exact --nocapture; then
         passed_count=$((passed_count + 1))
     else
