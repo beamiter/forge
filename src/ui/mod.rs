@@ -26,7 +26,7 @@ mod command_review;
 mod config_apply;
 pub(crate) mod desktop_sessions;
 mod dialogs;
-pub(crate) use dialogs::block_search_copy_key;
+pub(crate) use dialogs::{block_search_copy_key, context_review_owns_keyboard};
 mod file_tree;
 pub(crate) mod history_notice;
 mod jsh;

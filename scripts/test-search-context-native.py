@@ -44,6 +44,8 @@ def check_clipboard(expected):
 
 def run(binary, root, mode):
     config, env = fixture(root, mode, SHELL)
+    with config.open('a') as extra:
+        extra.write('jsh_update_check = "never"\n')
     with application(binary, config, env, root / 'forge.log', restore=False) as process:
         pid = process.pid
         window = window_for(pid)
@@ -89,6 +91,26 @@ def run(binary, root, mode):
 
         # Moving the query caret must not move the selected result.
         key('Home', 'shift+Right', 'shift+Right', 'ctrl+shift+c')
+        check_clipboard('pr')
+
+        # Open a review without disturbing the query's selected prefix.
+        key('alt+k')
+        wait_for('context review', lambda: button('Copy context'))
+        if mode == 'block':
+            xdotool('windowsize', '--sync', window, '400', '640')
+
+            def compact_review():
+                control = button('Copy context')
+                if control:
+                    bounds = control.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+                    return bounds.x >= 0 and bounds.width > 0 and bounds.x + bounds.width <= 400
+
+            wait_for('context action after reallocating the compact sheet', compact_review)
+        key('alt+c')
+        check_clipboard('start-3\nbefore-3\nprobe-value-3\nafter-3\nend-3')
+        key('Escape')
+        entry = wait_for('query focus after review', query)
+        key('ctrl+shift+c')
         check_clipboard('pr')
         key('Right', 'ctrl+shift+c')
         check_clipboard('probe-value-3')

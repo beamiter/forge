@@ -1809,6 +1809,9 @@ fn remove_remote_host_snapshot<T: PartialEq>(hosts: &mut Vec<T>, expected: &T) -
     true
 }
 
+#[path = "match_context.rs"]
+mod match_context;
+pub(crate) use match_context::context_review_owns_keyboard;
 #[path = "block_result_actions.rs"]
 mod block_result_actions;
 use block_result_actions::{
@@ -3308,6 +3311,11 @@ impl UiState {
         scope_label.add_css_class("dim-label");
         matching_row.append(&scope_label);
         matching_row.append(&scope_dropdown);
+        let context_button = result_action(
+            "Context",
+            "Review the full matching line and up to two lines on either side in this command or output (Alt+K if unassigned).",
+            Some("Alt+K"),
+        );
         let copy_button = result_action(
             "Copy match",
             "Copy the complete matching line, including text outside its preview (up to 64 KiB). Ctrl+Shift+C when assigned to Copy and no query text is selected.",
@@ -3318,8 +3326,6 @@ impl UiState {
             &format!("Copy full matching lines in displayed order, including repeats (Alt+M if unassigned). Up to {CROSS_BLOCK_SEARCH_LIMIT} matches, 64 KiB total. Text is not redacted."),
             Some("Alt+M"),
         );
-        matching_row.append(&copy_button);
-        matching_row.append(&copy_matches_button);
 
         let filter_row =
             gtk4::Box::new(Orientation::Horizontal, CROSS_BLOCK_SEARCH_CONTROL_SPACING);
@@ -3344,6 +3350,7 @@ impl UiState {
         background_toggle.set_active(remembered.background_only);
         bookmarked_toggle.set_active(remembered.bookmarked_only);
         filter_entry.set_text(&remembered.query);
+        match_context::preserve_query_selection(&dialog, &self.window, &filter_entry);
 
         let list_box = ListBox::new();
         list_box.set_selection_mode(gtk4::SelectionMode::Single);
@@ -3355,6 +3362,14 @@ impl UiState {
         let status_label = Label::new(Some(cross_block_search_idle_status()));
         status_label.add_css_class("dim-label");
         status_label.set_accessible_role(gtk4::AccessibleRole::Status);
+        // GTK 4.14 stops deriving the accessible name from the text after
+        // changing a label's role to Status. Keep visible and spoken counts equal.
+        let sync_status = |label: &gtk4::Label| {
+            label.update_property(&[gtk4::accessible::Property::Label(label.text().as_str())]);
+        };
+        sync_status(&status_label);
+        status_label.connect_label_notify(sync_status);
+
         status_label.set_xalign(0.0);
         status_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         status_label
@@ -3380,15 +3395,20 @@ impl UiState {
         search_box.append(&status_label);
         search_box.append(&scrolled);
 
-        let xsearch_footer = gtk4::Box::new(Orientation::Horizontal, 8);
+        // Keep the result actions visible together below the list, even
+        // when only part of the filter strip fits above the query.
+        let xsearch_footer = gtk4::Box::new(Orientation::Horizontal, 6);
+        xsearch_footer.append(&context_button);
+        xsearch_footer.append(&copy_button);
+        xsearch_footer.append(&copy_matches_button);
         xsearch_footer.add_css_class("dialog-footer-hints");
         let xsearch_hint = Label::new(Some(
-            "↑↓ / F3 Navigate  ·  ↵ Jump  ·  Shift+↵ Jump & Next  ·  F5 Refresh  ·  Esc Close",
+            "↑↓ / F3 Navigate  ·  ↵ Jump  ·  F5 Refresh  ·  Esc Close",
         ));
         xsearch_hint.set_hexpand(true);
         xsearch_hint.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         xsearch_hint.set_tooltip_text(Some(
-            "Shift+F3 Previous  ·  Ctrl+Home / Ctrl+End First / Last  ·  Page Up / Down 10 results",
+            "Shift+F3 Previous  ·  Shift+Enter Jump and next  ·  Ctrl+Home / Ctrl+End First / Last  ·  Page Up / Down 10 results",
         ));
         xsearch_hint.set_xalign(0.0);
         xsearch_footer.append(&xsearch_hint);
@@ -3397,7 +3417,13 @@ impl UiState {
         toolbar_view.add_top_bar(&header_bar);
         toolbar_view.add_top_bar(&compact_scroll);
         toolbar_view.set_content(Some(&search_box));
-        toolbar_view.add_bottom_bar(&xsearch_footer);
+        let footer_scroll = ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Automatic)
+            .vscrollbar_policy(gtk4::PolicyType::Never)
+            .propagate_natural_height(true)
+            .child(&xsearch_footer)
+            .build();
+        toolbar_view.add_bottom_bar(&footer_scroll);
         dialog.set_child(Some(&toolbar_view));
 
         // Hits live in a RefCell so both the live-filter closure and the
@@ -3458,6 +3484,7 @@ impl UiState {
             let current_options = current_options.clone();
             let incomplete = scan_incomplete.clone();
             let entry = filter_entry.downgrade();
+            let context = context_button.downgrade();
             let copy = copy_button.downgrade();
             let copy_all = copy_matches_button.downgrade();
             move |list: &ListBox| {
@@ -3471,7 +3498,11 @@ impl UiState {
                     && !entry.text().is_empty()
                     && current_options()
                         .is_some_and(|options| results_current(&entry.text(), options));
-                copy.set_sensitive(ready && list.selected_row().is_some());
+                let selected = ready && list.selected_row().is_some();
+                copy.set_sensitive(selected);
+                if let Some(context) = context.upgrade() {
+                    context.set_sensitive(selected);
+                }
                 copy_all.set_sensitive(ready);
             }
         };
@@ -4095,6 +4126,45 @@ impl UiState {
                 true
             }
         };
+        context_button.connect_clicked({
+            let dialog = dialog.downgrade();
+            let query = filter_entry.downgrade();
+            let view = Rc::downgrade(&term_view);
+            let list = list_box.downgrade();
+            let bindings = self.keybinding_map.clone();
+            let status = status_label.clone();
+            let hits = hits.clone();
+            let action_ready = action_ready.clone();
+            move |button| {
+                if !action_ready(button) {
+                    return;
+                }
+                let (Some(dialog), Some(query), Some(view), Some(list)) = (
+                    dialog.upgrade(),
+                    query.upgrade(),
+                    view.upgrade(),
+                    list.upgrade(),
+                ) else {
+                    return;
+                };
+                let Some(row) = list.selected_row() else {
+                    return;
+                };
+                let context = {
+                    let hits = hits.borrow();
+                    let Some(hit) = hits.get(row.index() as usize) else {
+                        return;
+                    };
+                    view.cross_block_match_context(hit)
+                };
+                match context {
+                    Ok(context) => {
+                        match_context::present(&dialog, &query, context, bindings.clone())
+                    }
+                    Err(message) => set_announced_status(&status, message),
+                }
+            }
+        });
         let copy_lines = {
             let view = Rc::downgrade(&term_view);
             let list = list_box.downgrade();
@@ -4196,14 +4266,18 @@ impl UiState {
                 return false.into();
             }
             let modifiers = cross_block_shortcut_modifiers(state);
-            if action.is_none()
-                && modifiers == ModifierType::ALT_MASK
-                && matches!(keyval, Key::m | Key::M)
-            {
-                if copy_matches_button.is_sensitive() {
-                    copy_matches_button.emit_clicked();
+            if action.is_none() && modifiers == ModifierType::ALT_MASK {
+                let button = match keyval {
+                    Key::m | Key::M => Some(&copy_matches_button),
+                    Key::k | Key::K => Some(&context_button),
+                    _ => None,
+                };
+                if let Some(button) = button {
+                    if button.is_sensitive() {
+                        button.emit_clicked();
+                    }
+                    return true.into();
                 }
-                return true.into();
             }
             if block_search_copy_key(keyval, state, action) {
                 let focus = filter_entry_for_key.root().and_then(|root| root.focus());
