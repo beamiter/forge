@@ -314,6 +314,9 @@ struct ResultRow {
     last_slot: Cell<Option<usize>>,
 }
 
+const LIMITED_HELP: &str =
+    "Quick Select skips hidden or potentially clipped lines and stops at its scan limit.";
+
 struct Results {
     snapshot: Rc<RefCell<QuickSelect>>,
     rows: RefCell<Vec<ResultRow>>,
@@ -345,6 +348,9 @@ impl Results {
         self.all.set_sensitive(false);
         self.json.set_sensitive(false);
         self.status.set_text("");
+        self.status.set_tooltip_text(None);
+        self.status
+            .update_property(&[gtk::accessible::Property::Description("")]);
         let Some(source) = source else {
             self.populate(QuickSelect::unavailable());
             self.filter(&query.text());
@@ -401,6 +407,11 @@ impl Results {
     }
 
     fn populate(&self, picker: QuickSelect) {
+        if picker.is_limited() {
+            self.status.set_tooltip_text(Some(LIMITED_HELP));
+            self.status
+                .update_property(&[gtk::accessible::Property::Description(LIMITED_HELP)]);
+        }
         // Allocate each row once. Its immutable index identifies the original
         // value even across a query edit between pointer press and release.
         let mut rows = Vec::new();
@@ -486,6 +497,8 @@ impl Results {
         self.empty
             .set_text(if let Some(hint) = snapshot.filter_hint() {
                 hint
+            } else if rows.is_empty() && snapshot.is_limited() {
+                "No copyable values. Hidden or incomplete lines are skipped. Try bringing the full line below the top row and reopening Quick Select."
             } else if rows.is_empty() {
                 "No copyable values in this terminal snapshot"
             } else {
@@ -523,6 +536,9 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         .placeholder_text("Filter, e.g. ext:rs line:7-20")
         .max_length(2048)
         .build();
+    query.update_property(&[gtk::accessible::Property::Label(
+        "Filter Quick Select results",
+    )]);
     query.set_icon_from_icon_name(
         gtk::EntryIconPosition::Primary,
         Some("system-search-symbolic"),
@@ -545,6 +561,8 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     list.set_activate_on_single_click(true);
     let empty = gtk::Label::builder()
         .wrap(true)
+        .margin_start(12)
+        .margin_end(12)
         .margin_top(24)
         .margin_bottom(24)
         .build();

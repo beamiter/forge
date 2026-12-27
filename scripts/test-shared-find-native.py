@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Forge's Find and keyboard focus on native shared terminal surfaces."""
+"""Exercise Find, Quick Select and keyboard focus on native shared terminals."""
 import argparse
 from contextlib import contextmanager
 import ctypes
@@ -1010,6 +1010,46 @@ with (root / f'remote-{attempt}.input').open('ab', buffering=0) as receipt:
     print('Forge native SSH reconnect preserves the active local PTY and tab order.')
 
 
+def run_quick_select(binary, root):
+    config, env = fixture(root, 'vte', r"""#!/usr/bin/python3
+import os
+from pathlib import Path
+import tty
+
+tty.setraw(0)
+os.write(1, b'Compiler diagnostics\r\n'
+            b'./src/ui/a.rs:7:2\r\n'
+            b'./src/ui/b.rs#L7C2-L9C4\r\n'
+            b'./src/ui/c.rs#L7C4-L9C2\r\n'
+            b'./src/ui-old/d.rs:7:2\r\n'
+            b'\x1b[8m./src/ui/hidden.rs:7:2\x1b[0m\r\n'
+            b'picker-ready\r\n')
+Path(__file__).with_name('receipt').write_bytes(os.read(0, 1))
+os.read(0, 1)
+""")
+    with application(binary, config, env, root / 'forge.log', restore=False) as process:
+        def focused(name):
+            return first_named(process.pid, name, Atspi.StateType.FOCUSED)
+
+        wait_for('diagnostics in the active terminal',
+                 lambda: 'picker-ready' in accessible_text(focused('Shared terminal screen')))
+        xdotool('key', '--clearmodifiers', 'ctrl+shift+space')
+        field = 'Filter Quick Select results'
+        wait_for('Quick Select takes focus', lambda: focused(field))
+        query = 'dir:src/ui line:7 col:2'
+        type_query(query)
+        wait_for('Quick Select receives the filter', lambda: accessible_text(focused(field)) == query)
+        xdotool('key', '--clearmodifiers', 'shift+Return')
+        wait_for('Quick Select returns focus to the terminal', lambda: focused('Shared terminal screen'))
+        copied = subprocess.check_output(['xclip', '-selection', 'clipboard', '-out'], timeout=3)
+        assert json.loads(copied) == ['./src/ui/b.rs#L7C2-L9C4', './src/ui/a.rs:7:2'], copied
+        receipt = root / 'receipt'
+        type_query('k')
+        wait_for('the shell receives input after copying', lambda: receipt.exists() and receipt.stat().st_size)
+        assert receipt.read_bytes() == b'k'
+    print('Forge native Quick Select copies visible matching positions without typing into the PTY.')
+
+
 def run_workspace_find_reveals_original_terminal(binary, root):
     config, env = fixture(root, 'vte', TAB_SHELL)
     with config.open('a') as settings:
@@ -1068,7 +1108,7 @@ if __name__ == '__main__':
     modes = ('unified', 'block', 'chat', 'vte', 'rapid-previous', 'resize-during-find', 'standalone-tab', 'find-pane-shortcut',
              *exit_modes, *workspace_exit_modes,
              'compact-command-center', 'compact-tab-filter', 'zoomed-close-cancel', 'remote-reconnect-focus',
-             'workspace-find')
+             'workspace-find', 'quick-select')
     parser.add_argument('--mode', choices=modes, action='append')
     args = parser.parse_args()
     start_accessibility()
@@ -1098,5 +1138,7 @@ if __name__ == '__main__':
                 run_remote_reconnect_keeps_background_tab(binary, Path(directory) / mode)
             elif mode == 'workspace-find':
                 run_workspace_find_reveals_original_terminal(binary, Path(directory) / mode)
+            elif mode == 'quick-select':
+                run_quick_select(binary, Path(directory) / mode)
             else:
                 run(binary, Path(directory) / mode, mode)

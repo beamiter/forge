@@ -63,14 +63,24 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     owner.clipboard().set_text("untouched");
     let reloads = Rc::new(Cell::new(0));
     let calls = reloads.clone();
+    let mut initial = snapshot();
+    initial.ready.mark_limited();
     present(
         &window,
         owner.upcast_ref(),
         Source {
-            initial: snapshot(),
+            initial,
             reload: Box::new(move || {
                 calls.set(calls.get() + 1);
-                Some(snapshot())
+                match calls.get() {
+                    1 => Some(snapshot()),
+                    2 => {
+                        let mut empty = QuickSelect::new();
+                        empty.mark_limited();
+                        Some(empty.into())
+                    }
+                    _ => None,
+                }
             }),
         },
     );
@@ -91,6 +101,12 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         .iter()
         .find_map(|w| w.downcast_ref::<gtk::ListBox>())
         .unwrap();
+    let status = widgets
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::Label>())
+        .find(|label| label.text().contains("Limited snapshot"))
+        .unwrap();
+    assert_eq!(status.tooltip_text().as_deref(), Some(LIMITED_HELP));
     let scroll = list
         .ancestor(gtk::ScrolledWindow::static_type())
         .and_downcast::<gtk::ScrolledWindow>()
@@ -137,10 +153,19 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 })
         });
     };
+    // A narrower filter can still explain zero matches in a limited snapshot.
+    query.set_text("no-such-match");
+    let empty = widgets
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::Label>())
+        .find(|label| label.text() == "No matches. Try a shorter filter.")
+        .unwrap();
+    assert!(!copy.is_sensitive());
     // Editing an exclusion must clear all copy targets, including keyboard
     // shortcuts, until the whole condition is valid again.
     for invalid in ["dir:历史 -col:2-", "col:9876 -目录："] {
         query.set_text(invalid);
+        assert!(empty.text().starts_with("Try "));
         assert!(!copy.is_sensitive());
         press(Key::_1, ModifierType::ALT_MASK);
         press(Key::Return, ModifierType::CONTROL_MASK);
@@ -216,6 +241,16 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::Page_Down, ModifierType::empty());
     assert_eq!(reloads.get(), 1);
     assert_visible(48);
+    assert!(status.tooltip_text().is_none());
+    query.set_text("no-such-match");
+    assert_eq!(empty.text(), "No matches. Try a shorter filter.");
+    press(Key::F5, ModifierType::empty());
+    assert_eq!(status.tooltip_text().as_deref(), Some(LIMITED_HELP));
+    assert!(empty.text().contains("below the top row"));
+    assert!(!copy.is_sensitive());
+    press(Key::F5, ModifierType::empty());
+    assert!(status.tooltip_text().is_none());
+    assert!(empty.text().contains("Press F5 to retry"));
     press(Key::Escape, ModifierType::empty());
     wait_for("return focus to the opener", || {
         !owns_keyboard(&window)
