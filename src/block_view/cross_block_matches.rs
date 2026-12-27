@@ -286,6 +286,70 @@ pub(super) struct Activation {
 }
 
 #[cfg(any(test, forge_shared_terminal))]
+fn line_body(raw: &str) -> &str {
+    raw.strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .unwrap_or(raw)
+}
+
+/// A card's output filter keeps whole lines in order. A repeated line can
+/// nevertheless have several plausible origins. Match rows greedily from
+/// both ends: only use a row if its earliest and latest possible origins
+/// both equal the requested source row. No line index or text copy is needed.
+#[cfg(any(test, forge_shared_terminal))]
+fn projected_range(source: &str, shown: &str, hit: Range<usize>) -> Option<Range<usize>> {
+    let start = memchr::memrchr(b'\n', &source.as_bytes()[..hit.start]).map_or(0, |n| n + 1);
+    let mut before = source[..start].lines();
+    let mut after = source[start..].lines();
+    let target = after.next()?;
+    let mut visible = shown.split_inclusive('\n');
+    let mut offset = 0;
+    loop {
+        let raw = visible.next()?;
+        let line = line_body(raw);
+        if !before.any(|candidate| candidate == line) {
+            if line != target {
+                return None;
+            }
+            break;
+        }
+        offset += raw.len();
+    }
+    for raw in visible.rev() {
+        let line = line_body(raw);
+        after.rfind(|&candidate| candidate == line)?;
+    }
+    if after.any(|candidate| candidate == target) {
+        return None;
+    }
+    Some(offset + (hit.start - start)..offset + (hit.end - start))
+}
+
+/// Search rows count occurrences in retained output, even when a card has
+/// since hidden matching rows. Paint only the displayed document, and never
+/// reinterpret a retained ordinal as an ordinal in a different document.
+#[cfg(any(test, forge_shared_terminal))]
+pub(super) fn output_activation(
+    expression: &dyn LinePattern,
+    retained: &str,
+    shown: &str,
+    whole_word: bool,
+    occurrence: usize,
+    paint_limit: usize,
+) -> Option<Activation> {
+    if retained == shown {
+        return activation(expression, shown, whole_word, occurrence, paint_limit);
+    }
+    let source = activation(expression, retained, whole_word, occurrence, 0)?;
+    let selected = projected_range(retained, shown, source.selected)?;
+    let highlights = activation(expression, shown, whole_word, 0, paint_limit)?.highlights;
+    Some(Activation {
+        selected,
+        highlights,
+    })
+}
+
+#[cfg(any(test, forge_shared_terminal))]
 pub(super) fn activation(
     expression: &dyn LinePattern,
     text: &str,
@@ -300,11 +364,7 @@ pub(super) fn activation(
     let mut matches = text.split_inclusive('\n').flat_map(|raw| {
         let base = offset;
         offset += raw.len();
-        let line = raw
-            .strip_suffix("\r\n")
-            .or_else(|| raw.strip_suffix('\n'))
-            .unwrap_or(raw);
-        line_matches(expression, line, whole_word)
+        line_matches(expression, line_body(raw), whole_word)
             .map(move |range| base + range.start..base + range.end)
     });
     // GTK can paint adjacent hits with one tag. Count the original matches
@@ -368,6 +428,54 @@ mod search_tests {
         assert_eq!(hit.highlights, vec![5..8, 9..12, 13..16]);
         assert_eq!(hit.selected, 13..16);
         assert!(activation(&re, text, false, 3, 10).is_none());
+    }
+
+    #[test]
+    fn filtered_output_maps_retained_occurrences_and_paints_visible_rows() {
+        let re = regex::Regex::new("界").unwrap();
+        let source = "隐界界\r\n甲界\r\n\n乙🙂界界\r\n丙界";
+        let shown = "甲界\n\n乙🙂界界";
+        let jump = |n| output_activation(&re, source, shown, false, n, 2);
+        for n in [0, 1, 5, 6] {
+            assert!(jump(n).is_none(), "unexpected hit for {n}");
+        }
+        for (n, expected) in [(2, 3..6), (3, 15..18), (4, 18..21)] {
+            let hit = jump(n).unwrap();
+            assert_eq!(hit.selected, expected);
+            assert_eq!(hit.highlights, vec![3..6, 15..18]);
+        }
+    }
+
+    #[test]
+    fn projected_output_requires_an_unambiguous_complete_line_in_order() {
+        let re = regex::Regex::new(r"^hit$").unwrap();
+        let source = "hit\nstart\nhit\nend\nhit";
+        let jump = |shown, n| output_activation(&re, source, shown, false, n, 0);
+        for n in 0..3 {
+            assert!(jump("hit", n).is_none());
+            assert!(jump("end\nhit\nstart", n).is_none());
+            assert!(jump("start\nhit\nnew", n).is_none());
+        }
+        let shown = "start\nhit\nend";
+        assert!(jump(shown, 0).is_none() && jump(shown, 2).is_none());
+        let middle = jump(shown, 1).unwrap();
+        assert_eq!(middle.selected, 6..9);
+        assert!(middle.highlights.is_empty());
+        assert_eq!(jump(source, 2).unwrap().selected, 18..21);
+        // Ambiguity belongs to the duplicate row, not the entire card.
+        let re = regex::Regex::new(r"hit|end").unwrap();
+        let jump = |n| output_activation(&re, "hit\nhit\nend", "hit\nend", false, n, 2);
+        assert!(jump(0).is_none() && jump(1).is_none());
+        assert_eq!(jump(2).unwrap().selected, 4..7);
+    }
+
+    #[test]
+    fn output_projection_preserves_empty_lines_and_rejects_partial_rows() {
+        let empty = regex::Regex::new(r"^$").unwrap();
+        let hit = output_activation(&empty, "old\r\n\r\nlast", "\nlast", false, 0, 1).unwrap();
+        assert_eq!(hit.selected, 0..0);
+        let re = regex::Regex::new("tag").unwrap();
+        assert!(output_activation(&re, "original tag", "tag", false, 0, 1).is_none());
     }
 
     #[test]

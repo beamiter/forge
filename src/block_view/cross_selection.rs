@@ -1310,6 +1310,32 @@ mod tests {
                 .full_output
                 .borrow()
                 .contains("document-body"));
+            // The retained search still has "document-body" before
+            // "findbody marker"; only the latter is in the filtered card.
+            let options = CrossBlockSearchOptions::default();
+            let scan = view
+                .cross_block_search("body", options, 2, &Default::default())
+                .unwrap();
+            assert_eq!(scan.hits.len(), 2);
+            let focus = |hit: &super::super::find::CrossBlockHit| {
+                view.focus_match_in_block(
+                    hit.block_id,
+                    "body",
+                    options,
+                    hit.is_output,
+                    hit.occurrence,
+                )
+            };
+            assert!(!focus(&scan.hits[0]), "the hidden row cannot be selected");
+            assert!(capture.selection_bounds().is_none());
+            assert!(
+                focus(&scan.hits[1]),
+                "the retained second hit is still visible"
+            );
+            let (start, end) = capture.selection_bounds().expect("visible body");
+            assert_eq!((start.offset(), end.offset()), (4, 8));
+            assert_eq!(capture.text(&start, &end, true), "body");
+            view.clear_find();
             assert!(!view.finished_blocks.borrow()[0].is_collapsed());
             toggle();
             settle();

@@ -1100,13 +1100,22 @@ fn step_to_occurrence_exact(occurrence: usize, mut step: impl FnMut() -> bool) -
 #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
 #[cfg(any(test, forge_legacy_renderer))]
 fn step_vte_to_occurrence_exact(terminal: &vte4::Terminal, occurrence: usize) -> bool {
-    if step_to_occurrence_exact(occurrence, || terminal.search_find_next()) {
-        true
-    } else {
-        terminal.search_set_regex(None::<&vte4::Regex>, 0);
-        terminal.unselect_all();
-        false
+    // With no selection VTE starts at the top of its *viewport*. Scrolling
+    // within a tall card must not silently renumber the palette's matches.
+    let adjustment = terminal.vadjustment();
+    let previous = adjustment.as_ref().map(|adj| adj.value());
+    if let Some(adj) = &adjustment {
+        adj.set_value(adj.lower());
+        if step_to_occurrence_exact(occurrence, || terminal.search_find_next()) {
+            return true;
+        }
     }
+    terminal.search_set_regex(None::<&vte4::Regex>, 0);
+    terminal.unselect_all();
+    if let (Some(adj), Some(value)) = (adjustment, previous) {
+        adj.set_value(value);
+    }
+    false
 }
 
 /// Metadata browsing and command titles show the start of the line.
@@ -1389,7 +1398,9 @@ fn pattern_search_hits_with_budget<'a>(
         }
 
         let command = record.command();
-        let cmd_preview = command_preview(command);
+        // Most scanned records have no hit. Do not allocate their subtitles
+        // or walk long command lines during output-only searches.
+        let cmd_preview = std::cell::LazyCell::new(|| command_preview(command));
         let (skip_command, start_line, mut occurrence) = match resume_mid {
             Some(CrossBlockSearchMidRecord {
                 on_output: true,
@@ -3299,13 +3310,36 @@ impl TermView {
             };
             let buffer = command.buffer();
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-            let Some(hit) = super::cross_block_matches::activation(
-                &expression,
-                &text,
-                options.whole_word,
-                occurrence,
-                FIND_MATCH_LIMIT,
-            ) else {
+            let hit = if is_output {
+                // Recheck the original index after GTK access. Never hold a
+                // history borrow while selecting or painting the result.
+                let records = self.render_backend.records();
+                let Some(retained) = records
+                    .iter()
+                    .nth(block_index)
+                    .filter(|record| record.id() == block_id)
+                    .and_then(BackendRecordRef::output)
+                else {
+                    return false;
+                };
+                super::cross_block_matches::output_activation(
+                    &expression,
+                    retained,
+                    &text,
+                    options.whole_word,
+                    occurrence,
+                    FIND_MATCH_LIMIT,
+                )
+            } else {
+                super::cross_block_matches::activation(
+                    &expression,
+                    &text,
+                    options.whole_word,
+                    occurrence,
+                    FIND_MATCH_LIMIT,
+                )
+            };
+            let Some(hit) = hit else {
                 return false;
             };
             if expression.check_numeric_budget().is_err()
@@ -4061,11 +4095,13 @@ tail ab";
         gtk4::init().expect("gtk init");
         let terminal = vte4::Terminal::new();
         terminal.set_size(32, 8);
-        terminal.set_scrollback_lines(0);
+        terminal.set_scrollback_lines(128);
         let window = gtk4::Window::new();
         window.set_child(Some(&terminal));
         window.present();
-        terminal.feed(b"needle-one\r\nneedle-two");
+        terminal.feed(b"needle-one\r\n");
+        terminal.feed("spacer\r\n".repeat(100).as_bytes());
+        terminal.feed(b"needle-two");
         let context = gtk4::glib::MainContext::default();
         let started = Instant::now();
         while started.elapsed() < Duration::from_millis(100) {
@@ -4074,13 +4110,28 @@ tail ab";
         }
 
         let regex = vte4::Regex::for_search("needle-(?:one|two)", VTE_SEARCH_FLAGS).unwrap();
+        let adjustment = terminal.vadjustment().unwrap();
+        let bottom = adjustment.upper() - adjustment.page_size();
+        assert!(bottom > adjustment.lower());
+        adjustment.set_value(bottom);
+        terminal.search_set_regex(Some(&regex), 0);
+        terminal.search_set_wrap_around(false);
+        assert!(super::step_vte_to_occurrence_exact(&terminal, 0));
+        assert_eq!(
+            terminal.text_selected(vte4::Format::Text).as_deref(),
+            Some("needle-one"),
+            "a scrolled card still counts from its first row"
+        );
         terminal.unselect_all();
         terminal.search_set_regex(Some(&regex), 0);
         terminal.search_set_wrap_around(false);
+        let previous = (adjustment.lower() + bottom) / 2.0;
+        adjustment.set_value(previous);
         assert!(
             !super::step_vte_to_occurrence_exact(&terminal, 2),
             "a requested third occurrence must fail after two partial steps"
         );
+        assert_eq!(adjustment.value(), previous);
         assert_eq!(
             terminal
                 .text_selected(vte4::Format::Text)

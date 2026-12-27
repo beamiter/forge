@@ -18,6 +18,7 @@ import time
 RUNNER = Path(__file__).with_name("test-gtk-display.sh")
 DIAGNOSTIC = "ui::organism::tests::live_settings_reuse_body_preserve_focus_and_stop_disabled_timers"
 CHAT = "block_view::blocks::tests::chat_pair_keeps_native_surfaces_and_gap_is_not_accumulated"
+PALETTE_JUMP = "block_view::find::tests::a_failed_palette_vte_jump_rolls_back_its_partial_selection"
 CONTEXT = "ui::workspace_context_ui::tests::rejected_context_paste_restores_field_and_material_buffers"
 COMPOSER = "ui::ai_panel::tests::composer_limit_preserves_insert_iter_and_utf8_draft"
 CONTEXT_QUEUE = "ui::workspace_context_ui::tests::pending_context_additions_preserve_order_capacity_and_cancellation"
@@ -111,7 +112,7 @@ else:
 def main():
     source = RUNNER.read_text()
     tests = re.search(r"^tests=\(\n(.*?)\n\)", source, re.M | re.S).group(1).split()
-    assert len(tests) == len(set(tests)) and {CHAT, DIAGNOSTIC, *A11Y, *IME}.issubset(tests)
+    assert len(tests) == len(set(tests)) and {CHAT, PALETTE_JUMP, DIAGNOSTIC, *A11Y, *IME}.issubset(tests)
     bash = shutil.which("bash")
     with tempfile.TemporaryDirectory(prefix="forge-gtk-contract-") as directory:
         root = Path(directory)
@@ -183,7 +184,7 @@ def main():
                        "CONTRACT_READY": str(ready),
                        "CONTRACT_RELEASE": str(release),
                        "FORGE_NATIVE_CRASH_DIAGNOSTICS": "1" if mode == "diagnostic" else "0"}
-            requested = {"focused": [CHAT, tests[0]], "copy-fallback": [CHAT],
+            requested = {"focused": [CHAT, PALETTE_JUMP, tests[0]], "copy-fallback": [CHAT],
                          "unknown": [CHAT, "unknown::test"],
                          "duplicate": [CHAT, CHAT], "missing-test": [CHAT]}.get(mode, [])
             if mode == "focused":

@@ -7050,10 +7050,16 @@ impl<'a> Iterator for BackendRecordIter<'a> {
     type Item = BackendRecordRef<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        self.nth(0)
+    }
+
+    // Resumed search slices skip an already examined prefix. Seek in the
+    // deque before resolving a snapshot, even if the deque has wrapped.
+    fn nth(&mut self, n: usize) -> Option<Self::Item> {
         match self {
-            Self::Blocks(records) => records.next().map(BackendRecordRef::Block),
+            Self::Blocks(records) => records.nth(n).map(BackendRecordRef::Block),
             Self::Metadata { records, store } => {
-                records.next().map(|record| BackendRecordRef::Metadata {
+                records.nth(n).map(|record| BackendRecordRef::Metadata {
                     record,
                     snapshot: store.snapshot(record.id),
                 })
@@ -26627,8 +26633,7 @@ mod tests {
         assert_eq!(zones.records[0].id, 4);
     }
 
-    #[test]
-    fn unified_restart_snapshot_keeps_newest_record_and_output_identity() {
+    fn five_unified_records_with_snapshots() -> UnifiedZoneStore {
         let mut zones = UnifiedZoneStore::new();
         for id in 1..=5 {
             record_unified_zone(
@@ -26656,6 +26661,34 @@ mod tests {
                 },
             );
         }
+        zones
+    }
+
+    #[test]
+    fn resumed_search_seeks_to_the_matching_unified_snapshot() {
+        let mut zones = five_unified_records_with_snapshots();
+        zones.remove_snapshot(4);
+        let records = super::BackendRecordIter::Metadata {
+            records: zones.records.iter(),
+            store: &zones,
+        };
+        let mut resumed = records.enumerate().skip(2);
+        let (index, record) = resumed.next().unwrap();
+        assert_eq!(
+            (index, record.id(), record.output()),
+            (2, 3, Some("output-3"))
+        );
+        assert_eq!(resumed.len(), 2);
+        let (_, last) = resumed.next_back().unwrap();
+        assert_eq!((last.id(), last.output()), (5, Some("output-5")));
+        let (index, missing) = resumed.next().unwrap();
+        assert_eq!((index, missing.id(), missing.output()), (3, 4, None));
+        assert!(resumed.next().is_none());
+    }
+
+    #[test]
+    fn unified_restart_snapshot_keeps_newest_record_and_output_identity() {
+        let zones = five_unified_records_with_snapshots();
         let snapshot = zones.replay_snapshot(2, 4096);
         assert_eq!(
             snapshot

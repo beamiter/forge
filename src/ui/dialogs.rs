@@ -2710,7 +2710,7 @@ fn cross_block_jump_outcome(result: RecordNavigationResult) -> CrossBlockJumpOut
 fn activate_cross_block_palette_hit(
     current: bool,
     plan: CrossBlockHighlightPlan,
-    has_pattern: bool,
+    pattern_hit: Option<&crate::block_view::CrossBlockHit>,
     status: &Label,
     entry: &SearchEntry,
     navigate: impl FnOnce() -> RecordNavigationResult,
@@ -2722,18 +2722,22 @@ fn activate_cross_block_palette_hit(
         return CrossBlockJumpOutcome::KeepOpen;
     }
     let outcome = cross_block_jump_outcome(navigate());
-    match outcome {
-        CrossBlockJumpOutcome::Close if has_pattern => {
+    match (outcome, pattern_hit) {
+        (CrossBlockJumpOutcome::Close, Some(hit)) => {
             if cross_block_try_highlight(plan, true, highlight)
                 == CrossBlockHighlightOutcome::Unavailable
             {
                 // Native false conflates no-match, unsupported and runtime errors.
-                status.set_text("Highlight unavailable. Refresh the search or refine the query.");
+                status.set_text(if hit.is_output {
+                    "Highlight unavailable. Clear any output filter or refine the query."
+                } else {
+                    "Highlight unavailable. Refresh the search or refine the query."
+                });
                 entry.grab_focus();
                 return CrossBlockJumpOutcome::KeepOpen;
             }
         }
-        CrossBlockJumpOutcome::KeepOpen => {
+        (CrossBlockJumpOutcome::KeepOpen, _) => {
             status.set_text(cross_block_search_jump_unavailable_status());
             entry.grab_focus();
         }
@@ -3884,7 +3888,7 @@ impl UiState {
                 activate_cross_block_palette_hit(
                     current,
                     cross_block_highlight_plan(term_view.cross_block_record_kind(hit.block_id)),
-                    !pattern.is_empty(),
+                    (!pattern.is_empty()).then_some(&hit),
                     &status_label,
                     &filter_entry,
                     || term_view.navigate_to_record_id(hit.block_id, hit.is_output),
@@ -7737,6 +7741,7 @@ mod native_palette_activation_tests {
             let fail = fail.clone();
             let calls = calls.clone();
             let outcome = outcome.clone();
+            let hit = hit.clone();
             list.connect_row_activated(move |_, _| {
                 outcome.set(activate_cross_block_palette_hit(
                     cross_block_results_are_current(
@@ -7748,7 +7753,7 @@ mod native_palette_activation_tests {
                         view.cross_block_search_version(),
                     ),
                     cross_block_highlight_plan(view.cross_block_record_kind(hit.block_id)),
-                    true,
+                    Some(&hit),
                     &status,
                     &entry,
                     || {
@@ -7811,6 +7816,7 @@ mod native_palette_activation_tests {
         assert_eq!(outcome.get(), CrossBlockJumpOutcome::KeepOpen);
         assert!(dialog.is_visible());
         assert!(status.text().contains("Highlight unavailable"));
+        assert!(status.text().contains("output filter"));
         // A Dialog presented from GtkWindow has its own native window.
         // Read the query's actual root, as production keyboard routing does.
         let query_root = entry.root().expect("presented query has a root");
@@ -7882,7 +7888,7 @@ mod native_palette_activation_tests {
         let outcome = activate_cross_block_palette_hit(
             true,
             plan,
-            true,
+            Some(&hit),
             &status,
             &entry,
             || unified.navigate_to_record_id(hit.block_id, hit.is_output),
