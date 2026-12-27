@@ -4,11 +4,12 @@ pub(crate) use jterm_core::quick_select::MAX_BYTES;
 use jterm_core::quick_select::{
     copy_path, path_components, unique_lines, PathComponents, WildcardPattern,
 };
+use jterm_core::quick_select::{explicit_port, PortGroup, SchemeFilter};
 #[cfg(test)]
-use jterm_core::quick_select::{grep_location, MAX_VALUE};
+use jterm_core::quick_select::{grep_location, MAX_VALUE, URL_SCHEMES};
 use jterm_core::quick_select::{
     matches_endpoints, Candidate, FileReference, GridLine, PositionGroup, Scanner, SourceSpan,
-    MAX_ITEMS, URL_SCHEMES,
+    MAX_ITEMS,
 };
 use std::{
     collections::{HashSet, VecDeque},
@@ -72,10 +73,6 @@ enum FilterError {
 enum Host<'a> {
     Ip(IpAddr),
     Name(&'a str),
-}
-
-fn port_number(text: &str) -> Option<u16> {
-    text.parse().ok().filter(|_| !text.starts_with('+'))
 }
 
 // Percent-encoded credentials are data. Do not turn %40 into a second '@'.
@@ -156,7 +153,7 @@ impl<'a> Endpoint<'a> {
         }
         Some(Self {
             host: Host::Name("localhost"),
-            port: Some(port_number(port)?),
+            port: Some(explicit_port(port)?),
         })
     }
 
@@ -182,7 +179,7 @@ impl<'a> Endpoint<'a> {
             if file {
                 return None;
             }
-            (host, Some(port_number(port)?))
+            (host, Some(explicit_port(port)?))
         } else {
             (server, None)
         };
@@ -231,34 +228,6 @@ impl<'a> HostGroup<'a> {
                 _ => false,
             })
             != self.exclude
-    }
-}
-
-struct PortGroup {
-    exclude: bool,
-    ranges: Vec<std::ops::RangeInclusive<u16>>,
-}
-
-impl PortGroup {
-    fn parse(list: &str, exclude: bool) -> Option<Self> {
-        let mut ranges = Vec::new();
-        for part in list.split([',', '，', '、']) {
-            let range = if let Some((start, end)) = part.split_once('-') {
-                port_number(start)?..=port_number(end)?
-            } else {
-                let port = port_number(part)?;
-                port..=port
-            };
-            if range.is_empty() {
-                return None;
-            }
-            ranges.push(range);
-        }
-        Some(Self { exclude, ranges })
-    }
-
-    fn matches(&self, port: Option<u16>) -> bool {
-        port.is_some_and(|p| self.ranges.iter().any(|range| range.contains(&p))) != self.exclude
     }
 }
 
@@ -600,7 +569,7 @@ impl QuickSelect {
         // labels before complementing a group so a typo can never widen a copy.
         let mut allowed = ALL_KINDS;
         let mut origins = Origin::Grid as u16 | Origin::History as u16;
-        let mut schemes = ALL_SCHEMES;
+        let mut schemes = SchemeFilter::default();
         let mut words = Vec::new();
         let mut phrases = Vec::new();
         let mut hosts = Vec::new();
@@ -639,11 +608,11 @@ impl QuickSelect {
                 continue;
             };
             if matches!(field, "scheme" | "协议") {
-                let Some(mask) = label_mask(list, exclude, scheme_bit) else {
+                let Some(narrower) = schemes.intersect(list, exclude) else {
                     self.error = Some(FilterError::Scheme);
                     return;
                 };
-                schemes &= mask;
+                schemes = narrower;
                 continue;
             }
             if matches!(field, "host" | "主机") {
@@ -721,7 +690,7 @@ impl QuickSelect {
                 }
                 continue;
             }
-            let column = matches!(field, "col" | "column" | "列号");
+            let column = matches!(field, "col" | "column" | "列" | "列号");
             if column || matches!(field, "line" | "行号") {
                 let Some(group) = PositionGroup::parse(list, exclude) else {
                     self.error = Some(if column {
@@ -764,7 +733,7 @@ impl QuickSelect {
             };
             allowed &= mask;
         }
-        if allowed == 0 || origins == 0 || schemes == 0 {
+        if allowed == 0 || origins == 0 || schemes.is_empty() {
             return;
         }
         words.sort_unstable();
@@ -789,15 +758,8 @@ impl QuickSelect {
                 {
                     return None;
                 }
-                if schemes != ALL_SCHEMES {
-                    let bit = if item.kind == "URL" {
-                        scheme_bit(item.value.split_once("://")?.0)?
-                    } else {
-                        NON_URL
-                    };
-                    if schemes & bit == 0 {
-                        return None;
-                    }
+                if !schemes.matches(item.kind, &item.value) {
+                    return None;
                 }
                 if !hosts.is_empty() || !ports.is_empty() {
                     // Validate the original authority before any Unicode case folding.
@@ -1166,18 +1128,6 @@ fn origin_bit(label: &str) -> Option<u16> {
         "history" | "历史" => Some(Origin::History as u16),
         _ => None,
     }
-}
-
-// Share the scanner's exact allowlist. A separate bit lets exclusions
-// preserve paths, addresses and identifiers that have no URL scheme.
-const NON_URL: u16 = 1 << URL_SCHEMES.len();
-const ALL_SCHEMES: u16 = NON_URL | (NON_URL - 1);
-
-fn scheme_bit(label: &str) -> Option<u16> {
-    URL_SCHEMES
-        .iter()
-        .position(|scheme| label.eq_ignore_ascii_case(scheme))
-        .map(|index| 1 << index)
 }
 
 const ALL_KINDS: u16 = 0b11111;
