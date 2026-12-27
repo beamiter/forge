@@ -24,7 +24,7 @@ P1 四项已在 `jterm_core` `9f94f77` 这一轮全部完成；P2 中的 history
 - [x] 将跨块搜索扫描移到可取消 worker，避免大历史扫描阻塞 GTK 主线程。
   （落地形态为 upgrade round 91 的 `CrossBlockSearchCursor` +
   `glib::idle_add_local` 分片续扫，而非独立线程；预算：
-  `CROSS_BLOCK_SCAN_*` 8 MiB / 48 ms，`FIND_OVERLAY_SCAN_*` 4 MiB / 12 ms。
+  `CROSS_BLOCK_SCAN_*` 8 MiB / 8 ms，`FIND_OVERLAY_SCAN_*` 4 MiB / 4 ms。
   仍开放：live-block VTE 对齐 vs PCRE2。）
 - [ ] 为 per-session history 设计可证明所有权的安全 GC：依据 state manifest 与 active/restorable session 集合清理；禁止恢复基于文件名或 mtime 的猜测式删除。
 - [x] 当 history 因预算、损坏或 revision 冲突进入 fail-closed 时提供明确的 Reload/Retry 入口和持久状态提示。
@@ -35,4 +35,6 @@ P1 四项已在 `jterm_core` `9f94f77` 这一轮全部完成；P2 中的 history
 ## 质量门禁
 
 - [ ] 扩展 DISPLAY/Xvfb 场景矩阵，覆盖搜索、历史恢复、过滤重渲染、滚动和关闭流程；把 RSS 与帧延迟基准输出为可比较 JSON，并设置回归阈值。
+  已覆盖已完成文档内的查找跳转、滚动与高亮失效。`make benchmark-search` 输出该场景的
+  GTK after-paint 延迟和测试进程峰值 RSS，可调整阈值。历史恢复、过滤和关闭仍需独立的性能场景。
 - [ ] 在可用的 aarch64 Linux runner 上执行 `nix flake check --all-systems`，补齐当前 x86_64 门禁未覆盖的平台。

@@ -49,6 +49,9 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     app.register(None::<&gtk::gio::Cancellable>).unwrap();
     let window = adw::ApplicationWindow::builder()
         .application(&app)
+        // Some libadwaita versions request a 360 px minimum by default.
+        // Let the fixture actually reach the compact width tested below.
+        .width_request(320)
         .default_width(850)
         .default_height(610)
         .build();
