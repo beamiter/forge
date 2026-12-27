@@ -10,7 +10,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const CORE: &str = "6a157a40c24f9c3052334b75f84e0ea0cf29ad85";
+const CORE: &str = "3edab7895e2767fc4f2129f284c3d3df8fe5d978";
 const INPUT_BYTES: usize = 65536;
 const TASK_LIMIT: usize = 16;
 const TOTAL_SECONDS: u64 = 180;

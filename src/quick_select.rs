@@ -1,7 +1,9 @@
 //! Quick Select works on a frozen, local snapshot. No query or candidate is
 //! a command, an OSC 8 target, a path to resolve, or a request to a provider.
-use jterm_core::quick_select::WildcardPattern;
 pub(crate) use jterm_core::quick_select::MAX_BYTES;
+use jterm_core::quick_select::{
+    copy_path, path_components, unique_lines, PathComponents, WildcardPattern,
+};
 #[cfg(test)]
 use jterm_core::quick_select::{grep_location, MAX_VALUE};
 use jterm_core::quick_select::{
@@ -322,45 +324,6 @@ fn file_parts(kind: &str, value: &str) -> FileParts {
         span,
         ..FileParts::default()
     }
-}
-
-struct PathComponents<'a> {
-    parent: Option<&'a str>,
-    name: &'a str,
-}
-
-// Logs can contain Windows and Unix paths side by side. Preserve their
-// spelling on either host, without guessing a cwd or resolving components.
-fn path_components(path: &str) -> Option<PathComponents<'_>> {
-    let path = if path.starts_with(jterm_core::artifact_uri::PREFIX) {
-        // An artifact fragment can contain slashes unrelated to the path.
-        path.split_once('#').map_or(path, |(name, _)| name)
-    } else {
-        path
-    };
-    // Bare source locations such as README.md#L7 have no explicit parent.
-    let split = path.rsplit_once(['/', '\\']);
-    let name = split.map_or(path, |(_, name)| name);
-    if matches!(name, "" | "." | "..") {
-        return None;
-    }
-    // A UNC share is already a root. Never copy a bare server name.
-    if let Some(unc) = path.strip_prefix(r"\\").or_else(|| path.strip_prefix("//")) {
-        let (server, rest) = unc.split_once(['/', '\\'])?;
-        let (share, _) = rest.split_once(['/', '\\'])?;
-        if server.is_empty() || share.is_empty() {
-            return None;
-        }
-    }
-    let parent = split.map(|(parent, _)| {
-        // "/" and "C:\" include the separator. "C:" alone is drive-relative.
-        if parent.is_empty() || matches!(parent.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':']) {
-            &path[..parent.len() + 1]
-        } else {
-            parent
-        }
-    });
-    Some(PathComponents { parent, name })
 }
 
 // Put a separator on both sides so "src" cannot match "src-old".
@@ -1122,12 +1085,7 @@ impl QuickSelect {
         let mut seen = HashSet::new();
         self.batch_rows().filter_map(move |id| {
             let item = &self.items[id];
-            if item.kind != "Path" {
-                return None;
-            }
-            let value = item.value.as_ref();
-            let file = file_parts(item.kind, value);
-            let path = file.path(value);
+            let path = copy_path(item.kind, &item.value)?;
             seen.insert(path).then_some(path)
         })
     }
@@ -1153,14 +1111,11 @@ impl QuickSelect {
     }
 
     fn copy_components(&self, project: fn(PathComponents<'_>) -> Option<&str>) -> Option<String> {
-        let mut seen = HashSet::new();
-        let values: Vec<_> = self
-            .distinct_paths()
-            .filter_map(path_components)
-            .filter_map(project)
-            .filter(|&value| seen.insert(value))
-            .collect();
-        (!values.is_empty()).then(|| values.join("\n"))
+        unique_lines(
+            self.distinct_paths()
+                .filter_map(path_components)
+                .filter_map(project),
+        )
     }
 
     pub fn copy_directories(&self) -> Option<String> {
