@@ -2712,6 +2712,10 @@ impl TermView {
     }
 }
 
+#[cfg(all(test, target_os = "linux", forge_shared_terminal))]
+#[path = "../../tests/common/history_benchmark.rs"]
+mod benchmark;
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2740,10 +2744,10 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    struct TestDir(PathBuf);
+    pub(super) struct TestDir(PathBuf);
 
     impl TestDir {
-        fn new(name: &str) -> Self {
+        pub(super) fn new(name: &str) -> Self {
             let unique = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -2757,7 +2761,7 @@ mod tests {
             Self(path)
         }
 
-        fn path(&self) -> &Path {
+        pub(super) fn path(&self) -> &Path {
             &self.0
         }
     }
@@ -3063,12 +3067,12 @@ mod tests {
         )
     }
 
-    fn write_native_zone_fixture(path: &Path, bytes: &[u8]) {
+    pub(super) fn write_native_zone_fixture(path: &Path, bytes: &[u8]) {
         fs::write(path, bytes).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
-    fn mount_native_history_view(view: &Rc<super::TermView>) -> gtk4::Window {
+    pub(super) fn mount_native_history_view(view: &Rc<super::TermView>) -> gtk4::Window {
         use gtk4::prelude::*;
         let window = gtk4::Window::builder()
             .default_width(480)
@@ -3086,7 +3090,7 @@ mod tests {
         window
     }
 
-    fn close_native_history_view(window: gtk4::Window, view: Rc<super::TermView>) {
+    pub(super) fn close_native_history_view(window: gtk4::Window, view: Rc<super::TermView>) {
         use gtk4::prelude::*;
         window.set_child(None::<&gtk4::Widget>);
         window.close();

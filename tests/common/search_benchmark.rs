@@ -110,6 +110,7 @@ fn mapped_find_navigation() {
         "FORGE_FIND",
         &view.display(),
         &frame_us,
+        None,
         serde_json::json!({
             "scenario": "gtk-find-navigation-v1", "lines": 10000,
             "selection_us": selection_us, "selection_p95_us": p95(&selection_us)

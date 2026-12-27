@@ -23,6 +23,7 @@ pub(super) fn report(
     prefix: &str,
     display: &gtk::gdk::Display,
     frame_us: &[u64],
+    close_us: Option<&[u64]>,
     mut report: Value,
 ) {
     let max_frame = budget(&format!("{prefix}_P95_US"), 100_000);
@@ -50,6 +51,15 @@ pub(super) fn report(
     report["after_paint_p95_us"] = json!(frame_p95);
     report["peak_rss_kib"] = json!(peak_kib);
     report["limits"] = json!({"after_paint_p95_us": max_frame, "peak_rss_kib": max_rss});
+    let close = close_us.map(|samples| {
+        assert_eq!(samples.len(), frame_us.len());
+        let limit = budget(&format!("{prefix}_CLOSE_P95_US"), 100_000);
+        let measured = p95(samples);
+        report["close_us"] = json!(samples);
+        report["close_p95_us"] = json!(measured);
+        report["limits"]["close_p95_us"] = json!(limit);
+        (measured, limit)
+    });
     println!("{report}");
     if let Some(path) = env::var_os(format!("{prefix}_REPORT")) {
         fs::write(path, format!("{report}\n")).expect("write GTK benchmark JSON");
@@ -62,4 +72,10 @@ pub(super) fn report(
         frame_p95 <= max_frame,
         "after-paint p95 {frame_p95} us exceeded {max_frame} us"
     );
+    if let Some((measured, limit)) = close {
+        assert!(
+            measured <= limit,
+            "close p95 {measured} us exceeded {limit} us"
+        );
+    }
 }

@@ -114,6 +114,29 @@ cargo build --release --locked
 可通过 `FORGE_PICKER_P95_US` 和 `FORGE_PICKER_RSS_KIB` 调整。报告保留原始样本。
 计时从修改筛选框开始，不包括扫描终端、打开和关闭窗口。
 
+### 测量 Unified 历史恢复和关闭
+
+在 Linux 上运行 `make benchmark-history`，使用 Nix 时运行
+`nix develop .#vte-oracle --command make benchmark-history`。
+每次测量都创建一个 480×240 的 GTK 窗口，使用共享终端和等待输入的 `cat` 子进程。
+预热 2 次，再记录 20 次。每次从临时文件恢复 64 条含中英文输出的命令，
+检查所有记录，追加一条新记录后关闭窗口，再读回文件核对最新的 64 条记录。
+
+`target/history.json` 保留原始样本、输入文件大小和进程峰值 RSS。
+以下指标均为第 95 百分位，单位为微秒。
+
+| 指标 | 计时范围 |
+| --- | --- |
+| `restore_p95_us` | 从发起恢复到同步读取和回放返回 |
+| `after_paint_p95_us` | 从发起恢复到 GTK 绘制完成，且屏幕缓冲区包含最后一条命令的输出 |
+| `close_p95_us` | 从卸载窗口内容到最后一个 pane 引用释放，包含历史保存 |
+
+计时不包含创建终端、准备文件、追加记录和读回校验，也不单独测量子进程退出。
+请等编译和其他高负载任务结束后再比较多次运行的结果。
+恢复到绘制完成和关闭分别默认限时 100,000 微秒，进程峰值 RSS 默认上限为 262,144 KiB。
+可通过 `FORGE_HISTORY_P95_US`、`FORGE_HISTORY_CLOSE_P95_US` 和
+`FORGE_HISTORY_RSS_KIB` 调整。超限时会保留报告并返回失败。
+
 调试日志：
 
 ```bash

@@ -135,6 +135,7 @@ fn mapped_filter_latency() {
         "FORGE_PICKER",
         &owner.display(),
         &frame_us,
+        None,
         serde_json::json!({
             "scenario": "gtk-quick-select-filter-v1", "items": rows.len(), "snapshot_bytes": grid.len() + history.len(),
             "filters": filters.each_ref().map(|(text, _)| *text),

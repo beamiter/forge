@@ -1,7 +1,7 @@
 # forge Makefile
 # Convenience wrapper for common development tasks
 
-.PHONY: help build run test test-display check fmt clippy privacy security verify package support-bundle clean install dev watch benchmark benchmark-search benchmark-quick-select debug
+.PHONY: help build run test test-display check fmt clippy privacy security verify package support-bundle clean install dev watch benchmark benchmark-search benchmark-quick-select benchmark-history debug
 
 help:
 	@echo "forge Development Commands"
@@ -29,6 +29,7 @@ help:
 	@echo "  make benchmark  - Run performance benchmarks"
 	@echo "  make benchmark-search - Measure GTK Find navigation under Xvfb"
 	@echo "  make benchmark-quick-select - Measure Quick Select filtering under Xvfb"
+	@echo "  make benchmark-history - Measure Unified history restore and close under Xvfb"
 	@echo "  make debug      - Show debug information"
 	@echo "  make support-bundle - Create a privacy-preserving support archive"
 	@echo ""
@@ -96,15 +97,19 @@ benchmark-search:
 		search_benchmark::mapped_find_navigation -- --ignored --exact --nocapture || status=$$?; \
 	test -s "$$report"; mv "$$report" target/find-navigation.json; exit "$$status"
 
-benchmark-quick-select:
+benchmark-quick-select: report_var := FORGE_PICKER_REPORT
+benchmark-quick-select: fixture := quick_select_dialog::benchmark::mapped_filter_latency
+benchmark-history: report_var := FORGE_HISTORY_REPORT
+benchmark-history: fixture := block_view::history::benchmark::mapped_restore_and_close
+benchmark-quick-select benchmark-history:
 	@mkdir -p target
-	@set -eu; report=$$(mktemp "$$PWD/target/quick-select.XXXXXX"); \
+	@set -eu; report=$$(mktemp "$$PWD/target/$(@:benchmark-%=%).XXXXXX"); \
 	trap 'rm -f "$$report"' EXIT; status=0; \
-	FORGE_PICKER_REPORT="$$report" GTK_A11Y=none GDK_BACKEND=x11 GSK_RENDERER=cairo \
+	$(report_var)="$$report" GTK_A11Y=none GDK_BACKEND=x11 GSK_RENDERER=cairo \
 	dbus-run-session -- xvfb-run -a python3 tools/vte-oracle/run.py test --lib --locked \
-		--features shared-terminal quick_select_dialog::benchmark::mapped_filter_latency \
+		--features shared-terminal $(fixture) \
 		-- --ignored --exact --nocapture || status=$$?; \
-	test -s "$$report"; mv "$$report" target/quick-select.json; exit "$$status"
+	test -s "$$report"; mv "$$report" "target/$(@:benchmark-%=%).json"; exit "$$status"
 
 debug:
 	@./scripts/debug.sh info

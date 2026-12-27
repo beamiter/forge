@@ -6,6 +6,8 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Reduce temporary allocations when replaying saved Unified output.
+  Run `make benchmark-history` to measure restore, first paint, close and peak RSS.
 - Block marking and copying when a pasted Quick Select filter exceeds 2,048
   characters so a truncated exclusion cannot change which results are copied.
 - Press F2 to mark all Quick Select matches across successive filters.

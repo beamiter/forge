@@ -37,5 +37,6 @@ P1 四项已在 `jterm_core` `9f94f77` 这一轮全部完成；P2 中的 history
 - [ ] 扩展 DISPLAY/Xvfb 场景矩阵，覆盖搜索、历史恢复、过滤重渲染、滚动和关闭流程；把 RSS 与帧延迟基准输出为可比较 JSON，并设置回归阈值。
   已覆盖已完成文档内的查找跳转、滚动与高亮失效。`make benchmark-search` 输出该场景的
   GTK after-paint 延迟和测试进程峰值 RSS，可调整阈值。`make benchmark-quick-select` 覆盖
-  128 项快照的筛选与重绘，并确认关闭后焦点归还。历史恢复和关闭耗时仍需独立的性能场景。
+  128 项快照的筛选与重绘，并确认关闭后焦点归还。`make benchmark-history` 覆盖共享终端
+  Unified 模式的 64 条记录恢复、首帧和关闭保存，读回文件校验内容。Block 模式仍需单独测量。
 - [ ] 在可用的 aarch64 Linux runner 上执行 `nix flake check --all-systems`，补齐当前 x86_64 门禁未覆盖的平台。
