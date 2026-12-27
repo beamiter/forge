@@ -26,6 +26,9 @@ virtual_scroll_margin = 1
 - `max_collapsed_output_lines` 控制折叠摘要。
 - `virtual_scroll_margin` 控制视口外预留范围。
 
+历史载入和撤销会复用卡片构造时计算的高度，避免为同一条输出重复处理 ANSI 转义和 Unicode
+宽度。恢复时先插入占位卡片，再按可见范围和预留范围显示内容。被筛掉的卡片不占滚动高度。
+
 当前“虚拟滚动”主要隐藏视口外 widget，并未把每个 Block 的 VTE renderer 真正销毁或循环复用。因此大量长输出仍可能占用显著内存；不要把这些选项视为严格的内存配额。
 
 ### 历史写入
@@ -136,6 +139,33 @@ cargo build --release --locked
 恢复到绘制完成和关闭分别默认限时 100,000 微秒，进程峰值 RSS 默认上限为 262,144 KiB。
 可通过 `FORGE_HISTORY_P95_US`、`FORGE_HISTORY_CLOSE_P95_US` 和
 `FORGE_HISTORY_RSS_KIB` 调整。超限时会保留报告并返回失败。
+
+### 测量 Block 卡片恢复和后台保存
+
+运行 `make benchmark-block-history`。使用 Nix 时运行
+`nix develop .#vte-oracle --command make benchmark-block-history`。
+测试在 800×560 的 Xvfb 窗口中从临时文件异步恢复 8 张含中英文输出的压缩卡片。
+每轮都核对命令和输出，随后追加一张未保存的卡片，关闭窗格并等待磁盘队列处理完成。
+重新读取文件时，必须能按原顺序找回全部 9 张卡片。
+
+预热 2 次后测量 20 次。`target/block-history.json` 保留原始样本、运行环境、
+文件大小和峰值 RSS。以下时间均为第 95 百分位，单位为微秒。
+
+| 指标 | 计时范围 |
+| --- | --- |
+| `enqueue_p95_us` | 发起加载到主线程提交读取任务后返回 |
+| `after_paint_p95_us` | 发起加载到最近一张卡片的输出处于视口内且 GTK 完成绘制 |
+| `ui_close_p95_us` | 卸载窗口内容到主线程释放窗格并提交保存任务 |
+| `close_p95_us` | 从开始关闭到磁盘队列越过保存任务，包含主线程关闭耗时 |
+
+写入初始文件、创建窗口、追加卡片和读回校验均在计时之外。Block 需要分别构建各张卡片的
+命令和输出控件。`make benchmark-block-history` 默认首帧上限为 400,000 微秒，关闭上限为
+100,000 微秒，进程峰值 RSS 上限为 262,144 KiB。分别使用 `FORGE_BLOCK_HISTORY_P95_US`、
+`FORGE_BLOCK_HISTORY_CLOSE_P95_US` 和 `FORGE_BLOCK_HISTORY_RSS_KIB` 调整。
+请在相同负载下比较同一场景的结果。Unified 与 Block 的记录数和绘制方式不同。
+
+四个 GTK 基准每次运行前都会移除同名旧报告。若编译失败或校验未完成，目标路径不会残留旧数据。
+超出性能阈值时，命令返回失败，仍保留本轮 JSON 供分析。
 
 调试日志：
 

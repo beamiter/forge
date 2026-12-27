@@ -1,7 +1,7 @@
 # forge Makefile
 # Convenience wrapper for common development tasks
 
-.PHONY: help build run test test-display check fmt clippy privacy security verify package support-bundle clean install dev watch benchmark benchmark-search benchmark-quick-select benchmark-history debug
+.PHONY: help build run test test-display check fmt clippy privacy security verify package support-bundle clean install dev watch benchmark benchmark-search benchmark-quick-select benchmark-history benchmark-block-history debug
 
 help:
 	@echo "forge Development Commands"
@@ -30,6 +30,7 @@ help:
 	@echo "  make benchmark-search - Measure GTK Find navigation under Xvfb"
 	@echo "  make benchmark-quick-select - Measure Quick Select filtering under Xvfb"
 	@echo "  make benchmark-history - Measure Unified history restore and close under Xvfb"
+	@echo "  make benchmark-block-history - Measure Block history restore, close and async save under Xvfb"
 	@echo "  make debug      - Show debug information"
 	@echo "  make support-bundle - Create a privacy-preserving support archive"
 	@echo ""
@@ -88,28 +89,33 @@ watch:
 benchmark:
 	@./scripts/benchmark.sh
 
-benchmark-search:
-	@mkdir -p target
-	@set -eu; report=$$(mktemp target/find-navigation.XXXXXX); \
-	trap 'rm -f "$$report"' EXIT; status=0; \
-	FORGE_FIND_REPORT="$$report" GTK_A11Y=none GDK_BACKEND=x11 GSK_RENDERER=cairo \
-	dbus-run-session -- xvfb-run -a cargo test --locked --test document_highlights \
-		search_benchmark::mapped_find_navigation -- --ignored --exact --nocapture || status=$$?; \
-	test -s "$$report"; mv "$$report" target/find-navigation.json; exit "$$status"
-
+benchmark-search: report_var := FORGE_FIND_REPORT
+benchmark-search: report_name := find-navigation
+benchmark-search: runner := cargo test --locked --test document_highlights
+benchmark-search: fixture := search_benchmark::mapped_find_navigation
 benchmark-quick-select: report_var := FORGE_PICKER_REPORT
 benchmark-quick-select: fixture := quick_select_dialog::benchmark::mapped_filter_latency
 benchmark-history: report_var := FORGE_HISTORY_REPORT
 benchmark-history: fixture := block_view::history::benchmark::mapped_restore_and_close
-benchmark-quick-select benchmark-history:
+benchmark-block-history: report_var := FORGE_BLOCK_HISTORY_REPORT
+benchmark-block-history: fixture := block_view::history::benchmark::mapped_block_restore_and_close
+benchmark-block-history: export JTERM_SHARED_FINISHED_COMMANDS := 1
+benchmark-block-history: export JTERM_SHARED_FINISHED_OUTPUT := 1
+# Eight cards each build a command and an output widget before the first paint.
+benchmark-block-history: export FORGE_BLOCK_HISTORY_P95_US ?= 400000
+benchmark-quick-select benchmark-history benchmark-block-history: report_name = $(@:benchmark-%=%)
+benchmark-quick-select benchmark-history benchmark-block-history: runner := python3 tools/vte-oracle/run.py test --lib --locked --features shared-terminal
+benchmark-search benchmark-quick-select benchmark-history benchmark-block-history:
 	@mkdir -p target
-	@set -eu; report=$$(mktemp "$$PWD/target/$(@:benchmark-%=%).XXXXXX"); \
+	@set -eu; dest="target/$(report_name).json"; rm -f "$$dest"; \
+	report=$$(mktemp "$$PWD/target/$(report_name).XXXXXX"); \
 	trap 'rm -f "$$report"' EXIT; status=0; \
 	$(report_var)="$$report" GTK_A11Y=none GDK_BACKEND=x11 GSK_RENDERER=cairo \
-	dbus-run-session -- xvfb-run -a python3 tools/vte-oracle/run.py test --lib --locked \
-		--features shared-terminal $(fixture) \
+	dbus-run-session -- xvfb-run -a $(runner) $(fixture) \
 		-- --ignored --exact --nocapture || status=$$?; \
-	test -s "$$report"; mv "$$report" "target/$(@:benchmark-%=%).json"; exit "$$status"
+	if test -s "$$report"; then mv "$$report" "$$dest"; \
+	elif test "$$status" -eq 0; then echo "Missing report for $@" >&2; exit 1; fi; \
+	exit "$$status"
 
 debug:
 	@./scripts/debug.sh info

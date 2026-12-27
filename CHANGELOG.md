@@ -6,6 +6,12 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Keep the exact scroll position when opening a finished card’s More menu.
+- Remove the extra delay when filtering command output in Block and Chat.
+- Reuse card heights and defer mapping offscreen content during history restore and undo.
+- Measure Block history loading, first paint, UI teardown and asynchronous
+  persistence with `make benchmark-block-history`. GTK benchmarks now clear
+  stale reports and preserve fresh results when a performance limit is exceeded.
 - Apply the active Block filter when saved cards arrive during a session.
   Restored cards stay hidden while a full-screen program owns the terminal.
 - Restore deleted cards in document order even if a history load finishes

@@ -34,9 +34,9 @@ P1 四项已在 `jterm_core` `9f94f77` 这一轮全部完成；P2 中的 history
 
 ## 质量门禁
 
-- [ ] 扩展 DISPLAY/Xvfb 场景矩阵，覆盖搜索、历史恢复、过滤重渲染、滚动和关闭流程；把 RSS 与帧延迟基准输出为可比较 JSON，并设置回归阈值。
-  已覆盖已完成文档内的查找跳转、滚动与高亮失效。`make benchmark-search` 输出该场景的
-  GTK after-paint 延迟和测试进程峰值 RSS，可调整阈值。`make benchmark-quick-select` 覆盖
-  128 项快照的筛选与重绘，并确认关闭后焦点归还。`make benchmark-history` 覆盖共享终端
-  Unified 模式的 64 条记录恢复、首帧和关闭保存，读回文件校验内容。Block 模式仍需单独测量。
+- [x] 扩展 DISPLAY/Xvfb 场景矩阵，覆盖搜索、历史恢复、过滤重渲染、滚动和关闭流程；把 RSS 与帧延迟基准输出为可比较 JSON，并设置回归阈值。
+  `make benchmark-search` 覆盖文档查找、滚动和高亮更新。`make benchmark-quick-select`
+  覆盖 128 项的筛选重绘和关闭时的焦点归还。`make benchmark-history` 和
+  `make benchmark-block-history` 分别测量 64 条 Unified 记录和 8 张压缩 Block 卡片的恢复、
+  首帧和关闭保存。两者均在关闭后读回文件核对内容。样本与阈值见[性能指南](docs/PERFORMANCE.md)。
 - [ ] 在可用的 aarch64 Linux runner 上执行 `nix flake check --all-systems`，补齐当前 x86_64 门禁未覆盖的平台。
