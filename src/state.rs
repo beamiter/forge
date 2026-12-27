@@ -1984,6 +1984,28 @@ fn inspect_saved_window_in(directory: &Path, id: &SavedWindowId) -> io::Result<W
     })
 }
 
+fn open_restore_candidate(
+    source: &Path,
+    id: &SavedWindowId,
+    reviewed: Option<&OsStr>,
+) -> io::Result<(File, fs::Metadata)> {
+    let file = open_private_regular_file(source)?;
+    let expected = file.metadata()?;
+    if reviewed.is_some_and(|review| review != OsStr::new(&window_revision(id, &expected))) {
+        return Err(io::Error::other("saved window changed since inspection"));
+    }
+    Ok((file, expected))
+}
+
+/// Check only the selected entry's metadata, off the GTK thread. The new
+/// window still performs its own validation before claiming the snapshot.
+pub(crate) fn check_window_revision(id: &SavedWindowId, reviewed: &str) -> io::Result<()> {
+    let dir = window_state_directory()?;
+    let _directory = open_owned_window_directory(&dir)?;
+    open_restore_candidate(&id.ready_path(&dir), id, Some(OsStr::new(reviewed)))?;
+    Ok(())
+}
+
 /// An explicit choice never enters automatic recovery, legacy migration or
 /// newest-first fallback. Read the bounded bytes from a validated descriptor
 /// before the atomic claim, then verify the entry is still the same file.
@@ -1995,11 +2017,7 @@ fn claim_selected_window(
 ) -> io::Result<DecodedWindow> {
     let directory = open_owned_window_directory(&paths.directory)?;
     let source = id.ready_path(&paths.directory);
-    let file = open_private_regular_file(&source)?;
-    let expected = file.metadata()?;
-    if reviewed.is_some_and(|review| review != OsStr::new(&window_revision(id, &expected))) {
-        return Err(io::Error::other("saved window changed since inspection"));
-    }
+    let (file, expected) = open_restore_candidate(&source, id, reviewed)?;
     let mut decoded = DecodedWindow::parse(&read_window_file_bounded(&source, &file)?);
     if !decoded.can_restore() {
         return Err(io::Error::new(
@@ -3050,9 +3068,11 @@ mod tests {
         fs::write(&source, "tab=/one").unwrap();
         let report = inspect_saved_window_in(&dir, &id).unwrap();
         let replacement = dir.join("replacement");
+        let stale = Some(OsStr::new(&report.revision));
+        assert!(open_restore_candidate(&source, &id, stale).is_ok());
         fs::write(&replacement, "tab=/two").unwrap();
         fs::rename(&replacement, &source).unwrap();
-        let stale = Some(OsStr::new(&report.revision));
+        assert!(open_restore_candidate(&source, &id, stale).is_err());
         assert!(claim_selected_window(&paths, &id, None, stale).is_err());
         assert!(!paths.active.exists());
         assert_eq!(fs::read_to_string(&source).unwrap(), "tab=/two");

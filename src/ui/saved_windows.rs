@@ -35,6 +35,7 @@ struct Picker {
     tab_row: gtk::Box,
     tab: gtk::DropDown,
     refresh: gtk::Button,
+    copy_id: gtk::Button,
     inspect: gtk::Button,
     open: gtk::Button,
     details: gtk::Label,
@@ -47,6 +48,10 @@ impl Picker {
         let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
         refresh.set_tooltip_text(Some("Reload saved windows"));
         header.pack_start(&refresh);
+        let copy_id = gtk::Button::from_icon_name("edit-copy-symbolic");
+        copy_id.set_tooltip_text(Some("Copy window ID"));
+        copy_id.update_property(&[gtk::accessible::Property::Label("Copy window ID")]);
+        header.pack_start(&copy_id);
         toolbar.add_top_bar(&header);
 
         let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -111,7 +116,9 @@ impl Picker {
         buttons.append(&inspect);
         buttons.append(&open);
         body.append(&buttons);
-        toolbar.set_content(Some(&body));
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&body));
+        toolbar.set_content(Some(&toasts));
         dialog.set_child(Some(&toolbar));
         let picker = Rc::new(Self {
             windows: RefCell::default(),
@@ -121,6 +128,7 @@ impl Picker {
             tab_row,
             tab,
             refresh,
+            copy_id,
             inspect,
             open,
             details,
@@ -137,6 +145,25 @@ impl Picker {
         picker.refresh.connect_clicked(move |_| {
             if let Some(picker) = weak.upgrade() {
                 picker.reload();
+            }
+        });
+        let weak = Rc::downgrade(&picker);
+        let toasts = toasts.downgrade();
+        picker.copy_id.connect_clicked(move |button| {
+            let Some(picker) = weak.upgrade() else { return };
+            if picker.busy.get() {
+                return;
+            }
+            if let Some(id) = picker.selected() {
+                button.clipboard().set_text(id.as_str());
+                if let Some(toasts) = toasts.upgrade() {
+                    toasts.add_toast(
+                        adw::Toast::builder()
+                            .title("Window ID copied")
+                            .timeout(1)
+                            .build(),
+                    );
+                }
             }
         });
         let weak = Rc::downgrade(&picker);
@@ -178,10 +205,12 @@ impl Picker {
         self.refresh.set_sensitive(!busy);
         let selected = !busy && self.selected().is_some();
         self.chooser.set_sensitive(selected);
+        self.copy_id.set_sensitive(selected);
         self.inspect.set_sensitive(selected);
         let ready = self.ready().is_some();
         self.open.set_sensitive(ready);
-        if !ready {
+        self.tab.set_sensitive(ready);
+        if self.reviewed.borrow().is_none() {
             self.tab_row.set_visible(false);
         }
     }
@@ -201,19 +230,32 @@ impl Picker {
 
     fn set_inventory(&self, items: Option<Vec<SavedWindow>>) {
         let failed = items.is_none();
+        let previous = self.selected();
+        let items = items.unwrap_or_default();
+        let retained = previous
+            .as_ref()
+            .and_then(|id| items.iter().position(|window| &window.id == id));
         let rows = gtk::StringList::new(&[]);
-        for window in items.iter().flatten() {
+        for window in &items {
             let saved = glib::DateTime::from_unix_local(window.modified_unix_seconds)
                 .and_then(|time| time.format("%Y-%m-%d %H:%M:%S"))
                 .map(|time| time.to_string())
                 .unwrap_or_else(|_| "Time unavailable".into());
             rows.append(&format!("{saved}  ·  {}", window.id.as_str()));
         }
-        self.windows.replace(items.unwrap_or_default());
+        // The row index can move as other windows close. Keep the ID but
+        // never carry an old inspection across a reload, even for that ID.
+        self.busy.set(true);
+        self.windows.replace(items);
         self.chooser.set_model(Some(&rows));
+        if let Some(position) = retained {
+            self.chooser.set_selected(position as u32);
+        }
         self.selection_changed();
         if failed {
             self.update(false, "Could not list saved windows. Try reloading.");
+        } else if previous.is_some() && retained.is_none() && self.selected().is_some() {
+            self.update(false, "The selected window is no longer available. Showing the newest saved window. Inspect it before opening.");
         }
     }
 
@@ -276,6 +318,23 @@ impl Picker {
             .replace(report.restorable.then_some((id, report.revision)));
         self.update(false, &text);
     }
+
+    fn confirm_open(&self, request: &(SavedWindowId, String), current: bool) -> bool {
+        // Closing the dialog drops its review, including during the check.
+        if self.reviewed.borrow().as_ref() != Some(request) {
+            return false;
+        }
+        if self.selected().as_ref() != Some(&request.0) {
+            self.selection_changed();
+            return false;
+        }
+        if !current {
+            self.reviewed.take();
+            self.update(false, "This saved window changed or is no longer available. Reload the list and inspect the window again.");
+            return false;
+        }
+        true
+    }
 }
 
 impl UiState {
@@ -296,34 +355,47 @@ impl UiState {
         let parent = dialog.downgrade();
         let overlay = self.toast_overlay.downgrade();
         picker.open.connect_clicked(move |_| {
-            let (Some(picker), Some(dialog)) = (weak.upgrade(), parent.upgrade()) else { return };
-            let Some((id, revision)) = picker.ready() else { return };
-            // The parent owns a different active file. Only the new process
-            // may revalidate and atomically claim this exact ID.
-            let child = std::env::current_exe().ok().and_then(|exe| {
-                let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
-                launcher.setenv(state::WINDOW_REVIEW_ENV, revision, true);
-                let tab = picker.starting_tab().map(|n| n.to_string());
-                let mut argv = vec![exe.as_os_str(), "--restore-window".as_ref(), id.as_str().as_ref()];
-                if let Some(tab) = tab.as_deref() {
-                    argv.push("--restore-tab".as_ref());
-                    argv.push(tab.as_ref());
-                }
-                launcher.spawn(&argv).ok()
-            });
-            let Some(child) = child else {
-                picker.update(false, "Could not start Forge. Try again or reload the list.");
-                return;
-            };
-            picker.reviewed.take();
-            picker.update(true, "Opening window…");
+            let Some(picker) = weak.upgrade() else { return };
+            let Some(request) = picker.ready() else { return };
+            let tab = picker.starting_tab().map(|n| n.to_string());
+            picker.update(true, "Checking saved window…");
+            let weak = weak.clone();
+            let parent = parent.clone();
             let overlay = overlay.clone();
-            child.wait_check_async(None::<&gio::Cancellable>, move |result| {
-                if let (Err(_), Some(overlay)) = (result, overlay.upgrade()) {
-                    overlay.add_toast(adw::Toast::new("The saved window process exited with an error. Reload Saved windows to check availability."));
+            glib::spawn_future_local(async move {
+                let (id, revision) = request.clone();
+                let current = gio::spawn_blocking(move || state::check_window_revision(&id, &revision))
+                    .await;
+                let (Some(picker), Some(dialog)) = (weak.upgrade(), parent.upgrade()) else { return };
+                if !picker.confirm_open(&request, matches!(current, Ok(Ok(())))) {
+                    return;
                 }
+                let (id, revision) = request;
+                // The parent owns a different active file. Only the new process
+                // may revalidate and atomically claim this exact ID.
+                let child = std::env::current_exe().ok().and_then(|exe| {
+                    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
+                    launcher.setenv(state::WINDOW_REVIEW_ENV, revision, true);
+                    let mut argv = vec![exe.as_os_str(), "--restore-window".as_ref(), id.as_str().as_ref()];
+                    if let Some(tab) = tab.as_deref() {
+                        argv.push("--restore-tab".as_ref());
+                        argv.push(tab.as_ref());
+                    }
+                    launcher.spawn(&argv).ok()
+                });
+                let Some(child) = child else {
+                    picker.update(false, "Could not start Forge. Try again or reload the list.");
+                    return;
+                };
+                picker.reviewed.take();
+                picker.update(true, "Opening window…");
+                child.wait_check_async(None::<&gio::Cancellable>, move |result| {
+                    if let (Err(_), Some(overlay)) = (result, overlay.upgrade()) {
+                        overlay.add_toast(adw::Toast::new("The saved window process exited with an error. Reload Saved windows to check availability."));
+                    }
+                });
+                dialog.close();
             });
-            dialog.close();
         });
         picker.reload();
         dialog.set_focus(Some(&picker.chooser));
@@ -385,7 +457,7 @@ mod tests {
             gtk::StringFilterMatchMode::Substring
         );
         assert!(picker.chooser.expression().is_some());
-        let inventory = || {
+        let inventory = || -> Vec<SavedWindow> {
             ["1-2-3", "4-5"]
                 .map(|id| SavedWindow {
                     id: SavedWindowId::parse(id).unwrap(),
@@ -398,6 +470,12 @@ mod tests {
         let first = picker.selected().unwrap();
         assert_eq!(first.as_str(), "1-2-3");
         assert!(picker.inspect.is_sensitive());
+        assert!(picker.copy_id.is_sensitive());
+        picker.copy_id.emit_clicked();
+        let copied = glib::MainContext::default()
+            .block_on(picker.copy_id.clipboard().read_text_future())
+            .unwrap();
+        assert_eq!(copied.as_deref(), Some("1-2-3"));
         assert!(!picker.open.is_sensitive());
         picker.inspected(first.clone(), Some(report()));
         assert!(picker.open.is_sensitive());
@@ -438,10 +516,34 @@ mod tests {
         assert!(picker.open.is_sensitive());
         picker.set_inventory(Some(inventory()));
         assert!(!picker.open.is_sensitive());
+        assert_eq!(picker.selected().unwrap().as_str(), "4-5");
+        let mut reordered = inventory();
+        reordered.reverse();
+        picker.set_inventory(Some(reordered));
+        assert_eq!(picker.chooser.selected(), 0);
+        assert_eq!(picker.selected().unwrap().as_str(), "4-5");
+        picker.inspected(picker.selected().unwrap(), Some(report()));
+        let request = picker.ready().unwrap();
+        picker.update(true, "Checking…");
+        assert!(!picker.copy_id.is_sensitive());
+        assert!(!picker.open.is_sensitive());
+        assert!(picker.confirm_open(&request, true));
+        assert!(!picker.confirm_open(&request, false));
+        assert!(picker.refresh.is_sensitive());
+        assert!(picker.inspect.is_sensitive());
+        assert!(!picker.open.is_sensitive());
+        assert!(picker.details.text().contains("changed"));
+        // A late success after invalidation cannot launch anything.
+        assert!(!picker.confirm_open(&request, true));
+        picker.set_inventory(Some(inventory().into_iter().take(1).collect()));
+        assert_eq!(picker.selected().unwrap().as_str(), "1-2-3");
+        assert!(picker.details.text().contains("no longer available"));
+        assert!(!picker.open.is_sensitive());
         picker.inspected(picker.selected().unwrap(), None);
         assert!(!picker.open.is_sensitive());
         assert!(picker.details.text().contains("Cannot inspect"));
         picker.set_inventory(Some(vec![]));
+        assert!(!picker.copy_id.is_sensitive());
         assert!(!picker.inspect.is_sensitive());
         assert!(picker.refresh.is_sensitive());
         picker.set_inventory(None);
