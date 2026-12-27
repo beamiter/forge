@@ -127,8 +127,8 @@ impl LineRange {
         }
     }
 
-    fn parse(text: &str, separator: &str) -> Option<Self> {
-        let Some((first, last)) = text.split_once(separator) else {
+    fn parse(text: &str) -> Option<Self> {
+        let Some((first, last)) = text.split_once('-') else {
             return position(text).map(Self::single);
         };
         let (first, last) = (position(first)?, position(last)?);
@@ -137,6 +137,56 @@ impl LineRange {
 
     fn overlaps(self, other: Self) -> bool {
         self.first <= other.last && other.first <= self.last
+    }
+}
+
+// A source link can cover multiple lines. Keep columns paired with their
+// own line: a later line is allowed to end at a smaller column.
+#[derive(Clone, Copy)]
+struct SourceSpan {
+    lines: LineRange,
+    columns: Option<(u32, u32)>,
+}
+
+impl SourceSpan {
+    fn point(line: u32, column: Option<u32>) -> Self {
+        Self {
+            lines: LineRange::single(line),
+            columns: column.map(|c| (c, c)),
+        }
+    }
+
+    // Accept #L7, #L7-9, #L7-L9, #L7C2 and #L7C2-L9C4. Both ends
+    // of a column range must be complete. Never salvage a malformed prefix.
+    fn anchor(fragment: &str) -> Option<Self> {
+        fn endpoint(text: &str) -> Option<(u32, Option<u32>)> {
+            match text.split_once(['C', 'c']) {
+                Some((line, col)) => Some((position(line)?, Some(position(col)?))),
+                None => Some((position(text)?, None)),
+            }
+        }
+        let body = fragment.strip_prefix(['L', 'l'])?;
+        let Some((start, end)) = body.split_once('-') else {
+            let (line, column) = endpoint(body)?;
+            return Some(Self::point(line, column));
+        };
+        let (first, start_column) = endpoint(start)?;
+        let (last, end_column) = match end.strip_prefix(['L', 'l']) {
+            Some(end) => endpoint(end)?,
+            None => (position(end)?, None),
+        };
+        if last < first {
+            return None;
+        }
+        let columns = match (start_column, end_column) {
+            (None, None) => None,
+            (Some(a), Some(b)) if first < last || a <= b => Some((a, b)),
+            _ => return None,
+        };
+        Some(Self {
+            lines: LineRange { first, last },
+            columns,
+        })
     }
 }
 
@@ -149,14 +199,13 @@ impl PositionGroup {
     fn parse(list: &str, exclude: bool) -> Option<Self> {
         let ranges = list
             .split([',', '，', '、'])
-            .map(|part| LineRange::parse(part, "-"))
+            .map(LineRange::parse)
             .collect::<Option<_>>()?;
         Some(Self { exclude, ranges })
     }
 
-    fn matches(&self, lines: Option<LineRange>) -> bool {
-        lines.is_some_and(|span| self.ranges.iter().any(|range| range.overlaps(span)))
-            != self.exclude
+    fn overlaps(&self, span: LineRange) -> bool {
+        self.ranges.iter().any(|range| range.overlaps(span))
     }
 }
 
@@ -164,9 +213,43 @@ impl PositionGroup {
 #[derive(Default)]
 struct FileParts {
     name: std::ops::Range<usize>,
-    lines: Option<LineRange>,
-    column: Option<u32>,
+    span: Option<SourceSpan>,
     directory: Option<String>,
+}
+
+impl FileParts {
+    fn matches_position(&self, lines: &[PositionGroup], columns: &[PositionGroup]) -> bool {
+        let matches_lines = |span: Option<LineRange>| {
+            lines
+                .iter()
+                .all(|group| span.is_some_and(|s| group.overlaps(s)) != group.exclude)
+        };
+        if !matches_lines(self.span.map(|s| s.lines)) {
+            return false;
+        }
+        if columns.is_empty() {
+            return true;
+        }
+        let Some(SourceSpan {
+            lines: span,
+            columns: Some((a, b)),
+        }) = self.span
+        else {
+            return columns.iter().all(|group| group.exclude);
+        };
+        // Column filters see only explicit endpoints on matching lines.
+        // #L7C2-L9C4 matches both "col:2 col:4" and "line:7 -col:4".
+        // The interior line 8 has no explicit column.
+        let included =
+            |line| span.first == span.last || matches_lines(Some(LineRange::single(line)));
+        let first = included(span.first);
+        let last = included(span.last);
+        columns.iter().all(|g| {
+            ((first && g.overlaps(LineRange::single(a)))
+                || (last && g.overlaps(LineRange::single(b))))
+                != g.exclude
+        })
+    }
 }
 
 fn file_parts(kind: &str, value: &str) -> FileParts {
@@ -187,13 +270,9 @@ fn file_parts(kind: &str, value: &str) -> FileParts {
             path
         };
         let start = path.rfind('/').map_or(0, |slash| slash + 1);
-        let lines = fragment
-            .strip_prefix('l')
-            .filter(|_| start < path.len())
-            .and_then(|range| LineRange::parse(range, "-l"));
         return FileParts {
             name: start..path.len(),
-            lines,
+            span: SourceSpan::anchor(fragment).filter(|_| start < path.len()),
             ..FileParts::default()
         };
     }
@@ -202,27 +281,25 @@ fn file_parts(kind: &str, value: &str) -> FileParts {
     }
     let leaf = value.rsplit(['/', '\\']).next().unwrap_or_default();
     let start = value.len() - leaf.len();
-    let (name, lines, column) = local_file_parts(leaf);
+    let (name, span) = local_file_parts(leaf);
     FileParts {
         name: start..start + name.len(),
-        lines,
-        column,
+        span,
         directory: None,
     }
 }
 
-fn local_file_parts(mut leaf: &str) -> (&str, Option<LineRange>, Option<u32>) {
-    if let Some((name, fragment)) = leaf.rsplit_once("#l") {
-        if let Some(lines) = LineRange::parse(fragment, "-l") {
+fn local_file_parts(mut leaf: &str) -> (&str, Option<SourceSpan>) {
+    if let Some((name, fragment)) = leaf.split_once('#') {
+        if let Some(span) = SourceSpan::anchor(fragment) {
             return (
                 name,
-                (!name.is_empty() && !name.contains('#')).then_some(lines),
-                None,
+                (!name.is_empty() && !name.contains([':', '?'])).then_some(span),
             );
         }
     }
     if let Some((name, line, column)) = diagnostic_location(leaf) {
-        return (name, Some(LineRange::single(line)), column);
+        return (name, Some(SourceSpan::point(line, column)));
     }
     // Preserve the filename filter's treatment of numeric suffixes, even
     // for tools that report zero. Only complete, positive coordinates supply
@@ -243,9 +320,9 @@ fn local_file_parts(mut leaf: &str) -> (&str, Option<LineRange>, Option<u32>) {
         leaf = name;
     }
     if !valid || leaf.is_empty() || leaf.contains([':', '#', '?']) {
-        return (leaf, None, None);
+        return (leaf, None);
     }
-    (leaf, line.map(LineRange::single), column)
+    (leaf, line.map(|line| SourceSpan::point(line, column)))
 }
 
 // Put a separator on both sides so "src" cannot match "src-old".
@@ -352,6 +429,10 @@ impl QuickSelect {
 
     pub fn mark_limited(&mut self) {
         self.limited = true;
+    }
+
+    pub(crate) fn is_limited(&self) -> bool {
+        self.limited
     }
 
     /// Visit complete logical lines, newest first. If part of a line is
@@ -668,10 +749,7 @@ impl QuickSelect {
                         .file
                         .get_or_insert_with(|| file_parts(item.kind, value));
                     let leaf = &value[file.name.clone()];
-                    if !lines.iter().all(|group| group.matches(file.lines))
-                        || !columns
-                            .iter()
-                            .all(|group| group.matches(file.column.map(LineRange::single)))
+                    if !file.matches_position(&lines, &columns)
                         || !extensions.iter().all(|group| group.matches(leaf))
                         || names
                             .iter()
@@ -738,7 +816,7 @@ impl QuickSelect {
     }
 
     pub fn status(&self) -> String {
-        let scope = if self.limited {
+        let scope = if self.is_limited() {
             " · Limited snapshot"
         } else {
             ""
@@ -1242,13 +1320,13 @@ fn classify(value: &str) -> Option<&'static str> {
     }
     // Markdown source links often omit the directory for sibling files.
     // Keep the complete line anchor, without treating a bare #L42 as a path.
-    if let Some((name, range)) = value.split_once("#L") {
+    if let Some((name, fragment)) = value.split_once('#') {
         if std::path::Path::new(name)
             .extension()
             .is_some_and(|ext| !ext.is_empty())
-            && !name.contains([':', '=', '#'])
+            && !name.contains([':', '=', '?'])
             && name.parse::<IpAddr>().is_err()
-            && LineRange::parse(range, "-L").is_some()
+            && SourceSpan::anchor(fragment).is_some()
         {
             return Some("Path");
         }
@@ -1353,6 +1431,87 @@ mod tests {
         }
         picker.filter("col:1");
         assert_eq!(picker.len(), 0);
+    }
+
+    #[test]
+    fn source_links_match_explicit_column_endpoints_and_preserve_spelling() {
+        let values = [
+            "Main.rs#L007C002",
+            "./src/主.rs#L7C2-L9C4",
+            "https://example.test/src/Lib.ts?rev=3#L7C8-L9C2",
+            "sandbox:/mnt/data/n.md#L7-9",
+            "./doc.rs#L7C2-L7C5",
+            "src/Past.rs#l9c4294967295",
+        ];
+        let mut picker = QuickSelect::new();
+        picker.scan(&format!(
+            "[source]({}) {}",
+            values[0],
+            values[1..5].join(" ")
+        ));
+        picker.scan_archive(values[5], std::iter::empty());
+        assert_eq!(picker.copy_all(), Some(values.join("\n")));
+        for (query, indices) in [
+            ("name:main.rs column:2", &[0][..]),
+            ("dir:src line:7 col:2", &[1]),
+            ("dir:src 行号：9 列号：2", &[2]),
+            ("line:8", &[1, 2, 3]),
+            ("line:8 col:2", &[]),
+            ("col:2 col:4", &[1]),
+            ("line:7 col:2 col:4", &[]),
+            ("dir:src line:7 -col:4", &[1, 2]),
+            ("line:7 -col:2", &[2, 3]),
+            ("line:9 -col:2", &[1, 3, 5]),
+            ("line:7 col:5", &[4]),
+            ("line:7 col:3", &[]),
+            ("-line:8 col:2", &[0, 4]),
+            ("source:history col:4294967295", &[5]),
+            ("ext:md col:2", &[]),
+        ] {
+            picker.filter(query);
+            assert_eq!(picker.filter_error(), None, "{query}");
+            let hits: Vec<_> = indices.iter().map(|&i| values[i]).collect();
+            assert_eq!(
+                picker.copy_all(),
+                (!hits.is_empty()).then(|| hits.join("\n")),
+                "{query}"
+            );
+            assert_eq!(
+                picker.copy_json(),
+                (!hits.is_empty()).then(|| serde_json::to_string(&hits).unwrap()),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn incomplete_reversed_and_malformed_anchors_never_supply_partial_coordinates() {
+        for fragment in [
+            "L0C2",
+            "L1C0",
+            "L1C+2",
+            "L1C",
+            "L1C2-L3C",
+            "L1C3-L1C1",
+            "L2C1-L1C2",
+            "L1C2-L3",
+            "L1-L2C3",
+            "L1C2-3C4",
+            "L1C2#L3",
+            "L1C2-L3C4foo",
+            "L1C4294967296",
+            "L3-1",
+            "L1-4294967296",
+        ] {
+            let mut picker = QuickSelect::new();
+            picker.scan(&format!("a.rs#{fragment}"));
+            assert_eq!(picker.copy_all(), None, "{fragment}");
+            picker.scan(&format!("./x.rs#{fragment} https://host/a.rs#{fragment} sandbox:/mnt/data/file.rs#{fragment}"));
+            for query in ["line:1-4294967295", "col:1-4294967295"] {
+                picker.filter(query);
+                assert_eq!(picker.copy_all(), None, "{fragment} {query}");
+            }
+        }
     }
 
     #[test]
