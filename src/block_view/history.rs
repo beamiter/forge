@@ -2951,11 +2951,13 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated GTK display and a shared PTY"]
     fn undo_delete_preserves_document_order_across_a_delayed_load() {
-        use super::super::{delete_finished_blocks, BlockRemovalRefs, BlockSelectionRefs};
+        use super::super::{
+            delete_finished_blocks, BlockRemovalRefs, BlockSelectionRefs, UndoClearResult,
+        };
 
-        fn delete(view: &super::TermView, id: u64) {
+        fn delete(view: &super::TermView, ids: &[u64]) {
             delete_finished_blocks(
-                &[id],
+                ids,
                 &view.removed_blocks,
                 &view.finished_blocks,
                 &view.block_data,
@@ -2975,46 +2977,113 @@ mod tests {
             );
         }
 
+        fn assert_order(view: &super::TermView, expected: &[&str]) {
+            let cards = view.finished_blocks.borrow();
+            let data = view.block_data.borrow();
+            assert_eq!(cards.len(), expected.len());
+            assert_eq!(data.len(), expected.len());
+            for ((card, block), &cmd) in cards.iter().zip(data.iter()).zip(expected) {
+                assert_eq!(card.id, block.id);
+                assert_eq!(card.cmd_text, cmd);
+                assert_eq!(block.cmd, cmd);
+            }
+        }
+
+        fn assert_saved(saved: &LoadedHistory, expected: &[&str]) {
+            assert!(saved
+                .blocks
+                .iter()
+                .map(|data| data.cmd.as_str())
+                .eq(expected.iter().copied()));
+        }
+
         jterm_core::child_env::capture_inherited_environment().unwrap();
         gtk4::init().unwrap();
+        let history = [sample_block(1, "older"), sample_block(2, "recent")];
         let expected = ["older", "recent", "live", "later"];
         for delete_early in [true, false] {
             let saved = exercise_delayed_load(
-                &[sample_block(1, "older"), sample_block(2, "recent")],
+                &history,
                 |view| {
                     let live = finish_test_block(view, &sample_block(0, "live"));
                     if delete_early {
-                        delete(view, live);
+                        delete(view, &[live]);
                     }
                     live
                 },
                 |view, live| {
                     assert!(view.block_data.borrow()[0].id > live);
                     if !delete_early {
-                        delete(view, live);
+                        delete(view, &[live]);
                     }
                     finish_test_block(view, &sample_block(0, "later"));
                     assert_eq!(view.undo_clear_blocks(), 1);
-                    assert!(view
-                        .finished_blocks
-                        .borrow()
-                        .iter()
-                        .map(|card| card.cmd_text.as_str())
-                        .eq(expected));
-                    assert!(view
-                        .block_data
-                        .borrow()
-                        .iter()
-                        .map(|data| data.cmd.as_str())
-                        .eq(expected));
+                    assert_order(view, &expected);
                 },
             );
-            assert!(saved
-                .blocks
-                .iter()
-                .map(|data| data.cmd.as_str())
-                .eq(expected));
+            assert_saved(&saved, &expected);
         }
+
+        // The oldest deletion falls outside the four-card suffix. Only
+        // the second deleted card returns, between its surviving neighbors.
+        let kept = ["middle", "recent", "live", "later"];
+        let saved = exercise_delayed_load(
+            &[
+                sample_block(1, "older"),
+                sample_block(2, "middle"),
+                sample_block(3, "recent"),
+            ],
+            |view| finish_test_block(view, &sample_block(0, "live")),
+            |view, live| {
+                view.config.borrow_mut().max_visible_blocks = 4;
+                let [oldest, recent] = {
+                    let data = view.block_data.borrow();
+                    [data[0].id, data[2].id]
+                };
+                assert!(recent > live);
+                delete(view, &[recent, oldest]);
+                assert_order(view, &["middle", "live"]);
+                finish_test_block(view, &sample_block(0, "later"));
+                assert_eq!(
+                    view.undo_clear_blocks_result(),
+                    UndoClearResult::Restored(1)
+                );
+                assert_order(view, &kept);
+            },
+        );
+        assert_saved(&saved, &kept);
+
+        // If no deleted card fits, leave the current document and Undo
+        // intact so increasing the limit can restore the same card.
+        let saved = exercise_delayed_load(
+            &history,
+            |view| finish_test_block(view, &sample_block(0, "live")),
+            |view, _| {
+                view.config.borrow_mut().max_visible_blocks = 3;
+                let oldest = view.block_data.borrow()[0].id;
+                delete(view, &[oldest]);
+                finish_test_block(view, &sample_block(0, "later"));
+                let mounted = || {
+                    view.finished_blocks
+                        .borrow()
+                        .iter()
+                        .map(|card| (card.id, card.widget().clone()))
+                        .collect::<Vec<_>>()
+                };
+                let before = mounted();
+                assert_eq!(view.undo_clear_blocks_result(), UndoClearResult::AtCapacity);
+                assert_eq!(mounted(), before);
+                assert_order(view, &expected[1..]);
+                view.config.borrow_mut().max_visible_blocks = 4;
+                assert_eq!(
+                    view.undo_clear_blocks_result(),
+                    UndoClearResult::Restored(1)
+                );
+                assert_eq!(view.block_data.borrow()[0].id, oldest);
+                assert_order(view, &expected);
+            },
+        );
+        assert_saved(&saved, &expected);
     }
 
     fn retry_failure_from_inert_block_pane(reload_first: bool, clear_retry: bool) {

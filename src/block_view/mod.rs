@@ -2574,7 +2574,7 @@ impl RemovedBlocks {
     }
 
     /// A refused Clear undo must not consume the shared removal slot. Delete
-    /// keeps its existing insertion-and-retention behavior even at capacity.
+    /// checks capacity separately because its cards can return between live ones.
     fn take_for_restore(
         slot: &mut Option<Self>,
         fullscreen: bool,
@@ -21727,45 +21727,76 @@ impl TermView {
 
     /// Place each restored group before its next live sibling, then merge
     /// both backing collections once using the same gaps.
-    fn restore_deleted_blocks(&self, restored: Vec<DeletedBlock>) -> usize {
+    fn restore_deleted_blocks(&self, mut restored: Vec<DeletedBlock>) -> UndoClearResult {
         if restored.is_empty() || !self.supports_block_mutation() {
-            return 0;
+            return UndoClearResult::Empty;
         }
-        // Undo inserts cards and may evict a live prefix. Invalidate
-        // index-based search metadata before either structural change.
-        self.clear_find();
-        let fallback_cols = self.active.borrow().grid_cols() as i64;
-        let restored_len = restored.len();
+        let max_blocks = self.config.borrow().max_visible_blocks as usize;
         let gaps = DeletedBlock::restore_gaps(
             &restored,
             self.finished_blocks.borrow().iter().map(|card| card.id),
         );
-        let mut cards = Vec::with_capacity(restored_len);
-        let mut data = Vec::with_capacity(restored_len);
-        {
-            let config = self.config.borrow();
-            for (deleted, &gap) in restored.into_iter().zip(&gaps) {
-                let mut block = deleted.block;
-                let finished = self.rebuild_retained_card(&mut block, &config, fallback_cols);
-                let sibling = self
-                    .finished_blocks
-                    .borrow()
-                    .get(gap)
-                    .map(|card| card.widget().clone().upcast::<gtk4::Widget>())
-                    .unwrap_or_else(|| {
-                        self.active
-                            .borrow()
-                            .widget()
-                            .clone()
-                            .upcast::<gtk4::Widget>()
-                    });
-                finished
-                    .widget()
-                    .insert_before(&self.block_list, Some(&sibling));
-                cards.push(finished);
-                data.push(block);
-            }
+        // If a full window of newer commands follows the last deletion,
+        // even the newest restored card would be immediately evicted.
+        let newer = self.finished_blocks.borrow().len() - gaps[restored.len() - 1];
+        if newer >= max_blocks.max(1) {
+            self.stash_removed_blocks(RemovedBlocks::Deleted(restored));
+            return UndoClearResult::AtCapacity;
         }
+
+        let fallback_cols = self.active.borrow().grid_cols() as i64;
+        let cards: Vec<_> = {
+            let config = self.config.borrow();
+            restored
+                .iter_mut()
+                .map(|deleted| {
+                    self.rebuild_retained_card(&mut deleted.block, &config, fallback_cols)
+                })
+                .collect()
+        };
+        // Account for actual card sizes in document order before changing
+        // the live list. A byte-limited retry must not evict other history.
+        let cost = |card: &FinishedBlock| (card.id, card.estimated_retained_bytes());
+        let candidates = merge_deleted(
+            self.finished_blocks.borrow().iter().map(cost),
+            cards.iter().map(cost).collect(),
+            &gaps,
+        );
+        let retention_plan = completed_block_retention_plan(
+            &candidates,
+            max_blocks,
+            MAX_COMPLETED_BLOCK_RETAINED_BYTES,
+        );
+        let retained = gaps
+            .iter()
+            .enumerate()
+            .filter(|(index, gap)| *index + **gap >= retention_plan.evict_prefix)
+            .count();
+        if retained == 0 {
+            self.stash_removed_blocks(RemovedBlocks::Deleted(restored));
+            return UndoClearResult::AtCapacity;
+        }
+
+        // Invalidate index-based search metadata before any structural change.
+        self.clear_find();
+        for (finished, &gap) in cards.iter().zip(&gaps) {
+            let sibling = self
+                .finished_blocks
+                .borrow()
+                .get(gap)
+                .map(|card| card.widget().clone().upcast::<gtk4::Widget>())
+                .unwrap_or_else(|| {
+                    self.active
+                        .borrow()
+                        .widget()
+                        .clone()
+                        .upcast::<gtk4::Widget>()
+                });
+            finished
+                .widget()
+                .insert_before(&self.block_list, Some(&sibling));
+        }
+        let data = restored.into_iter().map(|deleted| deleted.block).collect();
         {
             let mut finished = self.finished_blocks.borrow_mut();
             *finished = merge_deleted(finished.drain(..), cards, &gaps);
@@ -21778,11 +21809,6 @@ impl TermView {
 
         // Restoring can push the pane back over its budget; evict from the
         // oldest end exactly as a new block would.
-        let max_blocks = self.config.borrow().max_visible_blocks as usize;
-        let retention_plan = {
-            let finished = self.finished_blocks.borrow();
-            plan_completed_block_retention_with_restored(&[], &finished, max_blocks)
-        };
         log_completed_block_retention("restoring deleted blocks", retention_plan);
         evict_finished_block_prefix(
             retention_plan.evict_prefix,
@@ -21809,7 +21835,7 @@ impl TermView {
         if let Err(err) = self.save_history() {
             log::warn!("save restored deleted blocks: {err}");
         }
-        restored_len.min(self.finished_blocks.borrow().len())
+        UndoClearResult::Restored(retained)
     }
 
     /// Record what a removal took, replacing whatever Undo was holding.
@@ -21837,23 +21863,19 @@ impl TermView {
             return UndoClearResult::Empty;
         }
         let max_blocks = self.config.borrow().max_visible_blocks as usize;
-        let retention_plan = {
+        let (retention_plan, clear_capacity) = {
             let removed = self.removed_blocks.borrow();
-            let restored = match removed.as_ref() {
-                Some(RemovedBlocks::Cleared(stash)) => stash.blocks.as_slice(),
-                _ => &[],
-            };
-            let finished = self.finished_blocks.borrow();
-            plan_completed_block_retention_with_restored(restored, &finished, max_blocks)
-        };
-        let clear_capacity = {
-            let removed = self.removed_blocks.borrow();
-            match removed.as_ref() {
-                Some(RemovedBlocks::Cleared(stash)) if max_blocks > 0 => stash
-                    .blocks
-                    .len()
-                    .saturating_sub(retention_plan.evict_prefix),
-                _ => 0,
+            if let Some(RemovedBlocks::Cleared(stash)) = removed.as_ref() {
+                let plan = plan_completed_block_retention_with_restored(
+                    &stash.blocks,
+                    &self.finished_blocks.borrow(),
+                    max_blocks,
+                );
+                let capacity = stash.blocks.len().saturating_sub(plan.evict_prefix);
+                (plan, capacity.min(max_blocks))
+            } else {
+                // A deletion has its own plan in document order below.
+                (CompletedBlockRetentionPlan::default(), 0)
             }
         };
         let removed = match RemovedBlocks::take_for_restore(
@@ -21872,9 +21894,7 @@ impl TermView {
             anchor_id,
         } = match removed {
             RemovedBlocks::Cleared(stash) => stash,
-            RemovedBlocks::Deleted(blocks) => {
-                return UndoClearResult::Restored(self.restore_deleted_blocks(blocks));
-            }
+            RemovedBlocks::Deleted(blocks) => return self.restore_deleted_blocks(blocks),
         };
         // Invalidate index-based search metadata before structural changes.
         self.clear_find();
@@ -22009,6 +22029,9 @@ impl TermView {
     /// records. A running full-screen program can prevent changing the filter,
     /// but a filter chosen before it started still applies to late history.
     fn refresh_rebuilt_blocks(&self) {
+        // A prefix eviction can offset the insertion count. Equal length
+        // does not imply identical heights or a valid pixel-to-card index.
+        self.block_document_index.borrow_mut().mark_stale();
         if let Some(kind) = self.block_filter.get() {
             self.filter_block_stream(kind);
         } else {

@@ -1532,7 +1532,10 @@ mod tests {
                 previous_id: record_ids.last().copied(),
                 block: retained,
             };
-            assert_eq!(view.restore_deleted_blocks(vec![deleted]), 1);
+            assert_eq!(
+                view.restore_deleted_blocks(vec![deleted]),
+                super::super::UndoClearResult::Restored(1)
+            );
             settle();
             let finished = view.finished_blocks.borrow();
             let restored = finished
