@@ -707,10 +707,22 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 .filter_map(|w| w.downcast_ref::<gtk::MenuButton>())
                 .find(|menu| menu.icon_name().as_deref() == Some("pan-down-symbolic"))
                 .unwrap();
+            // A mapped dialog may still have a zero-size sheet. Wait for
+            // an actual clickable menu and its target entry. The keyboard
+            // shortcut deliberately allows immediate activation.
+            let entry = controls
+                .iter()
+                .find_map(|w| w.downcast_ref::<gtk::Entry>())
+                .unwrap();
+            wait_for("path menu and entry ready", || {
+                menu.is_mapped() && menu.width() > 0 && entry.is_mapped() && entry.width() > 0
+            });
             menu.popup();
             let popup = menu.popover().unwrap();
-            wait_for("path copy menu", || popup.is_mapped());
             let button = menu_item(&popup, "Copy paths");
+            wait_for("mapped path copy button", || {
+                button.is_mapped() && button.width() > 0
+            });
             assert!(button.is_sensitive());
             assert!(button.tooltip_text().unwrap().contains("2 unique paths"));
             button.emit_clicked();
@@ -720,12 +732,12 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK,
             );
         }
-        wait_for("path copy closes picker", || !owns_keyboard(&window));
         let copied = gtk::glib::MainContext::default()
             .block_on(owner.clipboard().read_text_future())
             .unwrap()
             .unwrap();
-        assert_eq!(copied, "./one.rs\n./two.rs");
+        assert_eq!(copied, "./one.rs\n./two.rs", "via_menu={via_menu}");
+        wait_for("path copy closes picker", || !owns_keyboard(&window));
     }
     window.close();
 }
