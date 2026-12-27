@@ -34,6 +34,7 @@ Unified 历史文件若版本不受支持、损坏或无法读取，pane 仍可�
 forge --help
 forge --version
 forge --list-windows
+forge --list-windows --ids
 forge --list-windows --json
 forge --inspect-window ID
 forge --inspect-window ID --json
@@ -368,12 +369,23 @@ reducer、不新增落盘字段；repo 无法验证或身份切换中时使用�
 可先用 `forge --inspect-window ID` 查看可恢复的标签数、每个标签的窗格数、选中的标签编号和对话数据状态。
 检查不会领取或改写快照，也不会显示标签名、目录、命令或对话正文。
 确认后把该编号完整传给 `forge --restore-window ID`，例如 `forge --restore-window 1234-5678-9000`。
+
+用 `forge --generate-completion SH` 生成当前 Shell 的补全脚本，`SH` 可选 `bash`、`zsh`、`fish` 或 `pwsh`（PowerShell）。
+如果 Zsh 尚未启用补全，先运行 `autoload -Uz compinit && compinit`。
+加载脚本后，在 `forge --inspect-window` 或 `forge --restore-window` 后输入空格，再按 `Tab` 补全窗口编号。
+也可以先输入编号的前几位。补全只读取窗口清单，不会领取快照。
+
 每次领取使用一次编号，窗口再次关闭后会产生新编号。找不到该编号、另一窗口已领取或没有可恢复内容时，
 Forge 会以非零状态退出，其余快照仍可正常领取。直接运行 `forge` 仍按默认策略恢复。
 
 列表只检查已发布的窗口文件，不读取标签、命令、路径和对话内容，也不包含活动窗口、旧版 `tabs.state` 或恢复副本。
 因此列出的快照仍可能在打开时发现内容损坏。脚本可用 `forge --list-windows --json` 读取 `windows` 数组，
 每项包含 `id`、`modified_unix_seconds` 和 `size_bytes`。若目录扫描不完整，命令返回非零状态，`windows` 为 `null`。
+
+只需编号时，用 `forge --list-windows --ids` 按保存时间从新到旧列出窗口，每行一个编号。
+没有已保存的窗口时，命令成功退出且不输出任何行。目录扫描失败时，退出码为 `1`，不输出部分编号。
+`--ids` 仅用于 `--list-windows`，与 `--json` 不能同用。
+
 `--restore-window` 可与 `--mode` 搭配，但不能与启动目录、`--execute`、`--ide`、`--terminal`、`--safe-mode` 或 `--no-restore` 同用。
 
 `forge --inspect-window ID --json` 返回 `id` 和 `window`。`window` 中的 `panes_per_tab` 按恢复顺序列出窗格数，
@@ -396,6 +408,10 @@ Forge 会以非零状态退出，其余快照仍可正常领取。直接运行 `
 按 `Ctrl+Shift+F` 搜索当前窗格，普通文本忽略大小写，输入 `/expression/` 使用正则。
 用 Enter 和 Shift+Enter 在结果间移动，按 Esc 关闭。清空输入会清除高亮。
 已完成命令和输出的文本视图会保留匹配位置，连续跳转时无需重新扫描整份文档。
+
+在 Block 和 Chat 窗格中，查找已完成的命令和输出时会跳过被筛选隐藏的卡片。
+例如，有失败卡片时，先按 `Ctrl+Shift+X` 只显示这些卡片，再按 `Ctrl+Shift+F` 查找报错。
+符合筛选条件的卡片即使折叠或滚出屏幕，仍能搜到。按 `Ctrl+Shift+N`（**Show all blocks**）可清除筛选。
 
 查询最长 8 KiB。增量搜索最多检查 4 MiB，扫描时在不同搜索区域之间检查 4 毫秒的时间预算，
 最多记录 10,000 处匹配。结果不完整时，计数旁会显示 `+`。若扫描已完成命令时超时，
@@ -436,6 +452,8 @@ Forge 会以非零状态退出，其余快照仍可正常领取。直接运行 `
 即可查看所有勾选项，即使当前筛选没有匹配结果。此时按 `Ctrl+Enter` 可按快照顺序逐行复制这些项目，
 按 `Shift+Enter` 可复制为 JSON 数组。取消最后一项勾选后，列表会清空并停用批量复制。
 再次按 `F3` 或选择 **Back to filter** 可返回原筛选和选中行。直接编辑筛选词会切回筛选结果。
+修改筛选词后，选中行回到第一项，已有勾选保留。若新旧筛选命中相同的项目，
+替换筛选词时，隐藏的勾选项不会短暂出现或加入批量复制。
 
 误按 `Shift+F2` 清空勾选时，按 `F4`（**Undo marks**）可一次恢复整批勾选，包括隐藏项。
 在 **Show marked** 中取消了最后一项，也能按 `F4` 找回。按 `Shift+F4`（**Redo marks**）可重做。
@@ -496,7 +514,7 @@ prompt、command 和 output。它不读取 live VTE、不跳转原终端、不�
 |---|---|
 | 命令历史面板 | `Ctrl+Shift+H` |
 | 跨块行搜索 | `Ctrl+Shift+G` |
-| 跳到首个失败块 / 最早块 | `Ctrl+Shift+X` / `Ctrl+Shift+N` |
+| 只看失败卡片 / 显示全部卡片 | `Ctrl+Shift+X` / `Ctrl+Shift+N` |
 | workflow | `Ctrl+Shift+M` |
 | AI 分析选中块 | `Ctrl+Shift+Q` |
 | Shell Agent | `Ctrl+Alt+G` |
@@ -587,7 +605,7 @@ Block Search 4.2 新增 **Bookmarked** 元数据筛选。它与 Failed、Slow、
   把块流收窄到匹配的卡片：不匹配的被隐藏且不再占据虚拟画布高度，`Up/Down` 选择会跳过它们，
   `Ctrl+Shift+A` 只选中可见的。期间载入的历史和新完成的命令都遵循当前筛选条件。**Show all blocks** 恢复
   全部（没有过滤时它保持原来的「跳到最早的块」含义）。被信号停止的命令不计入 failed。
-  逐个跳转仍由 `Ctrl+Shift+X` 和书签跳转负责。
+  要逐个查看失败卡片，可在命令面板选择 **Jump to previous failed block** 或 **Jump to next failed block**。
 - **Collapse all blocks** / **Expand all blocks** 一次收起或展开全部完成块的输出，
   **Collapse or expand block** 只作用于选中块（没有选中时作用于最新块）。折叠会同时缩小该块在
   虚拟画布上的高度，因此滚动条长度与实际内容一致。这三个动作和 Undo 一样默认不占快捷键，
@@ -633,7 +651,7 @@ Block Search 4.2 新增 **Bookmarked** 元数据筛选。它与 Failed、Slow、
 
 退出状态区分「失败」与「被停止」：`130`（SIGINT，包括 Ctrl+C 和状态条的 Stop）、
 `141`（SIGPIPE）和 `143`（SIGTERM）显示为中性的 `⊘` 卡片与 `exit:N · interrupted` 徽章，
-不参与滚动条失败标记、`Ctrl+Shift+X` 失败跳转和 Failed 过滤；原始退出码在徽章、导出和历史里
+不参与滚动条失败标记、`Ctrl+Shift+X` 失败卡片筛选和跨块搜索的 **Failed** 筛选。原始退出码在徽章、导出和历史里
 完整保留，因此按精确 exit code 过滤仍能找到它们。`Ctrl+Z` 挂起的 `148`（SIGTSTP）同样是中性
 卡片，徽章为 `exit:148 · suspended`，提示用 `fg` 恢复。SIGSEGV、SIGABRT、SIGQUIT、SIGKILL
 这类真正的故障仍然是红色失败。
@@ -676,7 +694,8 @@ JSONL 历史默认位于 `${XDG_STATE_HOME:-~/.local/state}/forge/history.jsonl`
 面板优先使用当前窗格的最新记录，再从磁盘补入其他命令。按命令原文去重后再筛选，
 所以同一命令先失败后成功时，`status:failed` 不会找出较早的失败记录。
 历史模式最多搜索 2,000 条命令，每页最多显示 100 条。超过一页时，页脚显示当前范围和总数，
-例如 `101–200 / 237`。按 `Alt+PgDn` 翻到下一页，按 `Alt+PgUp` 返回上一页。
+例如 `101–200 / 237`。点击计数左右的箭头可翻页，首页的左箭头和末页的右箭头会变灰。
+也可按 `Alt+PgDn` 翻到下一页，按 `Alt+PgUp` 返回上一页。
 单按 `PgDn` 或 `PgUp` 仍在本页内移动 8 行。按 Enter 回填选中的命令，不会自动执行。
 修改查询后回到第一页。后台补入记录时，面板会尽量保持原命令选中，即使它已移到另一页。
 磁盘只读取文件末尾最多 4 MiB，更早的内容未读取时会有提示。

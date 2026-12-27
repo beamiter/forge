@@ -6,13 +6,20 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Complete saved window IDs for `--inspect-window` and `--restore-window`
+  in Bash, Zsh, fish and PowerShell. Use `forge --list-windows --ids` for
+  a newline-separated list, newest first.
+- Exclude filtered cards from incremental Find results and the scan budget.
+  Folded and offscreen cards remain searchable.
+- Skip redundant row updates in Quick Select when an edit keeps the same
+  matches and filter status. Editing still returns to the first result.
 - List saved windows with `forge --list-windows` or `--list-windows --json`.
   Check the tabs, panes and conversation status with `--inspect-window ID`
   or `--inspect-window ID --json` before using `--restore-window ID`.
   A missing ID leaves other windows alone.
 - Use `cmd:"cargo test" -cmd:--doc -cwd:/tmp` in command history to include
   literal text and exclude commands or directories. Browse up to 2,000
-  commands with Alt+PgUp and Alt+PgDn, 100 results at a time.
+  commands with the footer arrows or Alt+PgUp and Alt+PgDn, 100 results at a time.
 - Press Ctrl+Shift+Enter in Quick Select to copy unique file paths from
   the current batch. Valid line and column suffixes are removed.
 - Mark a visible range in Quick Select with Shift+F3 after checking its

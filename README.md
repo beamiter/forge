@@ -453,6 +453,7 @@ forge --safe-mode
 ```bash
 forge --help
 forge --list-windows --json # 按保存时间列出可选择的窗口快照
+forge --list-windows --ids  # 仅输出编号，每行一个，最近保存的排在前面
 forge --inspect-window ID --json # 用上一步的编号只读检查一个窗口
 forge --doctor --json       # 同时报告 ready / active 会话快照数量
 forge --check-config --json
@@ -554,7 +555,8 @@ CLI 补全可按需加载，支持 bash、zsh、fish 和 PowerShell，不需要�
 # bash
 source <(forge --generate-completion bash)
 
-# zsh
+# zsh（已启用补全时可跳过初始化）
+(( $+functions[compdef] )) || { autoload -Uz compinit && compinit; }
 source <(forge --generate-completion zsh)
 
 # fish
@@ -563,6 +565,11 @@ forge --generate-completion fish | source
 # PowerShell
 forge --generate-completion pwsh | Out-String | Invoke-Expression
 ```
+
+加载后，输入 `forge --inspect-window ` 或 `forge --restore-window ` 再按 `Tab` 可补全已保存的窗口编号。
+也可以输入编号前几位，或使用 `--inspect-window=` 这种写法。补全只读取窗口清单，不会领取快照。
+脚本可直接使用 `forge --list-windows --ids`。没有可用窗口时输出为空，清单读取失败时退出码为 1。
+`--ids` 与 `--json` 不能同时使用。
 
 Block 模式可通过 `finished_block_viewport_rows` 调整长块出现顶部/底部导航控件的行数阈值；`block_compact = true` 可启用更接近 anvil/Warp 的紧凑块间距。两项配置均保持 GTK4 原生实现，不增加运行时依赖。
 
@@ -603,7 +610,7 @@ jsh_update_check = "daily"    # "startup" 每次启动联网；"daily" 复用缓
 | 配置 / 重载 | `Ctrl+Shift+O` / `Ctrl+Shift+R` |
 | SSH 主机选择 | `Ctrl+Shift+S` |
 | Block 历史 / 跨块搜索 | `Ctrl+Shift+H` / `Ctrl+Shift+G` |
-| workflow / 失败块 / 最早块 | `Ctrl+Shift+M` / `Ctrl+Shift+X` / `Ctrl+Shift+N` |
+| workflow / 只看失败卡片 / 显示全部卡片 | `Ctrl+Shift+M` / `Ctrl+Shift+X` / `Ctrl+Shift+N` |
 | 全选 / 回填 / 清空 Block | `Ctrl+Shift+A` / `Ctrl+Shift+I` / `Ctrl+Shift+K` |
 | 回填 / 重跑选中块 | `Enter` / `Ctrl+Enter` |
 | 删除选中块 | `Delete` |
@@ -665,7 +672,9 @@ Static 模式只限制动画，仍支持用户明确开启的文字提醒。
 网址等其他项目会被跳过。没有路径时，剪贴板保持原样。
 
 按 `F3` 或在下拉菜单中选择 **Show marked**，就能按快照顺序查看并复制所有勾选项，包括被筛选隐藏的项目。
-再次按 `F3` 或选择 **Back to filter** 可返回原筛选和选中行，编辑筛选词也会退出查看。
+再次按 `F3` 或选择 **Back to filter** 可返回原筛选和选中行。
+编辑筛选词会退出查看并选中第一条匹配项，已有勾选保留。换成匹配项相同的筛选词时，
+隐藏的勾选项不会短暂出现或加入批量复制。
 在此视图中取消最后一项勾选后，列表会保持为空，批量复制也会停用。
 
 按 `Insert` 勾选起点，移到终点后按 `Shift+F3`，即可勾选两端之间的可见项。
@@ -801,7 +810,8 @@ AI provider、model、endpoint 和 API key 均可在 Settings 的 **AI & Agent**
 也可以在 `Ctrl+Shift+P` 中输入 `@状态：失败 目录：/project cargo`。用 `exit:127` 查找特定退出码，用 `status:interrupted` 找回被停止的命令。
 用 `cmd:"cargo test" -cmd:--doc -cwd:/tmp` 匹配含连续文本 `cargo test` 的命令，并排除含 `--doc` 的命令和工作目录含 `/tmp` 的记录。
 每条命令只检查最新记录，当前窗格优先。历史模式最多搜索 2,000 条命令，每页最多显示 100 条。
-按 `Alt+PgDn` 或 `Alt+PgUp` 翻页，单按 `PgDn` 或 `PgUp` 在本页内移动 8 行。修改查询会回到第一页。
+有多页结果时，点击页脚计数两侧的箭头，或按 `Alt+PgDn`、`Alt+PgUp` 翻页。
+单按 `PgDn` 或 `PgUp` 在本页内移动 8 行。修改查询会回到第一页。
 即使预览被截短，仍检索完整保留命令，按 `Enter` 仅回填原文。[更多筛选示例](docs/USER_GUIDE.md#6-统一命令面板历史与-workflow)
 
 命令面板使用模糊匹配；输入 `>` 只看动作、`@` 只看当前窗格和 JSONL 命令历史、`:` 只看 workflow、`?` 提交自然语言命令请求。历史和 workflow 只写入当前编辑行；`?` 请求会绑定当前 Block pane，在块流中显示可 Stop/Retry/Regenerate 的审阅卡，并携带可见的 selected Block 不可信上下文。它与命令纠正、Shell Agent proposal 共用可编辑、复制、动态风险提示的审阅逻辑，主操作只会 **Insert for review**，不会执行。所有审阅式插入都拒绝 CR、LF、Tab、NUL 和终端控制字符，避免多行条目越过“不提交”边界。`Ctrl+Alt+G` 或顶部栏的 **Agent** 开关会打开绑定当前 Block pane 的 Shell Agent；若打开时已选中 finished Block，它会作为可见、可移除的不可信上下文附加。Agent 显示目标、provider/model、shell、回合进度、activity 与实时 prompt readiness，可单独 Stop/Retry 当前模型请求，并可切换持久化的 typo-like 命令纠正。严格 JSON proposal 可复制、编辑、Reject、**Insert only** 或逐条 **Approve & Run**；Insert only 只回填普通 shell 编辑行并在 Agent 上下文记录“未执行”，危险命令执行仍需第二次确认。完成块的退出码和截断输出随后回灌到下一轮；`done` 后可用 **Follow up** 保留上下文追问，回合耗尽后可用 **New task** 在同一 pane 重置 Agent transcript 与预算。
@@ -921,11 +931,13 @@ AI / Agent / 命令面板的建议仍然只 **Insert for review**，永不自行
 清空提示里的 **Undo** 只恢复这次清空的卡片，并合并仍保留的书签和多选状态。
 如果随后又删除或清空了卡片，旧提示会失效。可用命令面板撤销最近一次移除。
 重复清空空窗格不会覆盖撤销记录。全屏程序占用窗格或历史容量不足以恢复任何卡片时，仍可通过 **Undo** 重试。
-**Show only failed blocks** / **Show only slow blocks** / **Show only bookmarked blocks** 会真正
-收窄块流：不匹配的卡片被隐藏且不再占据虚拟画布高度（滚动条随之变短），选择用的方向键会跳过
-它们，过滤期间新完成的命令若不匹配也不会冒出来；**Show all blocks** 恢复全部。被信号停止的
-命令不算失败，因此不会出现在 failed 过滤里。
-历史记录在后台载入后也会按当前条件筛选。若此时全屏程序仍在运行，退出全屏后才显示匹配的卡片。
+
+在 Block 和 Chat 窗格中，可从命令面板选择 **Show only failed blocks**、**Show only slow blocks**
+或 **Show only bookmarked blocks**。不匹配的卡片会隐藏，不再占用滚动空间，方向键也会跳过它们。
+按 `Ctrl+Shift+F` 查找已完成的命令和输出时，隐藏的卡片不计入结果。符合筛选条件的卡片即使折叠
+或滚出屏幕也能搜到。按 `Ctrl+Shift+N`（**Show all blocks**）可清除筛选，未筛选时会跳到最早的卡片。
+新完成的命令和后台载入的历史记录也会按当前条件筛选。若此时全屏程序仍在运行，退出全屏后才显示匹配的卡片。
+
 **Collapse all blocks** / **Expand all blocks** / **Collapse or expand block** 同样在命令面板里，
 用于快速收拢一长串输出；这三个和 Undo 一样默认不占快捷键，可在 `[keybindings]` 里自行绑定
 （`collapse_all_blocks`、`expand_all_blocks`、`toggle_block_collapsed`、`undo_clear_blocks`）。
@@ -948,7 +960,7 @@ AI / Agent / 命令面板的建议仍然只 **Insert for review**，永不自行
 命令运行超过 2 秒后，顶部会出现常驻的运行状态条（`▶ 命令 用时` 加一键 Stop），
 不必先滚动离开底部才能看到；滚动到历史中时它会立即出现，并在 alt-screen 程序下让位。
 被信号停止的命令（`130` SIGINT、`141` SIGPIPE、`143` SIGTERM）使用独立的 `⊘ interrupted`
-中性样式，不计入失败：滚动条失败标记、`Ctrl+Shift+X` 失败跳转和 Failed 过滤都会跳过它们，
+中性样式。滚动条失败标记、`Ctrl+Shift+X` 失败卡片筛选和跨块搜索的 **Failed** 筛选都会跳过它们，
 原始退出码仍完整保留在徽章、导出和历史中。
 生命周期由历史恢复、缺失结束 marker 推断或仍不完整时，卡片头部会显示
 `recovered` / `inferred` / `incomplete` chip；健康记录与普通后台输出不显示额外状态。

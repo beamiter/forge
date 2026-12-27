@@ -76,7 +76,9 @@ case-sensitive substrings. History mode keeps the sorted scores and indices
 for the current query. Switching pages builds up to 100 rows from that list
 without rescoring. A new query resets the page. A background refresh rebuilds
 the index and follows the full selected command across page boundaries.
-Rows share the full command text with the snapshot.
+Rows share the full command text with the snapshot. The footer shows page
+buttons only for multiple pages and disables each at its boundary. Clicks
+and keyboard shortcuts consult the same input method composition state.
 
 The native Shell Agent captures one active Block `TermView` as its target and surfaces its cwd, provider/model, shell, safety state, turn budget, transcript, and the persistent review-first command-correction toggle. Selected Block data and pane environment metadata are byte-bounded, JSON-encoded, and carried only as explicitly untrusted user-role context; truncation is visible in the context chip. A pure bounded state machine accepts only strict JSON `say`, `run`, or `done` actions and compacts its own transcript to 128 KiB/128 entries; unknown fields, prose, stale proposal IDs, invalid transitions, multi-line/control-character commands, and malformed transitions fail closed. Natural-language suggestions, corrections and Agent proposals share one GTK command-review component for edit validation, live risk presentation, copy and primary-action semantics. Only an explicit **Approve & Run** may enter the execution transition; **Insert only** instead records a non-executed manual-review transition and writes no Enter. Execution preserves the exact approved visible text, recomputes risk after edits and common shell wrappers, requires a second exact-command confirmation for recognized dangerous operations, refuses approval unless the pinned prompt is idle and empty, then correlates the resulting finished block before feeding its bounded observation back into the next turn.
 
@@ -95,7 +97,10 @@ The entire compact AI collection, not each chat independently, has an 8 MiB JSON
 Window-state parsing records whether complete layouts were omitted without changing the public parser or selected-tab remapping. The startup loader combines this signal with AI-payload rejection and moves the source aside once before autosave. A failed recovery move blocks session writes for the process's immutable active path; normal saves, preserved-workspace AI refreshes, and publication recheck this gate when they execute. Successful actual reload or a genuinely missing source restores write authority. Recovery copies retain the existing eight-file pruning policy; this is bounded recovery, not indefinite archival.
 
 The read-only `--list-windows` inventory returns ready file IDs, modification
-times and sizes without parsing their contents. `--inspect-window ID` opens
+times and sizes without parsing their contents. Shell completions call
+`--list-windows --ids` for a newline-delimited stream of numeric IDs in
+inventory order. The scan finishes before writing the first ID, so a failed
+scan cannot produce a partial set of candidates. `--inspect-window ID` opens
 one ready snapshot and runs the same bounded decoder as restore. It checks
 the file identity again after reading and reports only tab and pane counts,
 the remapped one-based selection, layout omissions and conversation status.
@@ -271,7 +276,10 @@ its signal handler on drop.
 
 Incremental Find stores the first search window inline for every surface.
 Only Unified can allocate a second window for wrapped history. Block and
-Chat share immutable rendered output with each finished card.
+Chat share immutable rendered output with each finished card. The search
+iterator keeps the original indices for navigation and skips filtered cards
+before charging bytes or checking whether another card remains. Folding or
+scrolling a card out of view does not remove it from the search.
 Filtered text is copied only after it fits the remaining scan budget.
 The full displayed byte count still applies to a shared document.
 Completed native surfaces install their regex after scanning so selection
@@ -304,7 +312,10 @@ The example menu appends a complete filter or leaves the query untouched if the
 entry lacks space.
 
 Quick Select tracks visibility and marks in two 128-bit masks indexed by
-the original snapshot row. F2 adds the current matches to the marked set.
+the original snapshot row. On a text notification it compares the visible
+mask and filter error. If both are unchanged, it resets selection and scroll
+without updating all rows. A fresh snapshot or an edit that exits marked
+review always updates the full display. F2 adds the current matches to the marked set.
 Ctrl+F2 removes only the current matches. Ctrl+Shift+F2 toggles each
 matching bit once per key press, preserving hidden marks. Shift+F2 clears the set,
 including hidden rows. All batch formats use the same ordered intersection
