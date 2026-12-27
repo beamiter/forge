@@ -112,7 +112,14 @@ fn on_choice(
             // A held Return must not repeat into the entry, which would
             // immediately copy a matching row and dismiss the picker.
             crate::enter_ownership::claim_pressed();
-            popup.popdown();
+            // GtkButton can emit clicked during KeyRelease. Popping down
+            // immediately can briefly deactivate the window and invalidate
+            // that release. Let it settle first, but apply the choice now.
+            if crate::enter_ownership::claimed_release_pending() {
+                gtk::glib::idle_add_local_once(move || popup.popdown());
+            } else {
+                popup.popdown();
+            }
             if query.is_mapped() && !input.resume_preedit() {
                 query.grab_focus_without_selecting();
                 apply(&query);
