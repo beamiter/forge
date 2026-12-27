@@ -8,6 +8,9 @@ use std::{
     rc::Rc,
 };
 
+#[path = "quick_select_filters.rs"]
+mod filters;
+
 #[cfg(forge_shared_terminal)]
 impl QuickSelect {
     /// Use the same cell provenance and concealment rules for both GTK hosts.
@@ -540,7 +543,8 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     crate::ui::reference_shell::style_workspace_dialog(&dialog);
     dialog.add_css_class("quick-select");
     let toolbar = adw::ToolbarView::new();
-    toolbar.add_top_bar(&adw::HeaderBar::new());
+    let header = adw::HeaderBar::new();
+    toolbar.add_top_bar(&header);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
     body.set_margin_start(14);
     body.set_margin_end(14);
@@ -625,7 +629,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     body.append(&footer);
     // Keep each shortcut and its description on the same line.
     let help = gtk::Label::builder()
-        .label("F5 Refresh   ↑ ↓ Navigate   Enter Copy   Alt+1–9 Copy   Ctrl+Enter Copy matches   Shift+Enter JSON   Esc Cancel")
+        .label("F1 Filters   F5 Refresh   ↑ ↓ Navigate   Enter Copy   Alt+1–9 Copy   Ctrl+Enter Copy matches   Shift+Enter JSON   Esc Cancel")
         .wrap(true)
         .build();
     help.add_css_class("caption");
@@ -668,6 +672,8 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     // Escape must reach GtkText before the dialog navigates or dismisses.
     let find_input = crate::find_input::FindInput::default();
     find_input.bind(&query);
+    let filters = filters::menu(&query, &find_input);
+    header.pack_start(&filters);
     let finish = {
         let find_input = find_input.clone();
         let dialog = dialog.downgrade();
@@ -752,8 +758,13 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     });
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    // Modal key events can bypass the application window's capture path.
+    // Track the physical press here too, across both focus transitions:
+    // filter menu to entry and Quick Select back to the originating PTY.
+    crate::enter_ownership::install_controller(&keys);
     let weak_dialog = dialog.downgrade();
     let weak_query = query.downgrade();
+    let weak_filters = filters.downgrade();
     let f5_held = Rc::new(Cell::new(false));
     keys.connect_key_released({
         let f5_held = f5_held.clone();
@@ -772,6 +783,22 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             return false.into();
         };
         let mods = state & gtk::accelerator_get_default_mod_mask();
+        if let Some(menu) = weak_filters.upgrade() {
+            if menu.is_active() {
+                // Let the popover handle navigation and activation locally.
+                if key == Key::Escape {
+                    menu.popdown();
+                    return true.into();
+                }
+                return false.into();
+            }
+            if key == Key::F1 && mods.is_empty() {
+                if !find_input.resume_preedit() {
+                    menu.popup();
+                }
+                return true.into();
+            }
+        }
         if key == Key::F5 && mods.is_empty() {
             if !repeat {
                 if let Some(query) = weak_query.upgrade() {

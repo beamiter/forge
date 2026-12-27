@@ -129,11 +129,39 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                     && keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &mods])
                 {
                     keys.emit_by_name::<()>("key-released", &[&key, &0u32, &mods]);
+                    // Signal emission has no GDK KeyRelease event. End the
+                    // synthetic press explicitly between independent gestures.
+                    // The native keyboard fixture exercises physical repeats.
+                    crate::enter_ownership::reset_for_test();
                     return;
                 }
             }
         }
         panic!("unhandled picker key {key:?}");
+    };
+    let filters = widgets
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::MenuButton>())
+        .find(|menu| menu.icon_name().as_deref() == Some("list-add-symbolic"))
+        .expect("filter menu");
+    let popup = filters.popover().unwrap();
+    let add_host = || {
+        press(Key::F1, ModifierType::empty());
+        wait_for("filter menu is mapped", || popup.is_mapped());
+        let mut controls = Vec::new();
+        descendants(popup.upcast_ref(), &mut controls);
+        let host = controls
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Label>())
+            .find(|label| label.text() == "host:example.org")
+            .unwrap();
+        host.ancestor(gtk::Button::static_type())
+            .and_downcast::<gtk::Button>()
+            .unwrap()
+            .emit_clicked();
+        wait_for("returned from filter menu", || {
+            !filters.is_active() && text.is_focus()
+        });
     };
     let assert_visible = |index| {
         let row = list.selected_row().unwrap();
@@ -195,6 +223,14 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         window.width() <= 340 && copy.width() > 0
     });
     assert_visible(48);
+    press(Key::F1, ModifierType::empty());
+    wait_for("compact filter menu", || popup.is_mapped());
+    press(Key::Escape, ModifierType::empty());
+    wait_for("Escape closes only the filter menu", || {
+        !filters.is_active() && text.is_focus()
+    });
+    assert_eq!(query.text(), "source:history");
+    assert_visible(48);
     for widget in [query.upcast_ref::<gtk::Widget>(), copy.upcast_ref()] {
         let b = widget.compute_bounds(&window).unwrap();
         assert!(b.x() >= 0.0 && b.x() + b.width() <= window.width() as f32 + 0.5);
@@ -212,6 +248,19 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         assert!(value.layout().index_to_pos(offset as i32).width() > 0);
     }
 
+    // Always append a complete token. Select only its editable value,
+    // using character offsets even when the existing query is non-ASCII.
+    query.set_text("类型：网址");
+    add_host();
+    assert_eq!(query.text(), "类型：网址 host:example.org");
+    assert_eq!(query.selection_bounds(), Some((11, 22)));
+    assert!(!copy.is_sensitive());
+    query.set_text("类型：网址 host:example.test");
+    assert!(copy.is_sensitive());
+    let full = "中".repeat(query.max_length() as usize - 4);
+    query.set_text(&full);
+    add_host();
+    assert_eq!(query.text(), full);
     query.set_text("中");
     press(Key::Down, ModifierType::empty());
     assert_visible(41);
@@ -219,6 +268,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     // A focus transfer may leave the preedit alive in GtkText.
     for (key, mods) in [
         (Key::F5, ModifierType::empty()),
+        (Key::F1, ModifierType::empty()),
         (Key::_1, ModifierType::ALT_MASK),
         (Key::Return, ModifierType::CONTROL_MASK),
     ] {

@@ -1,0 +1,119 @@
+//! Insert editable examples into the existing Quick Select query.
+use super::*;
+use crate::find_input::FindInput;
+
+const EXAMPLES: &[(&str, &str)] = &[
+    ("Type", "type:path"),
+    ("Source", "source:history"),
+    ("Host", "host:example.org"),
+    ("Directory", "dir:src"),
+    ("File name", "name:main.rs"),
+    ("Extension", "ext:rs,md"),
+    ("Line range", "line:7-20"),
+    ("Column", "col:2"),
+    ("Exclude", "-dir:target"),
+];
+
+fn insert_example(entry: &gtk::Entry, example: &str) {
+    let text = entry.text();
+    let space = if text.is_empty() || text.ends_with(char::is_whitespace) {
+        ""
+    } else {
+        " "
+    };
+    let mut end = text.chars().count() as i32;
+    let addition = format!("{space}{example}");
+    // GtkEntry would otherwise accept just the prefix that still fits.
+    // A truncated exclusion could silently broaden the clipboard contents.
+    if end + addition.chars().count() as i32 > entry.max_length() {
+        entry.error_bell();
+        return;
+    }
+    entry.insert_text(&addition, &mut end);
+    let (_, value) = example.split_once(':').unwrap();
+    entry.select_region(end - value.chars().count() as i32, end);
+}
+
+pub(super) fn menu(query: &gtk::Entry, input: &FindInput) -> gtk::MenuButton {
+    let menu = gtk::MenuButton::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("Add a filter (F1)")
+        .build();
+    menu.update_property(&[gtk::accessible::Property::Label("Add a filter")]);
+    let popup = gtk::Popover::new();
+    crate::enter_ownership::install_widget(&popup);
+    popup.add_css_class("forge-popup");
+    let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let title = gtk::Label::new(Some("Add a filter"));
+    title.add_css_class("heading");
+    title.set_margin_top(6);
+    title.set_margin_bottom(6);
+    items.append(&title);
+    for &(name, example) in EXAMPLES {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let value = gtk::Label::new(Some(example));
+        value.add_css_class("monospace");
+        value.add_css_class("dim-label");
+        value.set_hexpand(true);
+        value.set_xalign(1.0);
+        row.append(&gtk::Label::new(Some(name)));
+        row.append(&value);
+        let button = gtk::Button::builder().child(&row).build();
+        button.add_css_class("flat");
+        button.update_property(&[gtk::accessible::Property::Label(&format!(
+            "{name}, {example}"
+        ))]);
+        button.connect_clicked({
+            let popup = popup.downgrade();
+            let query = query.downgrade();
+            let input = input.clone();
+            move |_| {
+                let (Some(popup), Some(query)) = (popup.upgrade(), query.upgrade()) else {
+                    return;
+                };
+                // A held Return must not repeat into the entry, which would
+                // immediately copy a matching row and dismiss the picker.
+                crate::enter_ownership::claim_pressed();
+                popup.popdown();
+                if query.is_mapped() && !input.resume_preedit() {
+                    query.grab_focus_without_selecting();
+                    insert_example(&query, example);
+                }
+            }
+        });
+        items.append(&button);
+    }
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(360)
+        .child(&items)
+        .build();
+    popup.set_child(Some(&scroll));
+    popup.connect_closed({
+        let query = query.downgrade();
+        let menu = menu.downgrade();
+        move |_| {
+            // GTK restores the toggle's focus after ::closed. Only reclaim it
+            // from that button, never from a new focus owner or reopened menu.
+            let query = query.clone();
+            let menu = menu.clone();
+            gtk::glib::idle_add_local_once(move || {
+                let (Some(entry), Some(menu)) = (query.upgrade(), menu.upgrade()) else {
+                    return;
+                };
+                if entry.is_mapped()
+                    && !menu.is_active()
+                    && menu
+                        .root()
+                        .and_then(|root| root.focus())
+                        .is_some_and(|widget| widget.is_ancestor(&menu))
+                {
+                    entry.grab_focus_without_selecting();
+                }
+            });
+        }
+    });
+    menu.set_popover(Some(&popup));
+    menu
+}

@@ -1024,8 +1024,11 @@ os.write(1, b'Compiler diagnostics\r\n'
             b'./src/ui/c.rs#L7C4-L9C2\r\n'
             b'./src/ui-old/d.rs:7:2\r\n'
             b'\x1b[8m./src/ui/hidden.rs:7:2\x1b[0m\r\n'
+            b'https://Api.Example.org:443/health\r\n'
+            b'https://other.test/?next=api.example.org\r\n'
+            b'https://api.example.org@other.test/path\r\n'
             b'picker-ready\r\n')
-Path(__file__).with_name('receipt').write_bytes(os.read(0, 1))
+Path(__file__).with_name('receipt').write_bytes(os.read(0, 1) + os.read(0, 1))
 os.read(0, 1)
 """)
     with application(binary, config, env, root / 'forge.log', restore=False) as process:
@@ -1040,14 +1043,36 @@ os.read(0, 1)
         query = 'dir:src/ui line:7 col:2'
         type_query(query)
         wait_for('Quick Select receives the filter', lambda: accessible_text(focused(field)) == query)
-        xdotool('key', '--clearmodifiers', 'shift+Return')
+        # Lift Shift first. Repeats of the same physical Return must not
+        # become unmodified submissions after focus returns to the shell.
+        xdotool('keydown', 'Shift_L', 'keydown', 'Return', 'keyup', 'Shift_L',
+                'sleep', '1.3', 'keyup', 'Return')
         wait_for('Quick Select returns focus to the terminal', lambda: focused('Shared terminal screen'))
         copied = subprocess.check_output(['xclip', '-selection', 'clipboard', '-out'], timeout=3)
         assert json.loads(copied) == ['./src/ui/b.rs#L7C2-L9C4', './src/ui/a.rs:7:2'], copied
+        xdotool('key', '--clearmodifiers', 'ctrl+shift+space')
+        wait_for('second Quick Select', lambda: focused(field))
+        type_query('source:grid')
+        wait_for('the source filter', lambda: accessible_text(focused(field)) == 'source:grid')
+        xdotool('key', '--clearmodifiers', 'F1')
+        wait_for('filter examples', lambda: focused('Type, type:path'))
+        # The inserted example has copyable matches. Holding the confirmation
+        # must not activate the result or send a repeated Enter to the PTY.
+        xdotool('keydown', 'Return', 'sleep', '1.3', 'keyup', 'Return')
+        wait_for('example appended to the original filter', lambda:
+                 accessible_text(focused(field)) == 'source:grid type:path')
+        type_query('url host:api.example.org')
+        wait_for('typing replaces just the selected value', lambda:
+                 accessible_text(focused(field)) == 'source:grid type:url host:api.example.org')
+        xdotool('key', '--clearmodifiers', 'shift+Return')
+        wait_for('focus after copying the filtered host', lambda: focused('Shared terminal screen'))
+        copied = subprocess.check_output(['xclip', '-selection', 'clipboard', '-out'], timeout=3)
+        assert json.loads(copied) == ['https://Api.Example.org:443/health'], copied
         receipt = root / 'receipt'
-        type_query('k')
-        wait_for('the shell receives input after copying', lambda: receipt.exists() and receipt.stat().st_size)
-        assert receipt.read_bytes() == b'k'
+        xdotool('key', '--clearmodifiers', 'k', 'Return')
+        wait_for('the shell receives a fresh Return after copying',
+                 lambda: receipt.exists() and receipt.stat().st_size == 2)
+        assert receipt.read_bytes() == b'k\r'
     print('Forge native Quick Select copies visible matching positions without typing into the PTY.')
 
 
