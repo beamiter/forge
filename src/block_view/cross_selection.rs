@@ -1520,7 +1520,11 @@ mod tests {
             retained.cmd_markup = Some("\x1b[7mprintf\x1b[27m\tretained".into());
             retained.output = "discarded sample\r\x1b[Kretained\tvalue".into();
             retained.output_notice = Some(super::super::FINISHED_OUTPUT_NOT_RETAINED.into());
-            assert_eq!(view.restore_deleted_blocks(vec![retained]), 1);
+            let deleted = super::super::DeletedBlock {
+                previous_id: record_ids.last().copied(),
+                block: retained,
+            };
+            assert_eq!(view.restore_deleted_blocks(vec![deleted]), 1);
             settle();
             let finished = view.finished_blocks.borrow();
             let restored = finished

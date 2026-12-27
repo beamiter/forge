@@ -205,6 +205,7 @@ tests=(
     block_view::history::tests::unified_pane_lifecycle_preserves_failed_and_incomplete_restore_bytes
     block_view::history::tests::unified_pane_fresh_drop_reopen_and_runtime_retention_remain_writable
     block_view::history::tests::pending_restore_respects_the_current_filter_and_card_heights
+    block_view::history::tests::undo_delete_preserves_document_order_across_a_delayed_load
     block_view::history::tests::explicit_clear_cancels_a_pending_history_retry_without_stale_failure
     block_view::history::tests::retry_save_again_reports_repeated_failure_from_real_pane
     block_view::history::tests::retry_reload_first_reports_repeated_failure_from_real_pane

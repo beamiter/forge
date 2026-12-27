@@ -2608,6 +2608,9 @@ impl TermView {
             );
         }
 
+        // The live document may already have an undoable deletion. The
+        // loaded prefix belongs before it, even if its IDs were minted later.
+        self.anchor_deleted_prefix(restored.last().map(|block| block.id));
         let fallback_cols = self.active.borrow().grid_cols() as i64;
         {
             let config = self.config.borrow();
@@ -2852,11 +2855,79 @@ mod tests {
     }
 
     #[cfg(all(target_os = "linux", forge_shared_terminal))]
+    pub(super) fn finish_test_block(view: &super::TermView, block: &BlockData) -> u64 {
+        use super::super::{
+            BoundedByteRing, CapturedFinalizeOutput, CommandTextSource, CompletedCommandRecord,
+            CompletionProvenance, LazyBlockRenderPayload,
+        };
+        let record = CompletedCommandRecord {
+            id: super::next_block_id(),
+            cmd: block.cmd.clone(),
+            exit_code: block.exit_code,
+            start_time_ms: None,
+            end_time_ms: None,
+            duration_ms: block.duration_ms,
+            cwd: None,
+            is_background: false,
+            completion_provenance: CompletionProvenance::ShellReported,
+            command_source: CommandTextSource::ShellReported,
+            start_mark_seen: true,
+        };
+        let mut bytes = BoundedByteRing::new(block.output.len().max(1));
+        bytes.append(block.output.as_bytes());
+        let payload = LazyBlockRenderPayload::new(
+            block.prompt.clone(),
+            CapturedFinalizeOutput::Foreground(Rc::new(std::cell::RefCell::new(bytes))),
+            crate::pty::INITIAL_WINSIZE,
+        );
+        view.render_backend.finalize_block(&record, &payload);
+        record.id
+    }
+
+    #[cfg(all(target_os = "linux", forge_shared_terminal))]
+    fn exercise_delayed_load<T>(
+        blocks: &[BlockData],
+        pending: impl FnOnce(&super::TermView) -> T,
+        restored: impl FnOnce(&super::TermView, T),
+    ) -> Arc<LoadedHistory> {
+        use crate::config::{Config, TerminalMode};
+        let directory = TestDir::new("filtered-load");
+        let base = directory.path().join("history.bin");
+        let path = block_history_path(&base, "filtered-load");
+        let mut config = Config::safe_defaults();
+        config.block_history_path = Some(base.to_string_lossy().into_owned());
+        write_history_snapshot(&path, blocks, config.block_history_compress, None).unwrap();
+        let view = Rc::new(
+            super::TermView::new_with_spawner(
+                &config,
+                &TerminalMode::Block,
+                &["cat".into()],
+                None,
+                Some("filtered-load"),
+                &[],
+                crate::pty::OwnedPty::spawn_shared,
+            )
+            .unwrap(),
+        );
+        let window = mount_native_history_view(&view);
+        let release = hold_history_worker(&path);
+        view.start_history_load();
+
+        let state = pending(&view);
+        release.send(()).unwrap();
+        wait_for_history_worker(&view);
+        restored(&view, state);
+        close_native_history_view(window, view);
+        wait_for_disk_queue();
+        assert!(crate::persistence::drain_failures().is_empty());
+        read_history_snapshot(&path, config.block_history_compress, 10).unwrap()
+    }
+
+    #[cfg(all(target_os = "linux", forge_shared_terminal))]
     #[test]
     #[ignore = "requires an isolated GTK display and a shared PTY"]
     fn pending_restore_respects_the_current_filter_and_card_heights() {
         use super::super::{BlockFilterKind, SLOW_BLOCK_THRESHOLD_MS};
-        use crate::config::{Config, TerminalMode};
         use gtk4::prelude::WidgetExt;
 
         jterm_core::child_env::capture_inherited_environment().unwrap();
@@ -2874,70 +2945,120 @@ mod tests {
             (BlockFilterKind::Slow, Some(1)),
             (BlockFilterKind::Bookmarked, None),
         ] {
-            let directory = TestDir::new("filtered-load");
-            let base = directory.path().join("history.bin");
-            let path = block_history_path(&base, "filtered-load");
-            let mut config = Config::safe_defaults();
-            config.block_history_path = Some(base.to_string_lossy().into_owned());
-            write_history_snapshot(&path, &blocks, config.block_history_compress, None).unwrap();
-            let view = Rc::new(
-                super::TermView::new_with_spawner(
-                    &config,
-                    &TerminalMode::Block,
-                    &["cat".into()],
-                    None,
-                    Some("filtered-load"),
-                    &[],
-                    crate::pty::OwnedPty::spawn_shared,
-                )
-                .unwrap(),
-            );
-            let window = mount_native_history_view(&view);
-            let release = hold_history_worker(&path);
-            view.start_history_load();
-            assert!(view.apply_block_filter(kind).is_none());
             let fullscreen = kind == BlockFilterKind::Failed;
-            if fullscreen {
-                view.render_backend.enter_fullscreen();
-            }
-            release.send(()).unwrap();
-            wait_for_history_worker(&view);
-            assert_eq!(view.finished_blocks.borrow().len(), blocks.len());
-            if fullscreen {
-                assert!(view
-                    .finished_blocks
-                    .borrow()
-                    .iter()
-                    .all(|card| !card.widget().get_visible()));
-                view.render_backend.exit_fullscreen();
-            }
-            for (index, card) in view.finished_blocks.borrow().iter().enumerate() {
-                let kept = Some(index) == visible;
-                assert_eq!(!card.is_filtered_out(), kept, "{kind:?} row {index}");
-                assert_eq!(card.widget().get_visible(), kept);
-                let height = view.block_data.borrow()[index].estimated_height;
-                if kept {
-                    assert!(height > 0);
-                } else {
-                    assert_eq!(height, 0);
-                }
-            }
-            view.clear_block_filter();
-            assert!(view
-                .finished_blocks
-                .borrow()
-                .iter()
-                .all(|card| !card.is_filtered_out()));
-            assert!(view
-                .block_data
-                .borrow()
-                .iter()
-                .all(|data| data.estimated_height > 0));
-            close_native_history_view(window, view);
-            wait_for_disk_queue();
-            assert!(crate::persistence::drain_failures().is_empty());
-            let saved = read_history_snapshot(&path, config.block_history_compress, 10).unwrap();
+            let saved = exercise_delayed_load(
+                &blocks,
+                |view| {
+                    assert!(view.apply_block_filter(kind).is_none());
+                    if fullscreen {
+                        view.render_backend.enter_fullscreen();
+                    }
+                },
+                |view, ()| {
+                    assert_eq!(view.finished_blocks.borrow().len(), blocks.len());
+                    if fullscreen {
+                        assert!(view
+                            .finished_blocks
+                            .borrow()
+                            .iter()
+                            .all(|card| !card.widget().get_visible()));
+                        view.render_backend.exit_fullscreen();
+                    }
+                    for (index, card) in view.finished_blocks.borrow().iter().enumerate() {
+                        let kept = Some(index) == visible;
+                        assert_eq!(!card.is_filtered_out(), kept, "{kind:?} row {index}");
+                        assert_eq!(card.widget().get_visible(), kept);
+                        let height = view.block_data.borrow()[index].estimated_height;
+                        if kept {
+                            assert!(height > 0);
+                        } else {
+                            assert_eq!(height, 0);
+                        }
+                    }
+                    view.clear_block_filter();
+                    assert!(view
+                        .finished_blocks
+                        .borrow()
+                        .iter()
+                        .all(|card| !card.is_filtered_out()));
+                    assert!(view
+                        .block_data
+                        .borrow()
+                        .iter()
+                        .all(|data| data.estimated_height > 0));
+                },
+            );
             assert_eq!(saved.blocks.len(), blocks.len());
+        }
+    }
+
+    #[cfg(all(target_os = "linux", forge_shared_terminal))]
+    #[test]
+    #[ignore = "requires an isolated GTK display and a shared PTY"]
+    fn undo_delete_preserves_document_order_across_a_delayed_load() {
+        use super::super::{delete_finished_blocks, BlockRemovalRefs, BlockSelectionRefs};
+
+        fn delete(view: &super::TermView, id: u64) {
+            delete_finished_blocks(
+                &[id],
+                &view.removed_blocks,
+                &view.finished_blocks,
+                &view.block_data,
+                &view.block_list,
+                &view.find_state,
+                view.legacy_terminal(),
+                BlockRemovalRefs {
+                    selection: BlockSelectionRefs {
+                        ids: &view.selected_block_ids,
+                        active: &view.selected_block_id,
+                        anchor: &view.selection_anchor_id,
+                    },
+                    bookmarks: &view.bookmarks,
+                    visible_indices: &view.visible_indices,
+                    failure_marker_redraw: view.failure_marker_redraw.as_ref(),
+                },
+            );
+        }
+
+        jterm_core::child_env::capture_inherited_environment().unwrap();
+        gtk4::init().unwrap();
+        let expected = ["older", "recent", "live", "later"];
+        for delete_early in [true, false] {
+            let saved = exercise_delayed_load(
+                &[sample_block(1, "older"), sample_block(2, "recent")],
+                |view| {
+                    let live = finish_test_block(view, &sample_block(0, "live"));
+                    if delete_early {
+                        delete(view, live);
+                    }
+                    live
+                },
+                |view, live| {
+                    assert!(view.block_data.borrow()[0].id > live);
+                    if !delete_early {
+                        delete(view, live);
+                    }
+                    finish_test_block(view, &sample_block(0, "later"));
+                    assert_eq!(view.undo_clear_blocks(), 1);
+                    assert!(view
+                        .finished_blocks
+                        .borrow()
+                        .iter()
+                        .map(|card| card.cmd_text.as_str())
+                        .eq(expected));
+                    assert!(view
+                        .block_data
+                        .borrow()
+                        .iter()
+                        .map(|data| data.cmd.as_str())
+                        .eq(expected));
+                },
+            );
+            assert!(saved
+                .blocks
+                .iter()
+                .map(|data| data.cmd.as_str())
+                .eq(expected));
         }
     }
 

@@ -2483,16 +2483,48 @@ fn restored_selection_edges(
     (active, anchor)
 }
 
-/// What the last removal took, and therefore how Undo has to put it back.
-///
-/// Clear-all removes a prefix (everything), so restoring is a prepend and the
-/// original path stays exactly as it was. A Delete takes cards from anywhere in
-/// the document, so restoring has to place each one where its id says it
-/// belongs — document order is id order, since ids are minted monotonically and
-/// restored history is renumbered into the same sequence.
+/// A late history load can prepend cards with newer ids than live commands.
+/// Keep each deleted card's actual predecessor, including a deleted neighbor.
+struct DeletedBlock {
+    previous_id: Option<u64>,
+    block: BlockData,
+}
+
+impl DeletedBlock {
+    fn capture(blocks: &VecDeque<BlockData>, ids: &[u64]) -> Vec<Self> {
+        blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| ids.contains(&block.id))
+            .map(|(index, block)| Self {
+                previous_id: index.checked_sub(1).map(|i| blocks[i].id),
+                block: block.clone(),
+            })
+            .collect()
+    }
+
+    /// Retention only evicts a prefix. If several predecessors have gone,
+    /// their cards still return in order before the surviving document.
+    fn position(&self, mut live_ids: impl Iterator<Item = u64>, after_restored: usize) -> usize {
+        self.previous_id
+            .and_then(|id| live_ids.position(|current| current == id))
+            .map_or(after_restored, |index| index + 1)
+    }
+
+    fn anchor_prefix(&mut self, newest_loaded: u64, live: &VecDeque<BlockData>) {
+        if self
+            .previous_id
+            .is_none_or(|id| !live.iter().any(|block| block.id == id))
+        {
+            self.previous_id = Some(newest_loaded);
+        }
+    }
+}
+
+/// Clear restores a prefix. Delete can restore several disjoint ranges.
 enum RemovedBlocks {
     Cleared(ClearedBlocksStash),
-    Deleted(Vec<BlockData>),
+    Deleted(Vec<DeletedBlock>),
 }
 
 impl RemovedBlocks {
@@ -2531,21 +2563,6 @@ impl RemovedBlocks {
         }
         Ok(slot.take().expect("checked removal slot"))
     }
-}
-
-/// Where a restored block belongs among the cards that are currently mounted.
-///
-/// Document order is id order, so the block goes immediately before the first
-/// card with a higher id — or at the end when every live card is older.
-fn restore_position_by_id(live_ids: impl IntoIterator<Item = u64>, restored_id: u64) -> usize {
-    let mut position = 0usize;
-    for id in live_ids {
-        if id > restored_id {
-            return position;
-        }
-        position += 1;
-    }
-    position
 }
 
 fn prepend_in_order<T>(current: &mut VecDeque<T>, older: Vec<T>) {
@@ -4024,16 +4041,8 @@ fn delete_finished_blocks(
     #[cfg(any(test, forge_legacy_renderer))] active_vte: Option<&Terminal>,
     refs: BlockRemovalRefs<'_>,
 ) -> Option<u64> {
-    // Snapshot before removing: `remove_finished_block` drops the metadata, and
-    // the metadata is the whole of what Undo needs to rebuild a card.
-    let removed: Vec<BlockData> = {
-        let blocks = block_data.borrow();
-        blocks
-            .iter()
-            .filter(|block| ids.contains(&block.id))
-            .cloned()
-            .collect()
-    };
+    // Capture the original order before removing any selected neighbors.
+    let removed = DeletedBlock::capture(&block_data.borrow(), ids);
     let mut next_selection = None;
     for id in ids {
         next_selection = remove_finished_block(
@@ -21628,35 +21637,43 @@ impl TermView {
         cleared_count
     }
 
-    /// Put deleted cards back where their ids say they belong.
-    ///
-    /// Unlike a Clear generation these came from anywhere in the document, so
-    /// each one is placed by id rather than prepended. The virtualization index
-    /// set is rebuilt from the viewport afterwards instead of being shifted:
-    /// after insertions at arbitrary positions the old indices describe nothing.
-    fn restore_deleted_blocks(&self, mut restored: Vec<BlockData>) -> usize {
+    /// History arriving after a deletion belongs before even the oldest live card.
+    fn anchor_deleted_prefix(&self, newest_loaded: Option<u64>) {
+        let mut removed = self.removed_blocks.borrow_mut();
+        let Some(RemovedBlocks::Deleted(deleted)) = removed.as_mut() else {
+            return;
+        };
+        if let (Some(first), Some(id)) = (deleted.first_mut(), newest_loaded) {
+            first.anchor_prefix(id, &self.block_data.borrow());
+        }
+    }
+
+    /// Restore in document order so each deleted neighbor is available as
+    /// an anchor before restoring the following card.
+    fn restore_deleted_blocks(&self, restored: Vec<DeletedBlock>) -> usize {
         if restored.is_empty() || !self.supports_block_mutation() {
             return 0;
         }
         // Undo inserts cards and may evict a live prefix. Invalidate
         // index-based search metadata before either structural change.
         self.clear_find();
-        restored.sort_by_key(|block| block.id);
-
         let fallback_cols = self.active.borrow().grid_cols() as i64;
         let restored_len = restored.len();
         {
             let config = self.config.borrow();
-            for block in restored {
+            let mut after_restored = 0;
+            for deleted in restored {
+                let position = deleted.position(
+                    self.finished_blocks.borrow().iter().map(|card| card.id),
+                    after_restored,
+                );
+                after_restored = position + 1;
+                let block = deleted.block;
                 let cols = if block.cols > 0 {
                     block.cols as i64
                 } else {
                     fallback_cols
                 };
-                let position = restore_position_by_id(
-                    self.finished_blocks.borrow().iter().map(|card| card.id),
-                    block.id,
-                );
                 let finished = FinishedBlock::from_retained(&block, &config, cols);
                 finished.set_lifecycle(
                     block.lifecycle_health(),
@@ -24375,35 +24392,58 @@ mod tests {
         assert_eq!(card.selection_hint.tooltip_text(), None);
     }
 
-    /// Deleted cards go back where their ids say they belong. Document order is
-    /// id order, so a card removed from the middle returns to the middle even
-    /// if newer commands ran in the meantime — the Clear path's prepend would
-    /// have put it at the top.
-    #[test]
-    fn a_restored_block_lands_where_its_id_belongs() {
-        // Live document ids, ascending, as the pane always holds them.
-        let live = [10_u64, 20, 30];
-
-        assert_eq!(super::restore_position_by_id(live, 5), 0, "older than all");
-        assert_eq!(super::restore_position_by_id(live, 15), 1);
-        assert_eq!(super::restore_position_by_id(live, 25), 2);
-        assert_eq!(
-            super::restore_position_by_id(live, 40),
-            3,
-            "newer than all: appended after the last card"
-        );
-
-        // An empty pane takes everything at the front, which is what makes the
-        // Clear generation's prepend and this one agree.
-        assert_eq!(super::restore_position_by_id([], 7), 0);
-
-        // Restoring several in ascending order keeps their relative order.
-        let mut document: Vec<u64> = live.to_vec();
-        for id in [15_u64, 16, 25] {
-            let position = super::restore_position_by_id(document.iter().copied(), id);
-            document.insert(position, id);
+    fn undo_deleted_ids(
+        before: &[u64],
+        selected: &[u64],
+        live: &[u64],
+        prefix: &[u64],
+    ) -> Vec<u64> {
+        let document = |ids: &[u64]| {
+            ids.iter()
+                .map(|&id| BlockData {
+                    id,
+                    ..block_with_height(20)
+                })
+                .collect::<VecDeque<_>>()
+        };
+        let mut removed = super::DeletedBlock::capture(&document(before), selected);
+        if let Some(&last) = prefix.last() {
+            removed[0].anchor_prefix(last, &document(live));
         }
-        assert_eq!(document, vec![10, 15, 16, 20, 25, 30]);
+        let mut ids = [prefix, live].concat();
+        let mut after_restored = 0;
+        for deleted in removed {
+            let index = deleted.position(ids.iter().copied(), after_restored);
+            ids.insert(index, deleted.block.id);
+            after_restored = index + 1;
+        }
+        ids
+    }
+
+    #[test]
+    fn delete_undo_respects_late_history_order_and_new_appends() {
+        // Commands 10 and 11 completed before history received ids 20 and 21.
+        assert_eq!(
+            undo_deleted_ids(&[20, 21, 10, 11, 22], &[22, 10, 21], &[20, 11, 23], &[]),
+            [20, 21, 10, 11, 22, 23]
+        );
+        assert_eq!(
+            undo_deleted_ids(&[10, 11], &[11, 10], &[12], &[20, 21]),
+            [20, 21, 10, 11, 12]
+        );
+        assert_eq!(
+            undo_deleted_ids(&[10, 11], &[11], &[10, 12], &[20, 21]),
+            [20, 21, 10, 11, 12]
+        );
+    }
+
+    #[test]
+    fn delete_undo_keeps_disjoint_ranges_in_order_after_prefix_eviction() {
+        assert_eq!(
+            undo_deleted_ids(&[1, 2, 3, 4, 5, 6], &[2, 4, 5], &[6, 7], &[]),
+            [2, 4, 5, 6, 7]
+        );
+        assert_eq!(undo_deleted_ids(&[9, 3], &[3, 9], &[], &[]), [9, 3]);
     }
 
     /// With a filter on, Up/Down must walk the cards the pane is showing. Raw
@@ -29361,7 +29401,10 @@ mod tests {
         assert_eq!(
             RemovedBlocks::replace_if_nonempty(
                 &mut slot,
-                RemovedBlocks::Deleted(vec![block_with_height(20)]),
+                RemovedBlocks::Deleted(vec![super::DeletedBlock {
+                    previous_id: None,
+                    block: block_with_height(20),
+                }]),
             ),
             1
         );
