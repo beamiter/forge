@@ -1095,9 +1095,10 @@ os.read(0, 1)
         wait_for('example appended to the original filter', lambda:
                  accessible_text(focused(field)) == 'source:grid type:path')
         replacement = 'url scheme:https host:api.example.org port:443'
+        url_query = 'source:grid type:' + replacement
         type_query(replacement)
         wait_for('typing replaces just the selected value', lambda:
-                 accessible_text(focused(field)) == 'source:grid type:' + replacement)
+                 accessible_text(focused(field)) == url_query)
 
         ready = 'https://api.example.org:443/ready'
         middle = 'https://api.example.org:443/intermediate'
@@ -1143,6 +1144,22 @@ os.read(0, 1)
         xdotool('mousemove', '--window', window_for(process.pid),
                 str(bounds.x + bounds.width * 3 // 4), str(bounds.y + bounds.height * 3 // 4), 'click', '1')
         wait_for('mouse marks the third result without the middle one', lambda: marked() == [ready, health])
+        # Narrow a full batch to one row. Releasing Ctrl before F2 must
+        # neither re-mark it nor discard either hidden mark.
+        xdotool('key', '--clearmodifiers', 'F2', 'End')
+        wait_for('the full URL batch', lambda: marked() == [ready, middle, health])
+        type_query(' intermediate')
+        wait_for('only the middle URL matches', lambda:
+                 accessible_text(focused(field)) == url_query + ' intermediate')
+        xdotool('keydown', 'Control_L', 'keydown', 'F2', 'keyup', 'Control_L',
+                'sleep', '1.3', 'keyup', 'F2')
+        wait_for('Ctrl+F2 unmarks the middle URL', lambda:
+                 not rows[middle].get_state_set().contains(Atspi.StateType.CHECKED))
+        # With the remaining marks hidden neither shortcut may copy or close.
+        xdotool('key', '--clearmodifiers', 'ctrl+Return', 'shift+Return', 'ctrl+a')
+        type_query(url_query)
+        rows = wait_for('all three URLs return after blocked batch copy', choices)
+        wait_for('only the hidden marks survived Ctrl+F2', lambda: marked() == [ready, health])
         wait_for('batch copy targets the marked rows', lambda: first_named(process.pid, 'Copy marked'))
         xdotool('key', '--clearmodifiers', 'shift+Return')
         wait_for('focus after copying marked URLs', lambda: focused('Shared terminal screen'))

@@ -1080,11 +1080,18 @@ impl QuickSelect {
         }
     }
 
+    fn matches_mask(&self) -> u128 {
+        self.visible.iter().fold(0, |mask, &id| mask | (1 << id))
+    }
+
     /// Add this filter's matches without losing marks from previous queries.
     pub fn mark_matches(&mut self) {
-        for &id in &self.visible {
-            self.marked |= 1 << id;
-        }
+        self.marked |= self.matches_mask();
+    }
+
+    /// Remove only this filter's matches, keeping hidden marks in the batch.
+    pub fn unmark_matches(&mut self) {
+        self.marked &= !self.matches_mask();
     }
 
     pub fn clear_marks(&mut self) {
@@ -2860,6 +2867,37 @@ mod tests {
             picker.copy_json().unwrap(),
             r#"["https://example.org/a","ssh://example.org/b","https://example.org/c"]"#
         );
+    }
+
+    #[test]
+    fn unmark_matches_keeps_hidden_marks_and_blocks_empty_batch_copy() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./one.rs ./two.rs ./three.md");
+        picker.scan_archive("./old.rs", std::iter::empty());
+        picker.filter("source:grid");
+        picker.mark_matches();
+        picker.filter("source:history");
+        picker.mark_matches();
+        assert_eq!(picker.marked_len(), 4);
+        for query in ["-port:443-", "no-such-needle"] {
+            picker.filter(query);
+            picker.unmark_matches();
+            assert_eq!(picker.marked_len(), 4);
+        }
+
+        picker.filter("ext:rs");
+        picker.unmark_matches();
+        picker.unmark_matches();
+        assert_eq!(picker.status(), "3 of 4 · 0/1 marked");
+        assert_eq!(picker.copy_all(), None);
+        assert_eq!(picker.copy_json(), None);
+        assert_eq!(picker.copy_at(0).as_deref(), Some("./one.rs"));
+
+        picker.filter("");
+        assert_eq!(picker.copy_all().as_deref(), Some("./three.md"));
+        picker.unmark_matches();
+        assert_eq!(picker.marked_len(), 0);
+        assert_eq!(picker.batch_len(), 4);
     }
 
     #[test]

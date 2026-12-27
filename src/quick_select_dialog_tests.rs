@@ -297,6 +297,20 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     mark_matches.emit_clicked();
     assert!(status.text().contains("40/80 marked"));
     assert!(mark(0).is_active() && mark(79).is_active());
+    press(Key::Down, ModifierType::empty());
+    press(Key::F2, ModifierType::CONTROL_MASK);
+    assert_eq!(list.selected_row().unwrap().index(), 41);
+    assert!(mark(0).is_active() && !mark(79).is_active());
+    assert!(clear.is_visible() && copy.is_sensitive());
+    assert!(status.text().contains("0/40 marked"));
+    assert!(!all.is_sensitive() && !json.is_sensitive());
+    press(Key::Return, ModifierType::CONTROL_MASK);
+    press(Key::Return, ModifierType::SHIFT_MASK);
+    assert!(owns_keyboard(&window));
+    query.set_text("source:grid");
+    assert!(status.text().contains("40/40 marked"));
+    assert!(all.is_sensitive() && json.is_sensitive());
+    query.set_text("source:history");
     press(Key::F2, ModifierType::SHIFT_MASK);
     assert!(!mark(0).is_active() && !mark(79).is_active());
     assert!(!clear.is_visible());
@@ -373,6 +387,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         (Key::F5, ModifierType::empty()),
         (Key::F1, ModifierType::empty()),
         (Key::F2, ModifierType::empty()),
+        (Key::F2, ModifierType::CONTROL_MASK),
         (Key::F2, ModifierType::SHIFT_MASK),
         (Key::Insert, ModifierType::empty()),
         (Key::_1, ModifierType::ALT_MASK),

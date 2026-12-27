@@ -619,23 +619,11 @@ impl Results {
         }
     }
 
-    fn mark_matches(&self) {
+    fn update_marks(&self, update: fn(&mut QuickSelect)) {
         if self.input.resume_preedit() {
             return;
         }
-        self.snapshot.borrow_mut().mark_matches();
-        self.sync_marks();
-    }
-
-    fn clear_marks(&self) {
-        if self.input.resume_preedit() {
-            return;
-        }
-        self.snapshot.borrow_mut().clear_marks();
-        self.sync_marks();
-    }
-
-    fn sync_marks(&self) {
+        update(&mut self.snapshot.borrow_mut());
         // Update the model first. The toggled handlers can then ignore
         // every programmatic change and leave the current row in place.
         let snapshot = self.snapshot.borrow();
@@ -777,7 +765,9 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     header.pack_end(&mark_matches);
     let clear = gtk::Button::builder()
         .icon_name("edit-clear-symbolic")
-        .tooltip_text("Clear all marks, including hidden results (Shift+F2)")
+        .tooltip_text(
+            "Clear all marks, including hidden results (Shift+F2)\nUnmark only current matches (Ctrl+F2)",
+        )
         .focus_on_click(false)
         .build();
     clear.update_property(&[gtk::accessible::Property::Label("Clear all marks")]);
@@ -805,7 +795,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         let results = Rc::downgrade(&results);
         move |_| {
             if let Some(results) = results.upgrade() {
-                results.mark_matches();
+                results.update_marks(QuickSelect::mark_matches);
             }
         }
     });
@@ -813,7 +803,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         let results = Rc::downgrade(&results);
         move |_| {
             if let Some(results) = results.upgrade() {
-                results.clear_marks();
+                results.update_marks(QuickSelect::clear_marks);
             }
         }
     });
@@ -931,7 +921,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     let weak_dialog = dialog.downgrade();
     let weak_query = query.downgrade();
     let weak_filters = filters.downgrade();
-    // Releasing Shift while holding Shift+F2 must not mark every result.
+    // Releasing Ctrl or Shift while holding F2 must not mark every result.
     let held = Rc::new([Key::F2, Key::F5, Key::Insert].map(|key| (key, Cell::new(false))));
     let track = move |key: Key, pressed: bool| {
         held.iter()
@@ -981,13 +971,18 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
                 return true.into();
             }
         }
-        if key == Key::F2 && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
+        if key == Key::F2 {
+            let update: fn(&mut QuickSelect) = if mods.is_empty() {
+                QuickSelect::mark_matches
+            } else if mods == ModifierType::CONTROL_MASK {
+                QuickSelect::unmark_matches
+            } else if mods == ModifierType::SHIFT_MASK {
+                QuickSelect::clear_marks
+            } else {
+                return false.into();
+            };
             if !repeat {
-                if mods.is_empty() {
-                    results.mark_matches();
-                } else {
-                    results.clear_marks();
-                }
+                results.update_marks(update);
             }
         } else if key == Key::F5 && mods.is_empty() {
             if !repeat {
