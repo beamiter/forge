@@ -856,6 +856,9 @@ pub fn run() -> glib::ExitCode {
             .resizable(true)
             .opacity(window_opacity.get())
             .build();
+        window.connect_visible_dialog_notify(jterm_gtk_view::guard_dialog_teardown(
+            adw::ApplicationWindow::visible_dialog,
+        ));
         window.add_css_class("forge-window");
 
         // Create notebook for tabs (tabs hidden — custom tab bar is used instead)
