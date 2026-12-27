@@ -110,7 +110,9 @@ class LiveReload:
         self.glib = glib
         self.enabled = False
         self.page = None
+        self.loading = False
         self.loaded = False
+        self.deferred = False
         self.previous = set()
         self.files = set()
         self.overflow = False
@@ -130,11 +132,13 @@ class LiveReload:
             # are still eligible. Missing paths alone cannot enter this set.
             self.previous = self.files
         self.loaded = False
+        self.loading = bool(page)
         self.page = page
         self.files = set()
         self.overflow = False
 
     def stop(self):
+        self.deferred = False
         if self.pending is not None:
             self.glib.source_remove(self.pending)
             self.pending = None
@@ -200,6 +204,21 @@ class LiveReload:
             return
         if event not in (events.CHANGED, events.CHANGES_DONE_HINT, events.CREATED):
             return
+        if self.loading:
+            # Even saves spaced beyond the debounce interval must not abort
+            # a partially rendered page or overwrite its reading position.
+            self.deferred = True
+            return
+        self.schedule()
+
+    def finished(self, status):
+        self.loading = False
+        self.loaded = status == 200
+        if self.deferred:
+            self.deferred = False
+            self.schedule()
+
+    def schedule(self):
         # Editors may replace a file atomically or save several assets together.
         if self.pending is not None:
             self.glib.source_remove(self.pending)
@@ -406,17 +425,21 @@ def preview(path):
 
     def reload_on_save():
         nonlocal revision
+        # A new navigation may already be underway before STARTED resets
+        # the previous page's monitors and timer.
+        if view.is_loading():
+            return
         revision += 1
         token, page = revision, view.get_uri()
         # Do not replace a saved reading position with the 404 page's origin.
-        if (saved or view.is_loading() or not hasattr(view, "evaluate_javascript")
+        if (saved or not live.loaded or not hasattr(view, "evaluate_javascript")
                 or not hasattr(view, "call_async_javascript_function")):
             view.reload_bypass_cache()
             return
 
         def captured(web, result):
             nonlocal saved
-            if token != revision or not live.enabled or web.get_uri() != page:
+            if token != revision or not live.enabled or web.is_loading() or web.get_uri() != page:
                 return
             try:
                 value = web.evaluate_javascript_finish(result)
@@ -530,8 +553,9 @@ def preview(path):
         elif event == WebKit2.LoadEvent.FINISHED:
             resource = view.get_main_resource()
             response = resource and resource.get_response()
-            live.loaded = bool(response and response.get_status_code() == 200)
-            if response and response.get_status_code() == 404:
+            status = response.get_status_code() if response else None
+            live.finished(status)
+            if status == 404:
                 # Keep the last good position until this document is restored.
                 if not live.monitors:
                     header.set_subtitle("Cannot read page — save it and reload")
@@ -545,6 +569,15 @@ def preview(path):
                 # IDs may contain quotes and Unicode. Pass them as data, never code.
                 args = GLib.Variant("a{sv}", {"position": GLib.Variant("s", position)})
                 view.call_async_javascript_function(RESTORE, -1, args, WORLD, None, None, None)
+
+    def stopped(*_):
+        nonlocal revision
+        revision += 1
+        # Terminating a busy WebKit process does not emit FINISHED. Allow
+        # the next edit to recover instead of leaving it deferred forever.
+        if live.loading:
+            live.finished(None)
+        header.set_subtitle("Page stopped — reload or open in browser")
 
     def key(window, event):
         if window.get_focus() is search.entry:
@@ -599,7 +632,7 @@ def preview(path):
     update_history()
     view.get_back_forward_list().connect("changed", update_history)
     view.connect("load-changed", loading)
-    view.connect("web-process-terminated", lambda *_: header.set_subtitle("Page stopped — reload or open in browser"))
+    view.connect("web-process-terminated", stopped)
     window.connect("key-press-event", key)
     window.connect("destroy", lambda *_: live.enable(False))
     window.connect("destroy", Gtk.main_quit)

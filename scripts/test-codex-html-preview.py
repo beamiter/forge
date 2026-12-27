@@ -168,6 +168,8 @@ class HtmlPreview(unittest.TestCase):
         live.changed(old, None, None, events.CREATED, name)
         self.assertIsNone(live.pending)
         live.changed(live.monitors[name], None, None, events.CREATED, name)
+        self.assertIsNone(live.pending)
+        live.finished(200)
         self.assertIsNotNone(live.pending)
         live.reset("other.html")
         self.assertIsNone(live.pending)
@@ -175,6 +177,35 @@ class HtmlPreview(unittest.TestCase):
             live.read(name)
         self.assertFalse(live.monitors)
         refresh.assert_not_called()
+
+    def test_saves_during_load_coalesce_and_cancel_on_pause_or_navigation(self):
+        gio, glib, refresh = Mock(), Mock(), Mock()
+        live = viewer.LiveReload(self.root, refresh, Mock(), gio, glib)
+        name = Path("index.html")
+        live.enable(True)
+        for action in ("pause", "navigate", "finish", "terminate"):
+            glib.timeout_add.reset_mock()
+            refresh.reset_mock()
+            live.reset("index.html")
+            live.served(name)
+            old = live.monitors[name]
+            for _ in range(3):
+                live.changed(old, None, None, gio.FileMonitorEvent.CHANGED, name)
+            glib.timeout_add.assert_not_called()
+            if action == "pause":
+                live.enable(False)
+                live.enable(True)
+            elif action == "navigate":
+                live.reset("other.html")
+                live.changed(old, None, None, gio.FileMonitorEvent.CREATED, name)
+            live.finished(None if action == "terminate" else 200)
+            refresh.assert_not_called()
+            if action in ("pause", "navigate"):
+                glib.timeout_add.assert_not_called()
+            else:
+                glib.timeout_add.assert_called_once_with(300, live.flush)
+                self.assertFalse(live.flush())
+                refresh.assert_called_once()
 
     def test_missing_page_preserves_only_the_last_successful_dependencies(self):
         live = viewer.LiveReload(self.root, Mock(), Mock(), Mock(), Mock())
@@ -184,7 +215,7 @@ class HtmlPreview(unittest.TestCase):
         (self.root / style).write_text("body {}")
         live.reset("index.html")
         live.read(page)
-        live.loaded = True
+        live.finished(200)
         live.read(style)  # A dependency requested after load completion.
         (self.root / page).unlink()
         (self.root / style).unlink()
@@ -192,6 +223,7 @@ class HtmlPreview(unittest.TestCase):
             live.reset("index.html#chapter")
             with self.assertRaises(FileNotFoundError):
                 live.read(page)
+            live.finished(404)
             self.assertEqual(set(live.monitors), {page})
 
         (self.root / page).write_text("after")
@@ -201,12 +233,12 @@ class HtmlPreview(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 live.read(missing)
         self.assertEqual(set(live.monitors), {page, style})
-        live.loaded = True
+        live.finished(200)
 
         # A successful page version that drops the stylesheet retires it.
         live.reset("index.html")
         live.read(page)
-        live.loaded = True
+        live.finished(200)
         live.reset("index.html")
         with self.assertRaises(FileNotFoundError):
             live.read(style)
@@ -220,7 +252,7 @@ class HtmlPreview(unittest.TestCase):
         css.write_bytes(b"before")
         live.reset("index.html")
         live.read(name)
-        live.loaded = True
+        live.finished(200)
         css.unlink()
         css.symlink_to(self.page)
         live.reset("index.html")
@@ -393,6 +425,60 @@ class HtmlPreview(unittest.TestCase):
         if errors:
             raise errors[0]
         self.assertEqual(stage, 12)
+
+    @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
+    def test_live_finishes_rendering_before_reloading_the_latest_save(self):
+        import gi
+        gi.require_version("WebKit2", "4.1")
+        from gi.repository import GLib, WebKit2
+
+        (self.root / "gate.js").write_text("document.title = 'released'")
+        source = '<!doctype html><body style="height:4000px"><script>history.scrollRestoration = "manual";'
+        self.page.write_text(
+            source + 'scrollTo(0, 900); document.title = "reading/" + scrollY;'
+            '</script><script src="gate.js"></script>'
+        )
+
+        # Hold a real local subresource open while the HTML is already
+        # readable. Both edits are spaced beyond the normal debounce.
+        finish = WebKit2.URISchemeRequest.finish_with_response
+        held, events, saves, seen = [], [], [], []
+        deadline = time.monotonic() + 15
+
+        def respond(request, response):
+            if request.get_uri() == viewer.ORIGIN + "gate.js":
+                held.append((request, response))
+            else:
+                finish(request, response)
+
+        def check_page():
+            from gi.repository import Gtk
+
+            for window, view in preview_windows(Gtk, WebKit2):
+                now, title = time.monotonic(), view.get_title()
+                if not saves and held and title == "reading/900" and view.is_loading():
+                    view.connect("load-changed", lambda _, event: events.append(event))
+                    self.page.write_text("<title>intermediate</title>")
+                    saves.append(now)
+                elif len(saves) == 1 and now - saves[-1] > 0.65:
+                    self.page.write_text(
+                        source + 'setTimeout(() => document.title = "latest/" + scrollY, 450);</script>'
+                    )
+                    saves.append(now)
+                elif len(saves) == 2 and held and now - saves[-1] > 0.65:
+                    finish(*held.pop())
+                elif title and title.startswith("latest/"):
+                    seen.append(title)
+                if seen or now >= deadline:
+                    window.destroy()
+                    return False
+            return True
+
+        GLib.timeout_add(50, check_page)
+        with patch.object(WebKit2.URISchemeRequest, "finish_with_response", respond):
+            self.assertTrue(viewer.preview(self.page))
+        self.assertEqual(events.count(WebKit2.LoadEvent.STARTED), 1)
+        self.assertEqual(seen, ["latest/900"])
 
     @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
     def test_live_recovers_after_reloading_without_a_stylesheet_or_page(self):
