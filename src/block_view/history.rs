@@ -2678,6 +2678,11 @@ impl TermView {
                 );
                 // Decorate before map-time native command measurement.
                 self.mount_rebuilt_block(&finished, block.cwd.as_deref());
+                // An alternate screen can take over while the worker is
+                // reading. Its initial hide pass only saw existing cards.
+                if self.fullscreen.get() {
+                    finished.widget().set_visible(false);
+                }
                 finished
                     .widget()
                     .insert_before(&self.block_list, Some(&sibling));
@@ -2852,6 +2857,7 @@ mod tests {
     fn pending_restore_respects_the_current_filter_and_card_heights() {
         use super::super::{BlockFilterKind, SLOW_BLOCK_THRESHOLD_MS};
         use crate::config::{Config, TerminalMode};
+        use gtk4::prelude::WidgetExt;
 
         jterm_core::child_env::capture_inherited_environment().unwrap();
         gtk4::init().unwrap();
@@ -2890,13 +2896,31 @@ mod tests {
             let release = hold_history_worker(&path);
             view.start_history_load();
             assert!(view.apply_block_filter(kind).is_none());
+            let fullscreen = kind == BlockFilterKind::Failed;
+            if fullscreen {
+                view.render_backend.enter_fullscreen();
+            }
             release.send(()).unwrap();
             wait_for_history_worker(&view);
             assert_eq!(view.finished_blocks.borrow().len(), blocks.len());
+            if fullscreen {
+                assert!(view
+                    .finished_blocks
+                    .borrow()
+                    .iter()
+                    .all(|card| !card.widget().get_visible()));
+                view.render_backend.exit_fullscreen();
+            }
             for (index, card) in view.finished_blocks.borrow().iter().enumerate() {
                 let kept = Some(index) == visible;
                 assert_eq!(!card.is_filtered_out(), kept, "{kind:?} row {index}");
-                assert_eq!(view.block_data.borrow()[index].estimated_height > 0, kept);
+                assert_eq!(card.widget().get_visible(), kept);
+                let height = view.block_data.borrow()[index].estimated_height;
+                if kept {
+                    assert!(height > 0);
+                } else {
+                    assert_eq!(height, 0);
+                }
             }
             view.clear_block_filter();
             assert!(view
