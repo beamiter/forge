@@ -507,6 +507,9 @@ fn saved_window_cli_lists_metadata_without_a_display_or_a_restore() {
         vec!["--ids", "--json", "--list-windows"],
         vec!["--restore-window=../1-2-3"],
         vec!["--restore-window", "1-2-3", "--safe-mode"],
+        vec!["--restore-tab=1"],
+        vec!["--restore-window=1-2-3", "--restore-tab", "0"],
+        vec!["--inspect-window", "1-2-3", "--restore-tab=1"],
     ] {
         assert_eq!(run(&args).status.code(), Some(2));
     }

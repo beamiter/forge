@@ -16,7 +16,7 @@ from pathlib import Path
 SHELLS = ["bash", "zsh-source", "zsh-autoload", "fish", "pwsh"]
 
 
-def test_cases():
+def test_cases(shell):
     # (input, expected candidate, should_complete, should_call_inventory)
     for option in ["--restore-window", "--inspect-window"]:
         yield f"forge {option} 17", "17-21", True, True
@@ -26,6 +26,19 @@ def test_cases():
             prefix = f"forge {quote}{separator}{quote} echo"
             yield f"{prefix} --restore-window 17", "17-21", False, False
             yield f"{prefix} --inspect-window=17", "--inspect-window=17-21", False, False
+            yield f"{prefix} --restore-tab=1 --restore-window 17", "17-21", False, False
+    # Zsh's _arguments inserts an equals sign for this option's value.
+    tab = "--restore-tab=" if shell.startswith("zsh-") else "--restore-tab"
+    for window in ["--restore-window 17-21", "--restore-window=17-21"]:
+        yield f"forge {window} --restore-t", tab, True, False
+        yield f"forge {window} --restore-tab 1", "17-21", False, False
+        yield f"forge {window} --restore-tab=1", "--restore-tab=17-21", False, False
+    # PowerShell must return the typed number to prevent filename fallback.
+    yield "forge --restore-tab 12", "12", shell == "pwsh", False
+    yield "forge --restore-tab=12", "--restore-tab=12", shell == "pwsh", False
+    for start in ["--restore-tab 1", "--restore-tab=1"]:
+        yield f"forge {start} --restore-window 17", "17-21", True, True
+        yield f"forge {start} --restore-window=17", "--restore-window=17-21", True, True
     yield "forge --list-windows --js", "--json", True, False
     yield "forge --list-windows --ids --js", "--json", False, False
     yield "forge --list-windows --ids", "--ids", True, False
@@ -67,7 +80,11 @@ zle -N _capture; bindkey '^X^O' _capture
             while not result.exists() or not result.stat().st_size:
                 if time.monotonic() > end:
                     raise TimeoutError(f"{shell}: no completion result for {command!r}")
-                time.sleep(0.01)
+                # Drain redraws so long Zsh sessions cannot block on a full PTY.
+                try:
+                    child.read_nonblocking(4096, timeout=0.01)
+                except pexpect.TIMEOUT:
+                    pass
             # Completing an already typed option inserts only a trailing space.
             line = result.read_text().rstrip("\r\n")
             candidates = [] if line == command else [line.rstrip().split(" ")[-1]]
@@ -112,12 +129,13 @@ foreach ($cmd in $commands) {
 
 
 def verify(shell, folder, binary):
-    cases = list(test_cases())
+    cases = list(test_cases(shell))
     failed = 0
     with tempfile.TemporaryDirectory(prefix="forge-boundary-") as temp:
         root = Path(temp)
-        work = root / "empty"
+        work = root / "work"
         work.mkdir()
+        (work / "12-report.log").touch()
         home = root / "home"
         home.mkdir()
         # Only the inventory command should ever run while pressing Tab.

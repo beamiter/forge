@@ -29,9 +29,11 @@ fn summary(report: &WindowInspection) -> String {
 
 struct Picker {
     windows: RefCell<Vec<SavedWindow>>,
-    reviewed: RefCell<Option<SavedWindowId>>,
+    reviewed: RefCell<Option<(SavedWindowId, String)>>,
     busy: Cell<bool>,
     chooser: gtk::DropDown,
+    tab_row: gtk::Box,
+    tab: gtk::DropDown,
     refresh: gtk::Button,
     inspect: gtk::Button,
     open: gtk::Button,
@@ -92,6 +94,15 @@ impl Picker {
         details.set_selectable(true);
         body.append(&details);
 
+        let tab_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        tab_row.set_visible(false);
+        let tab = gtk::DropDown::from_strings(&[]);
+        tab.set_hexpand(true);
+        tab.update_property(&[gtk::accessible::Property::Label("Starting tab")]);
+        tab_row.append(&gtk::Label::new(Some("Start on")));
+        tab_row.append(&tab);
+        body.append(&tab_row);
+
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         buttons.set_halign(gtk::Align::End);
         let inspect = gtk::Button::with_label("Inspect");
@@ -107,6 +118,8 @@ impl Picker {
             reviewed: RefCell::default(),
             busy: Cell::new(false),
             chooser,
+            tab_row,
+            tab,
             refresh,
             inspect,
             open,
@@ -142,9 +155,21 @@ impl Picker {
             .map(|w| w.id.clone())
     }
 
-    fn ready(&self) -> Option<SavedWindowId> {
-        self.selected()
-            .filter(|id| !self.busy.get() && self.reviewed.borrow().as_ref() == Some(id))
+    fn ready(&self) -> Option<(SavedWindowId, String)> {
+        let selected = self.selected()?;
+        self.reviewed
+            .borrow()
+            .as_ref()
+            .filter(|(id, _)| !self.busy.get() && *id == selected)
+            .cloned()
+    }
+
+    fn starting_tab(&self) -> Option<u32> {
+        // Row zero leaves the snapshot's selection untouched. The remaining
+        // rows already use the one-based index from inspection.
+        let index = self.tab.selected();
+        (self.tab_row.get_visible() && index != 0 && index != gtk::INVALID_LIST_POSITION)
+            .then_some(index)
     }
 
     fn update(&self, busy: bool, text: &str) {
@@ -154,7 +179,11 @@ impl Picker {
         let selected = !busy && self.selected().is_some();
         self.chooser.set_sensitive(selected);
         self.inspect.set_sensitive(selected);
-        self.open.set_sensitive(self.ready().is_some());
+        let ready = self.ready().is_some();
+        self.open.set_sensitive(ready);
+        if !ready {
+            self.tab_row.set_visible(false);
+        }
     }
 
     fn selection_changed(&self) {
@@ -230,8 +259,22 @@ impl Picker {
             self.update(false, "Cannot inspect this snapshot. It may have changed or been opened elsewhere. Reload the list.");
             return;
         };
-        self.reviewed.replace(report.restorable.then_some(id));
-        self.update(false, &summary(&report));
+        let text = summary(&report);
+        if report.restorable && report.panes_per_tab.len() > 1 {
+            let rows = gtk::StringList::new(&["Saved selection"]);
+            for (index, panes) in report.panes_per_tab.iter().enumerate() {
+                let unit = if *panes == 1 { "pane" } else { "panes" };
+                rows.append(&format!("Tab {} · {panes} {unit}", index + 1));
+            }
+            self.tab.set_model(Some(&rows));
+            self.tab.set_selected(0);
+            self.tab_row.set_visible(true);
+        } else {
+            self.tab_row.set_visible(false);
+        }
+        self.reviewed
+            .replace(report.restorable.then_some((id, report.revision)));
+        self.update(false, &text);
     }
 }
 
@@ -245,7 +288,7 @@ impl UiState {
         let dialog = adw::Dialog::builder()
             .title("Saved windows")
             .content_width(460)
-            .content_height(260)
+            .content_height(310)
             .build();
         super::reference_shell::style_workspace_dialog(&dialog);
         let picker = Picker::new(&dialog);
@@ -254,14 +297,19 @@ impl UiState {
         let overlay = self.toast_overlay.downgrade();
         picker.open.connect_clicked(move |_| {
             let (Some(picker), Some(dialog)) = (weak.upgrade(), parent.upgrade()) else { return };
-            let Some(id) = picker.ready() else { return };
+            let Some((id, revision)) = picker.ready() else { return };
             // The parent owns a different active file. Only the new process
             // may revalidate and atomically claim this exact ID.
             let child = std::env::current_exe().ok().and_then(|exe| {
-                gio::Subprocess::newv(
-                    &[exe.as_os_str(), "--restore-window".as_ref(), id.as_str().as_ref()],
-                    gio::SubprocessFlags::NONE,
-                ).ok()
+                let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
+                launcher.setenv(state::WINDOW_REVIEW_ENV, revision, true);
+                let tab = picker.starting_tab().map(|n| n.to_string());
+                let mut argv = vec![exe.as_os_str(), "--restore-window".as_ref(), id.as_str().as_ref()];
+                if let Some(tab) = tab.as_deref() {
+                    argv.push("--restore-tab".as_ref());
+                    argv.push(tab.as_ref());
+                }
+                launcher.spawn(&argv).ok()
             });
             let Some(child) = child else {
                 picker.update(false, "Could not start Forge. Try again or reload the list.");
@@ -294,6 +342,7 @@ mod tests {
 
     fn report() -> WindowInspection {
         WindowInspection {
+            revision: "fixture".into(),
             restorable: true,
             panes_per_tab: vec![2, 3],
             selected_tab: Some(2),
@@ -352,8 +401,14 @@ mod tests {
         assert!(!picker.open.is_sensitive());
         picker.inspected(first.clone(), Some(report()));
         assert!(picker.open.is_sensitive());
-        assert_eq!(picker.ready().as_ref(), Some(&first));
+        assert_eq!(picker.ready(), Some((first.clone(), "fixture".into())));
+        assert!(picker.tab_row.get_visible());
+        assert_eq!(picker.starting_tab(), None);
+        picker.tab.set_selected(2);
+        assert_eq!(picker.starting_tab(), Some(2));
         picker.chooser.set_selected(1);
+        assert!(!picker.tab_row.get_visible());
+        assert_eq!(picker.starting_tab(), None);
         assert!(picker.ready().is_none());
         assert!(!picker.open.is_sensitive());
         assert!(!picker.details.text().contains("Selected tab"));
@@ -369,7 +424,18 @@ mod tests {
         );
         assert!(!picker.open.is_sensitive());
         picker.inspected(second.clone(), Some(report()));
-        assert_eq!(picker.ready(), Some(second));
+        assert_eq!(picker.ready(), Some((second.clone(), "fixture".into())));
+        assert_eq!(picker.starting_tab(), None);
+        picker.inspected(
+            second,
+            Some(WindowInspection {
+                panes_per_tab: vec![1],
+                selected_tab: Some(1),
+                ..report()
+            }),
+        );
+        assert!(!picker.tab_row.get_visible());
+        assert!(picker.open.is_sensitive());
         picker.set_inventory(Some(inventory()));
         assert!(!picker.open.is_sensitive());
         picker.inspected(picker.selected().unwrap(), None);

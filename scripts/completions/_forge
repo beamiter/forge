@@ -31,6 +31,7 @@ _forge()
     '--list-windows[list saved windows by ID]' \
     '--inspect-window=[inspect saved tabs and panes without restoring]:window ID:_forge_window_ids' \
     '--restore-window=[restore a saved window]:window ID:_forge_window_ids' \
+    '--restore-tab=[start on a tab of the restored window]:tab number:_numbers -l 1' \
     '--doctor[run headless environment diagnostics]' \
     '(--json)--ids[print one saved window ID per line with --list-windows]' \
     '(--ids)--json[format diagnostics or saved windows as JSON]' \

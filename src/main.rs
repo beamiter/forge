@@ -697,6 +697,13 @@ pub fn run() -> glib::ExitCode {
     if let Some(code) = jterm_core::agent_workspace::run_embedded_if_requested() {
         std::process::exit(code);
     }
+    // The saved-window picker binds a launch to the inspected file. Consume
+    // its one-shot value before freezing the environment for PTY children.
+    let reviewed_window = std::env::var_os(crate::state::WINDOW_REVIEW_ENV);
+    if reviewed_window.is_some() {
+        // SAFETY: single-threaded startup, before GTK or any worker thread.
+        unsafe { std::env::remove_var(crate::state::WINDOW_REVIEW_ENV) };
+    }
     // Freeze the launch-time environment before CLI parsing writes FORGE_*,
     // before input-method setup rewrites GTK_PATH/GTK_IM_MODULE/XMODIFIERS,
     // and before GTK or any worker thread starts: terminal and PTY children
@@ -1984,9 +1991,7 @@ pub fn run() -> glib::ExitCode {
             ui_for_files_view.apply_sidebar_view(crate::config::SidebarView::Files, true);
         });
 
-        // Initialize the file tree and apply the persisted tab placement
-        // (which also restores the persisted sidebar view).
-        ui.init_file_tree();
+        // Apply the persisted tab placement and sidebar view.
         ui.apply_tab_placement();
         ui.install_tab_bar_pane_drop();
 
@@ -2024,10 +2029,13 @@ pub fn run() -> glib::ExitCode {
         // Atomically claim one ready window snapshot only when this launch did
         // not explicitly request a fresh cwd/command/workspace.
         let (saved_current, saved_tabs) = if let Some(id) = &launch.restore_window {
-            match crate::state::load_selected_window(id) {
+            match crate::state::load_selected_window(id, launch.restore_tab, reviewed_window.as_deref()) {
                 Ok(saved) => saved,
                 Err(error) => {
                     eprintln!("forge: cannot restore saved window {} ({})\nRun 'forge --list-windows' to see available windows.", id.as_str(), error.kind());
+                    if let Some(tab) = launch.restore_tab {
+                        eprintln!("Check tab {tab} with 'forge --inspect-window {}'.", id.as_str());
+                    }
                     activation_failed.set(true);
                     app.quit();
                     return;
@@ -2073,6 +2081,9 @@ pub fn run() -> glib::ExitCode {
                 let n_pages = notebook.n_pages();
                 if n_pages > 0 {
                     notebook.set_current_page(Some(page.min(n_pages.saturating_sub(1))));
+                    // The switch-page handler is installed after startup. The
+                    // strip and sidebar still point to the last tab added.
+                    ui.sync_tab_strip_active(notebook.current_page());
                 }
             }
         }
@@ -2080,6 +2091,8 @@ pub fn run() -> glib::ExitCode {
         // Restoring a workspace constructs each tab in turn. Only the final
         // selection counts as a visit in this window.
         ui.remember_current_tab();
+        // Resolve the initial local directory after choosing the active pane.
+        ui.init_file_tree();
 
         if session_persistence {
             // A snapshot may have been written while redaction was disabled

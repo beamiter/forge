@@ -2,9 +2,10 @@ use gtk4::prelude::*;
 use gtk4::{Label, Notebook, Paned};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
+use std::num::NonZeroU32;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -1914,10 +1915,25 @@ impl DecodedWindow {
     }
 }
 
+/// Passed only to the child opened from the picker. A direct CLI restore
+/// still selects the current file by ID.
+pub(crate) const WINDOW_REVIEW_ENV: &str = "FORGE_REVIEWED_WINDOW";
+
+fn window_revision(id: &SavedWindowId, metadata: &fs::Metadata) -> String {
+    let (device, inode, seconds, nanos) = snapshot_stamp(metadata);
+    format!(
+        "{}:{device}:{inode}:{seconds}:{nanos}:{}",
+        id.as_str(),
+        metadata.len()
+    )
+}
+
 /// An allowlist of counts and states. Do not serialize the layout or the
 /// conversation itself, even when a snapshot is only partially readable.
 #[derive(Debug, Serialize)]
 pub(crate) struct WindowInspection {
+    #[serde(skip)]
+    pub(crate) revision: String,
     pub(crate) restorable: bool,
     pub(crate) panes_per_tab: Vec<usize>,
     pub(crate) selected_tab: Option<u32>,
@@ -1951,6 +1967,7 @@ fn inspect_saved_window_in(directory: &Path, id: &SavedWindowId) -> io::Result<W
         })
         .collect::<io::Result<Vec<_>>>()?;
     Ok(WindowInspection {
+        revision: window_revision(id, &before),
         restorable: decoded.can_restore(),
         selected_tab: decoded
             .layout
@@ -1973,17 +1990,36 @@ fn inspect_saved_window_in(directory: &Path, id: &SavedWindowId) -> io::Result<W
 fn claim_selected_window(
     paths: &WindowStatePaths,
     id: &SavedWindowId,
+    tab: Option<NonZeroU32>,
+    reviewed: Option<&OsStr>,
 ) -> io::Result<DecodedWindow> {
     let directory = open_owned_window_directory(&paths.directory)?;
     let source = id.ready_path(&paths.directory);
     let file = open_private_regular_file(&source)?;
     let expected = file.metadata()?;
-    let decoded = DecodedWindow::parse(&read_window_file_bounded(&source, &file)?);
+    if reviewed.is_some_and(|review| review != OsStr::new(&window_revision(id, &expected))) {
+        return Err(io::Error::other("saved window changed since inspection"));
+    }
+    let mut decoded = DecodedWindow::parse(&read_window_file_bounded(&source, &file)?);
     if !decoded.can_restore() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "no restorable tabs or conversation",
         ));
+    }
+    // Use the same compacted tab order as inspection. Reject unavailable
+    // choices before changing permissions or claiming anything.
+    if let Some(tab) = tab {
+        if tab.get() as usize > decoded.layout.tabs.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "tab unavailable",
+            ));
+        }
+        decoded.layout.current_page = Some(tab.get() - 1);
+    }
+    if snapshot_stamp(&expected) != snapshot_stamp(&fs::symlink_metadata(&source)?) {
+        return Err(io::Error::other("saved window changed during restore"));
     }
     if directory.metadata()?.permissions().mode() & 0o077 != 0 {
         directory.set_permissions(fs::Permissions::from_mode(0o700))?;
@@ -2018,9 +2054,13 @@ fn claim_selected_window(
     Ok(decoded)
 }
 
-pub(crate) fn load_selected_window(id: &SavedWindowId) -> io::Result<RestoredTabs> {
+pub(crate) fn load_selected_window(
+    id: &SavedWindowId,
+    tab: Option<NonZeroU32>,
+    reviewed: Option<&OsStr>,
+) -> io::Result<RestoredTabs> {
     let paths = window_state_paths()?;
-    let decoded = claim_selected_window(paths, id)?;
+    let decoded = claim_selected_window(paths, id, tab, reviewed)?;
     Ok(restore_claimed_window(&paths.active, decoded))
 }
 
@@ -2969,10 +3009,57 @@ mod tests {
         assert_eq!(snapshot_stamp(&fs::metadata(&source).unwrap()), before);
         assert_eq!(fs::read_to_string(&source).unwrap(), contents);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        let chosen = claim_selected_window(&choice_paths(&dir, 15), &id).unwrap();
+        let chosen = claim_selected_window(&choice_paths(&dir, 15), &id, None, None).unwrap();
         assert_eq!(chosen.layout.current_page, Some(1));
         assert_eq!(chosen.layout.tabs.len(), 2);
         assert!(inspect_saved_window_in(&dir, &id).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn selected_starting_tab_uses_surviving_order_and_never_claims_an_invalid_choice() {
+        let dir = temporary_state_dir("start-tab");
+        let id = SavedWindowId::parse("3-4-5").unwrap();
+        let paths = choice_paths(&dir, 28);
+        let source = id.ready_path(&dir);
+        let original = "current_page=0\ntab=/one\ntab=bad\t{}\ntab=/two\n";
+        fs::write(&source, original).unwrap();
+        let report = inspect_saved_window_in(&dir, &id).unwrap();
+        let review = Some(OsStr::new(&report.revision));
+        assert_eq!(report.panes_per_tab, [1, 1]);
+        assert!(report.omitted_layouts);
+        for n in [3, u32::MAX] {
+            let result = claim_selected_window(&paths, &id, NonZeroU32::new(n), review);
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(fs::read_to_string(&source).unwrap(), original);
+            assert!(!paths.active.exists());
+        }
+        let chosen = claim_selected_window(&paths, &id, NonZeroU32::new(2), review).unwrap();
+        assert_eq!(chosen.layout.current_page, Some(1));
+        assert_eq!(chosen.layout.tabs.len(), 2);
+        assert_eq!(fs::read_to_string(&paths.active).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_replacement_under_the_same_id_requires_another_inspection() {
+        let dir = temporary_state_dir("review-changed");
+        let id = SavedWindowId::parse("7-8").unwrap();
+        let source = id.ready_path(&dir);
+        let paths = choice_paths(&dir, 31);
+        fs::write(&source, "tab=/one").unwrap();
+        let report = inspect_saved_window_in(&dir, &id).unwrap();
+        let replacement = dir.join("replacement");
+        fs::write(&replacement, "tab=/two").unwrap();
+        fs::rename(&replacement, &source).unwrap();
+        let stale = Some(OsStr::new(&report.revision));
+        assert!(claim_selected_window(&paths, &id, None, stale).is_err());
+        assert!(!paths.active.exists());
+        assert_eq!(fs::read_to_string(&source).unwrap(), "tab=/two");
+        let fresh = inspect_saved_window_in(&dir, &id).unwrap();
+        assert!(
+            claim_selected_window(&paths, &id, None, Some(OsStr::new(&fresh.revision))).is_ok()
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2996,7 +3083,11 @@ mod tests {
             assert_eq!(report.selected_tab, None);
             assert!(!serde_json::to_string(&report).unwrap().contains("private"));
         }
-        let claimed = claim_selected_window(&choice_paths(&dir, 51), &id).unwrap();
+        let paths = choice_paths(&dir, 51);
+        assert!(claim_selected_window(&paths, &id, NonZeroU32::new(1), None).is_err());
+        assert!(source.exists());
+        assert!(!paths.active.exists());
+        let claimed = claim_selected_window(&paths, &id, None, None).unwrap();
         assert_eq!(claimed.conversation.snapshot(), Some(snapshot));
         fs::remove_dir_all(dir).unwrap();
     }
@@ -3014,7 +3105,7 @@ mod tests {
             let launch = |owner| {
                 let paths = choice_paths(&directory, owner);
                 barrier.wait();
-                let result = claim_selected_window(&paths, &id);
+                let result = claim_selected_window(&paths, &id, None, None);
                 if let Ok(decoded) = result {
                     assert_eq!(decoded.layout.tabs.len(), 1);
                     assert!(
@@ -3032,7 +3123,7 @@ mod tests {
         });
         assert_eq!(successes, 1);
         assert!(!selected.exists());
-        assert!(claim_selected_window(&choice_paths(&directory, 23), &id).is_err());
+        assert!(claim_selected_window(&choice_paths(&directory, 23), &id, None, None).is_err());
         assert_eq!(fs::read_to_string(other).unwrap(), "tab=/other");
         fs::remove_dir_all(directory).unwrap();
     }
@@ -3057,7 +3148,7 @@ mod tests {
         let source = directory.join("window-1-2-3.state");
         for bytes in [b"".as_slice(), b"\xff", b"tab=name\t{\"broken\":"] {
             fs::write(&source, bytes).unwrap();
-            assert!(claim_selected_window(&paths, &id).is_err());
+            assert!(claim_selected_window(&paths, &id, None, None).is_err());
             assert_eq!(fs::read(&source).unwrap(), bytes);
             assert!(!paths.active.exists());
         }
@@ -3065,14 +3156,14 @@ mod tests {
         let other = directory.join("window-77-888.active");
         fs::write(&other, "tab=/live").unwrap();
         std::os::unix::fs::symlink(&other, &source).unwrap();
-        assert!(claim_selected_window(&paths, &id).is_err());
+        assert!(claim_selected_window(&paths, &id, None, None).is_err());
         fs::remove_file(&source).unwrap();
         fs::hard_link(&other, &source).unwrap();
-        assert!(claim_selected_window(&paths, &id).is_err());
+        assert!(claim_selected_window(&paths, &id, None, None).is_err());
         fs::remove_file(&source).unwrap();
         fs::write(&source, "tab=/saved").unwrap();
         fs::write(&paths.active, "tab=/already-active").unwrap();
-        assert!(claim_selected_window(&paths, &id).is_err());
+        assert!(claim_selected_window(&paths, &id, None, None).is_err());
         assert_eq!(fs::read_to_string(&source).unwrap(), "tab=/saved");
         assert_eq!(
             fs::read_to_string(&paths.active).unwrap(),

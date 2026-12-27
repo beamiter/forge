@@ -14,13 +14,14 @@ Register-ArgumentCompleter -Native -CommandName forge -ScriptBlock {
             }
         })
     $previous = if ($words.Count -ge 2) { $words[-1] } else { '' }
+    $child = $words -ccontains '--' -or $words -ccontains '-e' -or $words -ccontains '--execute'
 
     $prefix = ''
     if ($wordToComplete -cmatch '^(--(?:inspect|restore)-window=)') {
         $prefix = $Matches[1]
     }
     if ($prefix -or $previous -cin '--restore-window', '--inspect-window') {
-        if ($words -ccontains '--' -or $words -ccontains '-e' -or $words -ccontains '--execute') {
+        if ($child) {
             return
         }
         $exe = Get-Command forge -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -37,6 +38,13 @@ Register-ArgumentCompleter -Native -CommandName forge -ScriptBlock {
         return
     }
 
+    if ($previous -ceq '--restore-tab' -or $wordToComplete.StartsWith('--restore-tab=')) {
+        # No result lets PowerShell replace a typed number with a matching file.
+        if (!$child -and $wordToComplete -cmatch '^(?:--restore-tab=)?[0-9]+$') {
+            return $wordToComplete
+        }
+        return
+    }
     $values = switch ($previous) {
         '--mode' { @('shell', 'block', 'unified', 'chat'); break }
         '--shell-integration' { @('bash', 'zsh', 'fish', 'pwsh'); break }
@@ -47,7 +55,7 @@ Register-ArgumentCompleter -Native -CommandName forge -ScriptBlock {
                 '-h', '--help', '-V', '--version',
                 '-c', '--config', '-d', '--working-directory',
                 '-e', '--execute', '--mode', '--no-restore', '--safe-mode', '--ide', '--terminal',
-                '--list-windows', '--inspect-window', '--restore-window', '--doctor', '--check-config'
+                '--list-windows', '--inspect-window', '--restore-window', '--restore-tab', '--doctor', '--check-config'
                 if ($words -cnotcontains '--json' -and $words -cnotcontains '--ids') { '--ids', '--json' }
                 '--restore-config-backup', '--config-path', '--init-config',
                 '--print-default-config', '--shell-integration',

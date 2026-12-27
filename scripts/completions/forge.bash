@@ -25,7 +25,7 @@ _forge()
     # Bash normally splits '=' into a separate word. Some completion
     # frameworks keep --option=value together. Return only the missing part.
     local option="$previous" prefix="" value="$current" id
-    if [[ "$current" == --inspect-window=* || "$current" == --restore-window=* ]]; then
+    if [[ "$current" == --inspect-window=* || "$current" == --restore-window=* || "$current" == --restore-tab=* ]]; then
         option="${current%%=*}"
         prefix="$option="
         value="${current#*=}"
@@ -33,6 +33,14 @@ _forge()
         option="${COMP_WORDS[COMP_CWORD-2]}"
     elif [[ "$current" == = ]]; then
         value=""
+    fi
+
+    if [[ "$option" == --restore-tab ]]; then
+        # Tab numbers depend on the inspected layout. Tab completion must
+        # never decode a snapshot or offer names from the working directory.
+        COMPREPLY=()
+        compopt +o default +o bashdefault 2>/dev/null || :
+        return
     fi
 
     if [[ "$option" == --inspect-window || "$option" == --restore-window ]]; then
@@ -98,7 +106,7 @@ _forge()
         -h --help -V --version
         -c --config -d --working-directory -e --execute
         --mode --no-restore --safe-mode --ide --terminal
-        --list-windows $formats --inspect-window --restore-window --doctor --check-config --restore-config-backup
+        --list-windows $formats --inspect-window --restore-window --restore-tab --doctor --check-config --restore-config-backup
         --config-path --init-config --print-default-config
         --shell-integration --generate-completion --completion
     "

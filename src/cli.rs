@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -41,6 +42,7 @@ pub(crate) struct LaunchOptions {
     pub(crate) execute: Option<Vec<String>>,
     pub(crate) no_restore: bool,
     pub(crate) restore_window: Option<crate::state::SavedWindowId>,
+    pub(crate) restore_tab: Option<NonZeroU32>,
     pub(crate) safe_mode: bool,
     pub(crate) mode: Option<Mode>,
     /// Open the native Vim9 workbench instead of restoring terminal tabs.
@@ -105,6 +107,7 @@ Launch options:
                               Override the terminal backend for this window
       --no-restore            Start a fresh workspace
       --restore-window ID     Restore only the saved window selected by ID
+      --restore-tab N         Start on tab N (1-based) of that window, keeping all tabs
       --safe-mode             Use isolated VTE defaults without restore or persistence
 
 Utilities:
@@ -222,7 +225,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
             )?,
             _ if matches!(
                 arg.split_once('=').map_or(arg, |(key, _)| key),
-                "--restore-window" | "--inspect-window"
+                "--restore-window" | "--inspect-window" | "--restore-tab"
             ) =>
             {
                 let (key, value) = match arg.split_once('=') {
@@ -232,16 +235,26 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
                         (arg, args.get(index).and_then(|id| id.to_str()))
                     }
                 };
-                let id = value
-                    .and_then(crate::state::SavedWindowId::parse)
-                    .ok_or_else(|| format!("{key} requires an ID from forge --list-windows"))?;
-                if key == "--inspect-window" {
-                    set_command(
-                        &mut parsed,
-                        EarlyCommand::InspectWindow(id, ReportFormat::Human),
-                    )?;
-                } else if parsed.launch.restore_window.replace(id).is_some() {
-                    return Err("only one saved window can be selected".into());
+                if key == "--restore-tab" {
+                    let tab = value
+                        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|s| s.parse::<NonZeroU32>().ok())
+                        .ok_or("--restore-tab requires a tab number starting at 1")?;
+                    if parsed.launch.restore_tab.replace(tab).is_some() {
+                        return Err("only one starting tab can be selected".into());
+                    }
+                } else {
+                    let id = value
+                        .and_then(crate::state::SavedWindowId::parse)
+                        .ok_or_else(|| format!("{key} requires an ID from forge --list-windows"))?;
+                    if key == "--inspect-window" {
+                        set_command(
+                            &mut parsed,
+                            EarlyCommand::InspectWindow(id, ReportFormat::Human),
+                        )?;
+                    } else if parsed.launch.restore_window.replace(id).is_some() {
+                        return Err("only one saved window can be selected".into());
+                    }
                 }
             }
             "--restore-config-backup" => {
@@ -446,6 +459,9 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
 
     if parsed.command.is_some() && parsed.launch != LaunchOptions::default() {
         return Err("launch options cannot be combined with a utility command".to_string());
+    }
+    if parsed.launch.restore_tab.is_some() && parsed.launch.restore_window.is_none() {
+        return Err("--restore-tab requires --restore-window ID".into());
     }
     if parsed.launch.restore_window.is_some()
         && (parsed.launch.working_directory.is_some()
@@ -881,6 +897,9 @@ fn inspect_window(id: &crate::state::SavedWindowId, format: ReportFormat) -> boo
         }
         if report.restorable {
             println!("Restore with forge --restore-window {}", id.as_str());
+            if report.panes_per_tab.len() > 1 {
+                println!("Add --restore-tab N to start on a different tab and keep all tabs.");
+            }
         } else {
             println!("No restorable tabs or conversation.");
         }
@@ -1630,6 +1649,7 @@ mod tests {
                 execute: Some(vec!["bash".into(), "-lc".into(), "echo hi".into()]),
                 no_restore: false,
                 restore_window: None,
+                restore_tab: None,
                 safe_mode: false,
                 mode: Some(Mode::Block),
                 ide: false,
@@ -1837,6 +1857,7 @@ mod tests {
             assert!(script.contains("--list-windows --ids"));
             assert!(script.contains("inspect-window"));
             assert!(script.contains("restore-window"));
+            assert!(script.contains("restore-tab"));
             assert!(script.contains("generate-completion"));
             assert!(script.contains("--terminal") || script.contains("-l terminal"));
             assert!(script.ends_with('\n'));
@@ -1890,6 +1911,27 @@ mod tests {
             vec!["--restore-window", "12-34", "--ids"],
         ] {
             assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn starting_tab_is_one_based_and_only_for_an_explicit_restore() {
+        for args in [
+            vec!["--restore-tab", "2", "--restore-window=1-2"],
+            vec!["--restore-window", "1-2", "--restore-tab=2"],
+        ] {
+            assert_eq!(parse(&args).unwrap().launch.restore_tab, NonZeroU32::new(2));
+        }
+        for args in [
+            vec!["--restore-tab=1"],
+            vec!["--inspect-window=1-2", "--restore-tab=1"],
+            vec!["--restore-window=1-2", "--restore-tab=1", "--restore-tab=2"],
+            vec!["--restore-window=1-2", "--restore-tab"],
+        ] {
+            assert!(parse(&args).is_err());
+        }
+        for value in ["", "0", "-1", "+1", "1.5", "１", "4294967296"] {
+            assert!(parse(&["--restore-window=1-2", "--restore-tab", value]).is_err());
         }
     }
 
