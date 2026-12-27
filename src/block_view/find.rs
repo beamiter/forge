@@ -3132,6 +3132,43 @@ impl TermView {
         })
     }
 
+    /// A fixture can be preempted even during a tiny palette scan. Follow
+    /// the same continuation as the idle handler, with no GTK events between
+    /// slices so the fixture's retained records cannot change.
+    #[cfg(test)]
+    pub(crate) fn collect_fixture_hits(
+        &self,
+        pattern: &str,
+        options: CrossBlockSearchOptions,
+        scope: CrossBlockSearchScope,
+        max_hits: usize,
+    ) -> Vec<CrossBlockHit> {
+        let mut hits = Vec::new();
+        let mut cursor = None;
+        // Even one line per slice is enough for these small fixtures.
+        for _ in 0..64 {
+            let page = self
+                .cross_block_search_in_scope_from(
+                    pattern,
+                    options,
+                    scope,
+                    max_hits - hits.len(),
+                    &BlockFilters::default(),
+                    cursor.as_ref(),
+                )
+                .expect("valid palette fixture query");
+            assert_eq!(page.scan_incomplete, page.resume.is_some());
+            hits.extend(page.hits);
+            assert!(hits.len() <= max_hits);
+            if page.resume.is_none() || hits.len() == max_hits {
+                return hits;
+            }
+            assert_ne!(cursor, page.resume, "palette scan stopped advancing");
+            cursor = page.resume;
+        }
+        panic!("palette fixture exceeded 64 slices at {cursor:?} for {pattern:?}");
+    }
+
     /// Whether activating this hit would show the user anything: a per-record
     /// surface, an exact proven scroll, or the record's retained snapshot.
     /// Every rung `navigate_to_record_id` can reach is one here — a row

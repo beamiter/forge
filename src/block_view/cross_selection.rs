@@ -629,12 +629,7 @@ impl CrossSelection {
                     .ok_or(SelectionCopyError::CaptureFailed)
             })
             .collect::<Result<_, _>>()?;
-        let in_document: Vec<_> = self
-            .ordered_vtes()
-            .into_iter()
-            .filter(|terminal| selected.contains(terminal))
-            .collect();
-        if in_document != selected {
+        if !in_document_order(&self.ordered_vtes(), &selected) {
             return Err(SelectionCopyError::CaptureFailed);
         }
         Ok(selected)
@@ -645,18 +640,26 @@ impl CrossSelection {
     /// cross-block drag: callers use this before the whole-card selection so
     /// Ctrl+Shift+C copies the smaller highlight the user can still see.
     pub(crate) fn copy_text(&self) -> Result<Option<String>, SelectionCopyError> {
+        self.copy_text_with_budget(std::time::Duration::from_millis(100))
+    }
+
+    fn copy_text_with_budget(
+        &self,
+        capture_budget: std::time::Duration,
+    ) -> Result<Option<String>, SelectionCopyError> {
         let mut output = BoundedClipboardAccumulator::new();
-        let selected = if self.selected_surfaces.borrow().is_empty() {
-            None
+        let whole_surfaces = !self.selected_surfaces.borrow().is_empty();
+        let surfaces = if whole_surfaces {
+            self.selected_surface_snapshot()?
         } else {
-            Some(self.selected_surface_snapshot()?)
+            self.ordered_vtes()
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-        for vte in selected.clone().unwrap_or_else(|| self.ordered_vtes()) {
-            let text = if selected.is_some() {
+        let deadline = std::time::Instant::now() + capture_budget;
+        for vte in &surfaces {
+            let text = if whole_surfaces {
                 Some(
                     self.capture_whole_surface(
-                        &vte,
+                        vte,
                         MAX_CROSS_SELECTION_BYTES.saturating_sub(output.text.len()),
                         deadline,
                     )
@@ -674,7 +677,7 @@ impl CrossSelection {
                 if !vte.has_selection() {
                     continue;
                 }
-                self.selected_text(&vte)
+                self.selected_text(vte)
             };
             if let Some(text) = text.filter(|text| !text.is_empty()) {
                 output
@@ -682,9 +685,14 @@ impl CrossSelection {
                     .map_err(SelectionCopyError::from)?;
             }
         }
-        if let Some(selected) = selected {
-            if self.selected_surface_snapshot()? != selected {
+        if whole_surfaces {
+            if self.selected_surface_snapshot()? != surfaces {
                 return Err(SelectionCopyError::CaptureFailed);
+            }
+            // The final GtkTextBuffer extraction and append can themselves
+            // exhaust the budget, even if no further surface is visited.
+            if std::time::Instant::now() >= deadline {
+                return Err(SelectionCopyError::TimedOut);
             }
         }
         if output.text.is_empty() {
@@ -755,6 +763,17 @@ impl CrossSelection {
             .into_iter()
             .any(|vte| vte.has_selection() || self.surface_selected(vte.widget()))
     }
+}
+
+/// Each widget occurs once in the document. New surfaces may have become
+/// visible between the selected ones, but none may disappear or swap order.
+/// Advance one iterator across the entire selection, including both checks
+/// around capture, without allocating a second list of matching widgets.
+fn in_document_order<T: PartialEq>(document: &[T], selected: &[T]) -> bool {
+    let mut remaining = document.iter();
+    selected
+        .iter()
+        .all(|expected| remaining.any(|actual| actual == expected))
 }
 
 /// Resolve both endpoints against the same current mapped-surface snapshot.
@@ -1004,7 +1023,9 @@ mod tests {
 
     #[cfg(forge_shared_terminal)]
     fn check_shared_finished_document(mode: crate::config::TerminalMode, document_output: bool) {
-        use super::super::find::{CrossBlockSearchOptions, FindNavigationResult, FindSearchResult};
+        use super::super::find::{
+            CrossBlockSearchOptions, CrossBlockSearchScope, FindNavigationResult, FindSearchResult,
+        };
         use gtk::prelude::*;
         use std::time::{Duration, Instant};
 
@@ -1287,10 +1308,8 @@ mod tests {
             whole_word: true,
             ..Default::default()
         };
-        let scan = view
-            .cross_block_search(query, options, 1, &Default::default())
-            .unwrap();
-        let hit = scan.hits.first().expect("matching command");
+        let hits = view.collect_fixture_hits(query, options, CrossBlockSearchScope::All, 1);
+        let hit = hits.first().expect("matching command");
         assert_eq!((hit.block_id, hit.is_output), (card_id, false));
         assert!(view.focus_match_in_block(
             hit.block_id,
@@ -1418,10 +1437,8 @@ mod tests {
             // The retained search still has "document-body" before
             // "findbody marker"; only the latter is in the filtered card.
             let options = CrossBlockSearchOptions::default();
-            let scan = view
-                .cross_block_search("body", options, 2, &Default::default())
-                .unwrap();
-            assert_eq!(scan.hits.len(), 2);
+            let hits = view.collect_fixture_hits("body", options, CrossBlockSearchScope::All, 2);
+            assert_eq!(hits.len(), 2);
             let focus = |hit: &super::super::find::CrossBlockHit| {
                 view.focus_match_in_block(
                     hit.block_id,
@@ -1431,12 +1448,9 @@ mod tests {
                     hit.occurrence,
                 )
             };
-            assert!(!focus(&scan.hits[0]), "the hidden row cannot be selected");
+            assert!(!focus(&hits[0]), "the hidden row cannot be selected");
             assert!(capture.selection_bounds().is_none());
-            assert!(
-                focus(&scan.hits[1]),
-                "the retained second hit is still visible"
-            );
+            assert!(focus(&hits[1]), "the retained second hit is still visible");
             let (start, end) = capture.selection_bounds().expect("visible body");
             assert_eq!((start.offset(), end.offset()), (4, 8));
             assert_eq!(capture.text(&start, &end, true), "body");
@@ -1479,7 +1493,16 @@ mod tests {
         let first = TerminalTextSurface::Document(command);
         let (start, end) = drag_surface_indices(&surfaces, &first, &second).unwrap();
         cross.paint_range(&surfaces, start, end);
-        let copied = cross.copy_text().unwrap().unwrap();
+        // Check expiry separately from content. Descheduling the test during
+        // VTE export must not turn a clipboard ordering assertion into a race.
+        assert_eq!(
+            cross.copy_text_with_budget(Duration::ZERO),
+            Err(super::SelectionCopyError::TimedOut)
+        );
+        let copied = cross
+            .copy_text_with_budget(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
         assert!(copied.starts_with("echo needle needle\n"), "{copied:?}");
         let body = copied
             .find("document-body")
@@ -1713,6 +1736,35 @@ mod tests {
         assert!(writer.write_all(b"d").is_err());
         assert_eq!(writer.bytes, b"abc");
         assert_eq!(writer.failure, Some(super::SelectionCopyError::TimedOut));
+    }
+
+    #[test]
+    fn selection_order_allows_interleaved_rows_but_rejects_missing_or_reordered_widgets() {
+        use super::in_document_order;
+        let visible = [10, 11, 20, 21, 30, 31];
+        assert!(in_document_order(&visible, &[11, 20, 30]));
+        assert!(in_document_order(&visible, &visible));
+        assert!(in_document_order(&visible, &[]));
+        assert!(!in_document_order(&visible, &[11, 19, 30]));
+        assert!(!in_document_order(&visible, &[11, 30, 20]));
+        assert!(!in_document_order(&visible, &[11, 11]));
+        assert!(!in_document_order(&[], &[11]));
+    }
+
+    #[test]
+    fn selection_order_checks_each_visible_widget_at_most_once() {
+        use std::cell::Cell;
+        struct Surface<'a>(usize, &'a Cell<usize>);
+        impl PartialEq for Surface<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                self.1.set(self.1.get() + 1);
+                self.0 == other.0
+            }
+        }
+        let comparisons = Cell::new(0);
+        let rows: Vec<_> = (0..4096).map(|id| Surface(id, &comparisons)).collect();
+        assert!(super::in_document_order(&rows, &rows[2048..]));
+        assert!(comparisons.get() <= rows.len());
     }
 
     #[test]
