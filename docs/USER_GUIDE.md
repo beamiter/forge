@@ -35,6 +35,8 @@ forge --help
 forge --version
 forge --list-windows
 forge --list-windows --json
+forge --inspect-window ID
+forge --inspect-window ID --json
 forge --doctor
 forge --doctor --json
 forge --config-path
@@ -363,7 +365,9 @@ reducer、不新增落盘字段；repo 无法验证或身份切换中时使用�
 每个进程维护独立 active 快照。正常关闭后才原子发布为 ready；并发窗口不会读取或覆盖彼此 active 状态。后续启动逐个领取最近快照，确认 owner PID 已结束后才回收崩溃遗留的 active 快照，最多保留 32 个 ready 快照。旧版 `tabs.state` 会在首次启动时迁移。
 
 要打开特定的已保存窗口，先运行 `forge --list-windows`，按 UTC 保存时间找到对应的 **Window ID**。
-把该编号完整传给 `forge --restore-window ID`，例如 `forge --restore-window 1234-5678-9000`。
+可先用 `forge --inspect-window ID` 查看可恢复的标签数、每个标签的窗格数、选中的标签编号和对话数据状态。
+检查不会领取或改写快照，也不会显示标签名、目录、命令或对话正文。
+确认后把该编号完整传给 `forge --restore-window ID`，例如 `forge --restore-window 1234-5678-9000`。
 每次领取使用一次编号，窗口再次关闭后会产生新编号。找不到该编号、另一窗口已领取或没有可恢复内容时，
 Forge 会以非零状态退出，其余快照仍可正常领取。直接运行 `forge` 仍按默认策略恢复。
 
@@ -371,6 +375,16 @@ Forge 会以非零状态退出，其余快照仍可正常领取。直接运行 `
 因此列出的快照仍可能在打开时发现内容损坏。脚本可用 `forge --list-windows --json` 读取 `windows` 数组，
 每项包含 `id`、`modified_unix_seconds` 和 `size_bytes`。若目录扫描不完整，命令返回非零状态，`windows` 为 `null`。
 `--restore-window` 可与 `--mode` 搭配，但不能与启动目录、`--execute`、`--ide`、`--terminal`、`--safe-mode` 或 `--no-restore` 同用。
+
+`forge --inspect-window ID --json` 返回 `id` 和 `window`。`window` 中的 `panes_per_tab` 按恢复顺序列出窗格数，
+`selected_tab` 从 1 开始计数，没有选中标签时为 `null`。`omitted_layouts` 表示是否跳过了部分布局，
+`conversation` 的 `absent`、`ready`、`rejected` 分别表示没有对话数据、可恢复、未通过校验。
+
+| 检查退出码 | 含义 |
+|---|---|
+| `0` | 至少有一个标签或一份对话可恢复，`window.restorable` 为 `true` |
+| `1` | 没有可恢复内容时 `window.restorable` 为 `false`。快照不存在或无法读取时 `window` 为 `null`，另有 `error` 字段 |
+| `2` | 参数或编号格式错误，不输出 JSON 报告 |
 
 如果窗口快照目录有超过 4,096 个条目或扫描出错，Forge 仍会尝试恢复已经发现的有效快照。
 本次不清理旧快照和恢复副本。`forge --doctor` 会将快照数量标为 `unknown` 并显示原因。
@@ -397,6 +411,11 @@ Forge 会以非零状态退出，其余快照仍可正常领取。直接运行 `
 `目录：“项目 文件/src” -列号：2` 可以排除该列。按 Enter 复制选中项。要同时复制几处位置，
 用方向键移到目标行，按 `Insert` 勾选，或直接点击复选框。按 `Ctrl+Enter` 逐行复制，
 按 `Shift+Enter` 复制成 JSON 数组。条目保留原始拼写和行列号。
+
+只需要文件路径时，按 `Ctrl+Shift+Enter`，或在 **Mark all matches** 旁的下拉菜单选择 **Copy paths**。
+它从同一批结果中只取路径，去掉能识别的行列号，按原始拼写去重，再按快照顺序每行复制一条。
+例如，`src/main.rs:12:4` 和 `src/main.rs#L7` 只会复制一次 `src/main.rs`。
+网址等非路径项会跳过。没有可复制的路径时，菜单项变灰，快捷键也不会改写剪贴板。
 
 要勾选连续几项，先用 `Insert` 或复选框勾选起点，再用方向键向上或向下移到终点，
 按 `Shift+F3`，也可以在 **Mark all matches** 旁的下拉菜单选择 **Mark range**。
@@ -656,8 +675,10 @@ JSONL 历史默认位于 `${XDG_STATE_HOME:-~/.local/state}/forge/history.jsonl`
 
 面板优先使用当前窗格的最新记录，再从磁盘补入其他命令。按命令原文去重后再筛选，
 所以同一命令先失败后成功时，`status:failed` 不会找出较早的失败记录。
-面板最多搜索 2,000 条命令。历史模式下，匹配不超过 100 条时，页脚显示实际条数。
-超过 100 条时，页脚显示 `100 shown · more matches`，可加条件缩小范围。
+历史模式最多搜索 2,000 条命令，每页最多显示 100 条。超过一页时，页脚显示当前范围和总数，
+例如 `101–200 / 237`。按 `Alt+PgDn` 翻到下一页，按 `Alt+PgUp` 返回上一页。
+单按 `PgDn` 或 `PgUp` 仍在本页内移动 8 行。按 Enter 回填选中的命令，不会自动执行。
+修改查询后回到第一页。后台补入记录时，面板会尽量保持原命令选中，即使它已移到另一页。
 磁盘只读取文件末尾最多 4 MiB，更早的内容未读取时会有提示。
 
 用户 workflow 放在 `~/.config/forge/workflows/`，支持 `.toml`、`.yaml`、`.yml`；也可用 `FORGE_WORKFLOW_DIR` 增加以路径列表表示的目录。搜索顺序为：用户配置目录 → `FORGE_WORKFLOW_DIR` → 用户 data 目录 → 默认安装兼容层 `~/.local/share`（仅当它与 user data 不同时）→ 各系统 data 目录 → 源码树示例；去重按名字且先到先得，因此用户定义优先于已安装示例，同名项不会被示例覆盖。用户配置目录解析不到绝对路径时（例如 `HOME` 未设置）该层直接跳过，不会相对当前工作目录解析成 `./.config/forge/workflows`。

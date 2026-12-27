@@ -444,14 +444,16 @@ forge --safe-mode
 
 `--safe-mode` 不读取指定或默认配置，也不采用 `FORGE_*` 外观/行为覆盖；它使用内置终端主题与默认快捷键，并禁用配置重载、恢复、持久化、远程主机、历史、仓库探测、AI/Agent 与 Notebook 执行，适合排查损坏配置或启动环境。
 
-要打开之前保存的某个窗口，先用 `forge --list-windows` 查看编号、保存时间和大小，
-再用 `forge --restore-window ID` 选择其中一个编号。若它已被另一个进程领取，Forge 会报告失败并保留其余快照。
+要打开之前保存的窗口，先用 `forge --list-windows` 查看编号、保存时间和大小。
+用 `forge --inspect-window ID` 检查可恢复的标签、窗格数与对话状态。检查保留原快照，输出不含目录、命令或对话正文。
+确认后运行 `forge --restore-window ID`。若该快照已被另一个进程领取，Forge 会报告失败并保留其余快照。
 
 诊断命令均可在没有图形显示的 SSH/CI 环境运行：
 
 ```bash
 forge --help
 forge --list-windows --json # 按保存时间列出可选择的窗口快照
+forge --inspect-window ID --json # 用上一步的编号只读检查一个窗口
 forge --doctor --json       # 同时报告 ready / active 会话快照数量
 forge --check-config --json
 forge --config-path
@@ -658,6 +660,10 @@ Static 模式只限制动画，仍支持用户明确开启的文字提醒。
 全部匹配项。勾选后，两者只复制当前可见的勾选项。例如 `1/3 marked` 表示勾选的 3 项中
 只有 1 项符合当前筛选。若所有勾选项都被隐藏，批量复制会暂停。
 
+按 `Ctrl+Shift+Enter`，或在同一菜单选择 **Copy paths**，可从这批结果中逐行复制去重后的文件路径。
+例如 `src/main.rs:8:2` 和 `src/main.rs#L42` 只复制一次 `src/main.rs`。路径保留原始大小写和首次出现的顺序，
+网址等其他项目会被跳过。没有路径时，剪贴板保持原样。
+
 按 `F3` 或在下拉菜单中选择 **Show marked**，就能按快照顺序查看并复制所有勾选项，包括被筛选隐藏的项目。
 再次按 `F3` 或选择 **Back to filter** 可返回原筛选和选中行，编辑筛选词也会退出查看。
 在此视图中取消最后一项勾选后，列表会保持为空，批量复制也会停用。
@@ -794,7 +800,8 @@ AI provider、model、endpoint 和 API key 均可在 Settings 的 **AI & Agent**
 按 `Ctrl+Shift+H` 后输入 `status:failed cwd:/project cargo`，即可查找在路径含 `/project` 的目录中运行失败的 Cargo 命令。
 也可以在 `Ctrl+Shift+P` 中输入 `@状态：失败 目录：/project cargo`。用 `exit:127` 查找特定退出码，用 `status:interrupted` 找回被停止的命令。
 用 `cmd:"cargo test" -cmd:--doc -cwd:/tmp` 匹配含连续文本 `cargo test` 的命令，并排除含 `--doc` 的命令和工作目录含 `/tmp` 的记录。
-每条命令只检查最新记录，当前窗格优先。历史面板最多搜索 2,000 条命令，显示前 100 条。
+每条命令只检查最新记录，当前窗格优先。历史模式最多搜索 2,000 条命令，每页最多显示 100 条。
+按 `Alt+PgDn` 或 `Alt+PgUp` 翻页，单按 `PgDn` 或 `PgUp` 在本页内移动 8 行。修改查询会回到第一页。
 即使预览被截短，仍检索完整保留命令，按 `Enter` 仅回填原文。[更多筛选示例](docs/USER_GUIDE.md#6-统一命令面板历史与-workflow)
 
 命令面板使用模糊匹配；输入 `>` 只看动作、`@` 只看当前窗格和 JSONL 命令历史、`:` 只看 workflow、`?` 提交自然语言命令请求。历史和 workflow 只写入当前编辑行；`?` 请求会绑定当前 Block pane，在块流中显示可 Stop/Retry/Regenerate 的审阅卡，并携带可见的 selected Block 不可信上下文。它与命令纠正、Shell Agent proposal 共用可编辑、复制、动态风险提示的审阅逻辑，主操作只会 **Insert for review**，不会执行。所有审阅式插入都拒绝 CR、LF、Tab、NUL 和终端控制字符，避免多行条目越过“不提交”边界。`Ctrl+Alt+G` 或顶部栏的 **Agent** 开关会打开绑定当前 Block pane 的 Shell Agent；若打开时已选中 finished Block，它会作为可见、可移除的不可信上下文附加。Agent 显示目标、provider/model、shell、回合进度、activity 与实时 prompt readiness，可单独 Stop/Retry 当前模型请求，并可切换持久化的 typo-like 命令纠正。严格 JSON proposal 可复制、编辑、Reject、**Insert only** 或逐条 **Approve & Run**；Insert only 只回填普通 shell 编辑行并在 Agent 上下文记录“未执行”，危险命令执行仍需第二次确认。完成块的退出码和截断输出随后回灌到下一轮；`done` 后可用 **Follow up** 保留上下文追问，回合耗尽后可用 **New task** 在同一 pane 重置 Agent transcript 与预算。

@@ -7,14 +7,19 @@ All notable user-visible and operational changes are recorded here.
 ## Unreleased
 
 - List saved windows with `forge --list-windows` or `--list-windows --json`.
-  Select one with `--restore-window ID`. A missing ID leaves other windows alone.
+  Check the tabs, panes and conversation status with `--inspect-window ID`
+  or `--inspect-window ID --json` before using `--restore-window ID`.
+  A missing ID leaves other windows alone.
 - Use `cmd:"cargo test" -cmd:--doc -cwd:/tmp` in command history to include
-  literal text and exclude commands or directories. The footer distinguishes
-  exactly 100 matches from a longer result list.
+  literal text and exclude commands or directories. Browse up to 2,000
+  commands with Alt+PgUp and Alt+PgDn, 100 results at a time.
+- Press Ctrl+Shift+Enter in Quick Select to copy unique file paths from
+  the current batch. Valid line and column suffixes are removed.
 - Mark a visible range in Quick Select with Shift+F3 after checking its
   first row. Undo or redo the range in one step.
-- Reuse rendered output during incremental Block and Chat searches. Defer
-  native card highlights until the scan finishes.
+- Reuse rendered output during incremental Block and Chat searches. Store
+  the first search window inline and defer native card highlights until the
+  scan finishes.
 
 - Filter command history with `@status:failed cwd:/project cargo` or
   `@exit:127`. Keep the current pane’s working directory and reported
