@@ -608,10 +608,52 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     query.set_text("source:history");
     press(Key::Page_Down, ModifierType::empty());
     assert_visible(48);
+    let keyboard = widgets
+        .iter()
+        .filter_map(|widget| widget.downcast_ref::<gtk::MenuButton>())
+        .find(|menu| menu.icon_name().as_deref() == Some("input-keyboard-symbolic"))
+        .expect("keyboard shortcuts");
+    let status_line = widgets
+        .iter()
+        .filter_map(|widget| widget.downcast_ref::<gtk::Label>())
+        .find(|label| label.accessible_role() == gtk::AccessibleRole::Status)
+        .expect("Quick Select status");
+    let check_layout = || {
+        wait_for("result area and actions fit", || {
+            let Some(status_bounds) = status_line.compute_bounds(&window) else {
+                return false;
+            };
+            let Some(copy_bounds) = copy.compute_bounds(&window) else {
+                return false;
+            };
+            let Some(list_bounds) = scroll.compute_bounds(&window) else {
+                return false;
+            };
+            let expected = copy.measure(gtk::Orientation::Vertical, copy.width()).1;
+            status_line.layout().line_count() <= 2
+                && status_bounds.width() > 100.0
+                && status_bounds.y() + status_bounds.height() <= list_bounds.y() + 0.5
+                && list_bounds.height() >= 80.0
+                && copy_bounds.height() > 0.0
+                && copy_bounds.height() <= expected as f32 + 2.0
+                && copy_bounds.y() + copy_bounds.height() <= window.height() as f32 + 0.5
+        });
+    };
+    check_layout();
+    press(Key::F1, ModifierType::CONTROL_MASK);
+    wait_for("keyboard guide mapped", || {
+        keyboard.popover().is_some_and(|p| p.is_mapped())
+    });
+    press(Key::Escape, ModifierType::empty());
+    wait_for("keyboard guide returned to query", || {
+        !keyboard.is_active() && text.is_focus()
+    });
+    assert_visible(48);
     window.set_default_size(320, 410);
     wait_for("compact dialog", || {
         window.width() <= 340 && copy.width() > 0
     });
+    check_layout();
     assert_visible(48);
     press(Key::F1, ModifierType::empty());
     wait_for("compact filter menu", || popup.is_mapped());

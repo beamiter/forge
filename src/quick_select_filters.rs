@@ -50,30 +50,7 @@ fn popup_for(menu: &gtk::MenuButton, query: &gtk::Entry) -> gtk::Popover {
     let popup = gtk::Popover::new();
     crate::enter_ownership::install_widget(&popup);
     popup.add_css_class("forge-popup");
-    popup.connect_closed({
-        let query = query.downgrade();
-        let menu = menu.downgrade();
-        move |_| {
-            // GTK restores the toggle's focus after ::closed. Only reclaim it
-            // from that button, never from a new focus owner or reopened menu.
-            let query = query.clone();
-            let menu = menu.clone();
-            gtk::glib::idle_add_local_once(move || {
-                let (Some(entry), Some(menu)) = (query.upgrade(), menu.upgrade()) else {
-                    return;
-                };
-                if entry.is_mapped()
-                    && !menu.is_active()
-                    && menu
-                        .root()
-                        .and_then(|root| root.focus())
-                        .is_some_and(|widget| widget.is_ancestor(&menu))
-                {
-                    entry.grab_focus_without_selecting();
-                }
-            });
-        }
-    });
+    super::shortcuts::restore_filter_on_close(&popup, menu, query);
     menu.set_popover(Some(&popup));
     popup
 }

@@ -11,6 +11,9 @@ use std::{
 #[path = "quick_select_filters.rs"]
 mod filters;
 
+#[path = "quick_select_shortcuts.rs"]
+mod shortcuts;
+
 #[cfg(forge_shared_terminal)]
 impl QuickSelect {
     /// Use the same cell provenance and concealment rules for both GTK hosts.
@@ -322,6 +325,25 @@ pub(crate) fn owns_keyboard(window: &adw::ApplicationWindow) -> bool {
     window
         .visible_dialog()
         .is_some_and(|dialog| dialog.has_css_class("quick-select"))
+}
+
+fn close_picker(dialog: &adw::Dialog, closing: &Cell<bool>) {
+    if closing.replace(true) {
+        return;
+    }
+    // libadwaita 1.5 maps the dialog before opening its sheet. Until the
+    // content maps, force_close() would leave the sheet scheduled to open.
+    let Some(content) = dialog.child().filter(|child| !child.is_mapped()) else {
+        dialog.force_close();
+        return;
+    };
+    let dialog = dialog.downgrade();
+    content.add_tick_callback(move |_, _| {
+        if let Some(dialog) = dialog.upgrade() {
+            dialog.force_close();
+        }
+        gtk::glib::ControlFlow::Break
+    });
 }
 
 struct ResultRow {
@@ -801,6 +823,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     list.set_activate_on_single_click(true);
     let empty = gtk::Label::builder()
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .margin_start(12)
         .margin_end(12)
         .margin_top(24)
@@ -831,11 +854,19 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     let copy = gtk::Button::with_label("Copy");
     copy.add_css_class("suggested-action");
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    actions.set_halign(gtk::Align::End);
+    actions.set_hexpand(true);
     actions.append(&json);
     actions.append(&all);
     actions.append(&copy);
-    footer.append(&status);
+    for (button, shortcut) in [
+        (&json, "Shift+Enter"),
+        (&all, "Control+Enter"),
+        (&copy, "Enter"),
+    ] {
+        button.set_hexpand(true);
+        button.set_valign(gtk::Align::Center);
+        button.update_property(&[gtk::accessible::Property::KeyShortcuts(shortcut)]);
+    }
     footer.append(&actions);
     let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
@@ -849,17 +880,48 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     );
     compact.add_setter(&footer, "spacing", Some(&3i32.to_value()));
     compact.add_setter(&json, "label", Some(&"JSON".to_value()));
+    let compact_title = gtk::Label::new(Some("Quick\nSelect"));
+    compact_title.add_css_class("heading");
+    compact_title.set_justify(gtk::Justification::Center);
+    compact.add_setter(&header, "title-widget", Some(&compact_title.to_value()));
+    compact.add_setter(&actions, "spacing", Some(&3i32.to_value()));
+    for margin in ["margin-start", "margin-end"] {
+        compact.add_setter(&body, margin, Some(&6i32.to_value()));
+    }
+    compact.add_setter(&body, "spacing", Some(&5i32.to_value()));
+    compact.add_setter(&body, "margin-bottom", Some(&6i32.to_value()));
+    let (status_row, keyboard) = shortcuts::status_row(
+        &status,
+        &query,
+        &compact,
+        &[
+            ("↑ / ↓", "Navigate"),
+            ("Page ↑ / ↓", "Move eight rows"),
+            ("Enter", "Copy selected"),
+            ("Alt+1–9", "Copy by number"),
+            ("Ctrl+Enter", "Copy marks or matches"),
+            ("Shift+Enter", "Copy as JSON"),
+            ("Ctrl+Shift+Enter", "Copy paths"),
+            ("F1", "Filter examples"),
+            ("Insert", "Toggle mark"),
+            ("F2", "Mark matches"),
+            ("Ctrl+F2", "Unmark matches"),
+            ("Shift+F2", "Clear all marks"),
+            ("Ctrl+Shift+F2", "Invert visible marks"),
+            ("F3", "Review marks or return"),
+            ("Ctrl+F3", "Keep visible marks"),
+            ("Shift+F3", "Mark range"),
+            ("F4 / Shift+F4", "Undo or redo marks"),
+            ("F5", "Refresh snapshot"),
+            ("Ctrl+F1", "Keyboard shortcuts"),
+            ("Esc", "Close"),
+        ],
+    );
     dialog.add_breakpoint(compact);
     body.append(&query);
+    body.append(&status_row);
     body.append(&scroll);
     body.append(&footer);
-    // Keep each shortcut and its description on the same line.
-    let help = gtk::Label::builder()
-        .label("F1 Filters   F2 Mark matches   F3 Review marks   F4 Undo marks   F5 Refresh   ↑ ↓ Navigate   Insert Mark   Enter Copy   Alt+1–\u{2060}9 Copy   Ctrl+Enter Batch copy   Shift+Enter JSON   Esc Cancel")
-        .wrap(true)
-        .build();
-    help.add_css_class("caption");
-    body.append(&help);
     toolbar.set_content(Some(&body));
     dialog.set_child(Some(&toolbar));
 
@@ -957,7 +1019,9 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         move |entry| results.filter(&entry.text())
     });
 
+    let closing = Rc::new(Cell::new(false));
     let finish = {
+        let closing = closing.clone();
         let find_input = find_input.clone();
         let dialog = dialog.downgrade();
         let owner = owner.downgrade();
@@ -966,10 +1030,14 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             else {
                 return;
             };
-            if dialog.is_mapped() && owner.is_mapped() && !find_input.resume_preedit() {
+            if !closing.get()
+                && dialog.is_mapped()
+                && owner.is_mapped()
+                && !find_input.resume_preedit()
+            {
                 owner.clipboard().set_text(&text);
                 crate::enter_ownership::claim_pressed();
-                dialog.force_close();
+                close_picker(&dialog, &closing);
             }
         })
     };
@@ -1085,7 +1153,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         });
     };
     watch_release(&keys);
-    for popup in [&filters, &mark_menu]
+    for popup in [&filters, &mark_menu, &keyboard]
         .into_iter()
         .filter_map(|menu| menu.popover())
     {
@@ -1099,7 +1167,12 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         });
         popup.add_controller(menu_keys);
     }
+    let weak_keyboard = keyboard.downgrade();
+    let key_closing = closing.clone();
     keys.connect_key_pressed(move |_, key, _, state| {
+        if key_closing.get() {
+            return true.into();
+        }
         let repeat = track(key, true);
         if find_input.composing() {
             return false.into();
@@ -1108,9 +1181,13 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             return false.into();
         };
         let mods = state & gtk::accelerator_get_default_mod_mask();
-        for menu in [weak_filters.upgrade(), weak_mark_menu.upgrade()]
-            .into_iter()
-            .flatten()
+        for menu in [
+            weak_filters.upgrade(),
+            weak_mark_menu.upgrade(),
+            weak_keyboard.upgrade(),
+        ]
+        .into_iter()
+        .flatten()
         {
             if menu.is_active() {
                 // Let the popover handle navigation and activation locally.
@@ -1119,6 +1196,14 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
                     return true.into();
                 }
                 return false.into();
+            }
+        }
+        if key == Key::F1 && mods == ModifierType::CONTROL_MASK {
+            if let Some(menu) = weak_keyboard.upgrade() {
+                if !find_input.resume_preedit() {
+                    menu.popup();
+                }
+                return true.into();
             }
         }
         if key == Key::F1 && mods.is_empty() {
@@ -1175,7 +1260,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
                 results.toggle_selected();
             }
         } else if key == Key::Escape {
-            dialog.force_close();
+            close_picker(&dialog, &key_closing);
         } else if mods == ModifierType::ALT_MASK {
             let Some(number) = key
                 .to_unicode()
@@ -1229,16 +1314,18 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     });
     dialog.add_controller(keys);
     let on_hide = owner.connect_unmap({
+        let closing = closing.clone();
         let dialog = dialog.downgrade();
         move |_| {
             if let Some(dialog) = dialog.upgrade() {
-                dialog.force_close();
+                close_picker(&dialog, &closing);
             }
         }
     });
     let on_hide = RefCell::new(Some(on_hide));
     let weak = owner.downgrade();
     dialog.connect_closed(move |_| {
+        closing.set(true);
         if let (Some(owner), Some(id)) = (weak.upgrade(), on_hide.take()) {
             owner.disconnect(id);
         }
