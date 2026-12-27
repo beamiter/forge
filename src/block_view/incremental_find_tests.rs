@@ -243,6 +243,16 @@ impl Fixture {
         }
     }
 
+    // Navigation and replay assertions need a known set of occurrences.
+    // Keep the real GTK loop, VTE feeds, and byte and hit limits. The
+    // deadline recovery test controls each scan boundary independently.
+    fn freeze_completed_scan_clock(&self) {
+        self.view
+            .completed_scan_clock
+            .fixture
+            .set(FixtureClock::Frozen);
+    }
+
     fn search(&self, query: &str, regex: bool) -> find::FindSearchResult {
         self.query.set_text(&if regex {
             format!("/{query}/")
@@ -263,6 +273,7 @@ impl Fixture {
     /// interval between a reveal's queued VTE feed and its completion signal.
     fn search_now(&self, query: &str, regex: bool) -> find::FindSearchResult {
         self.assert_ownership();
+        self.freeze_completed_scan_clock();
         self.query.set_text(&if regex {
             format!("/{query}/")
         } else {
@@ -474,11 +485,7 @@ fn progress(current: usize, total: usize) -> find::FindProgress {
 
 fn navigation_reveals_exact_occurrence(mode: crate::config::TerminalMode) {
     let fixture = Fixture::new(mode);
-    fixture
-        .view
-        .completed_scan_clock
-        .fixture
-        .set(FixtureClock::Frozen);
+    fixture.freeze_completed_scan_clock();
     assert_eq!(
         fixture.search("needle-C", false),
         find::FindSearchResult::Matches(progress(1, 1))
@@ -542,11 +549,7 @@ fn navigation_reveals_exact_occurrence(mode: crate::config::TerminalMode) {
 
 fn filtered_single_hit_reopens(mode: crate::config::TerminalMode) {
     let fixture = Fixture::new(mode);
-    fixture
-        .view
-        .completed_scan_clock
-        .fixture
-        .set(FixtureClock::Frozen);
+    fixture.freeze_completed_scan_clock();
     let card = fixture.view.finished_blocks.borrow()[1].clone();
     (card.toggle_filter)();
     let filter = find_search_entry(card.widget().upcast_ref()).expect("per-card output filter");
@@ -607,6 +610,7 @@ fn resized_reveal_preserves_last_filtered_occurrence(mode: crate::config::Termin
         "keep retained filler\r\n".repeat(60),
     );
     let fixture = Fixture::with_second_output(mode, &output);
+    fixture.freeze_completed_scan_clock();
     let card = fixture.view.finished_blocks.borrow()[1].clone();
     card.set_collapsed(false);
     (card.toggle_filter)();
