@@ -682,19 +682,20 @@ pub(super) fn replay_sections(
     let cwd = record.cwd.as_deref().unwrap_or("");
     if !cwd.is_empty() {
         prompt.extend_from_slice(b"\x1b[2m");
-        prompt.extend_from_slice(sanitize_line(cwd).as_bytes());
+        append_sanitized_line(&mut prompt, cwd);
         prompt.extend_from_slice(b"\x1b[0m\r\n");
     }
     let mut command = Vec::new();
     if !record.cmd.is_empty() {
         command.extend_from_slice(b"\x1b[2m>\x1b[0m ");
-        command.extend_from_slice(sanitize_line(&record.cmd).as_bytes());
+        append_sanitized_line(&mut command, &record.cmd);
         command.extend_from_slice(b"\r\n");
     }
     let mut out = Vec::new();
     if let Some(snapshot) = snapshot {
+        out.reserve(snapshot.len() + 2);
         for line in snapshot.split('\n') {
-            out.extend_from_slice(sanitize_line(line).as_bytes());
+            append_sanitized_line(&mut out, line);
             out.extend_from_slice(b"\r\n");
         }
     }
@@ -712,14 +713,15 @@ pub(super) fn replay_banner(zone_count: usize) -> Vec<u8> {
     format!("\x1b[2m-- restored session: {zone_count} recent commands --\x1b[0m\r\n").into_bytes()
 }
 
-/// Drop every C0/C1 control byte from a persisted field before it reaches the
+/// Drop every C0/C1 control character from a persisted field before it reaches the
 /// terminal. Persisted text is data, not a program: a record written by an
 /// older build, a shared file, or a hand-edited one must not be able to move
 /// the cursor, open a hyperlink, or start an escape sequence during replay.
-fn sanitize_line(text: &str) -> String {
-    text.chars()
-        .filter(|ch| !ch.is_control())
-        .collect::<String>()
+fn append_sanitized_line(dest: &mut Vec<u8>, text: &str) {
+    // Copy intact UTF-8 runs without allocating a string for each output line.
+    for run in text.split(char::is_control) {
+        dest.extend_from_slice(run.as_bytes());
+    }
 }
 
 #[cfg(test)]
@@ -1117,6 +1119,19 @@ mod tests {
             "the command text survives, minus its control bytes: {rendered:?}"
         );
         assert!(rendered.contains("out[2Jline"), "output survives inert");
+    }
+
+    #[test]
+    fn replay_sections_preserve_unicode_and_empty_lines_while_stripping_controls() {
+        let (mut record, _) = zone("查\t看\n🦀\u{9b}", None).into_live(1);
+        record.cwd = Some("/临\x00时\u{85}".into());
+        let [prompt, command, output] =
+            replay_sections(&record, Some("\n甲\x1b\x7f乙\r\n\n\u{80}🦀\u{9f}\n"), false);
+        assert_eq!(prompt, "\x1b[2m/临时\x1b[0m\r\n".as_bytes());
+        assert_eq!(command, "\x1b[2m>\x1b[0m 查看🦀\r\n".as_bytes());
+        assert_eq!(output, "\r\n甲乙\r\n\r\n🦀\r\n\r\n".as_bytes());
+        assert_eq!(replay_sections(&record, Some(""), false)[2], b"\r\n");
+        assert!(replay_sections(&record, None, false)[2].is_empty());
     }
 
     #[test]
