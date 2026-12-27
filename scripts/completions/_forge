@@ -14,6 +14,7 @@ _forge()
     '--no-restore[start a fresh persistable workspace]' \
     '--safe-mode[use isolated VTE defaults without persistence]' \
     '--list-windows[list saved windows by ID]' \
+    '--inspect-window=[inspect saved tabs and panes without restoring]:window ID:' \
     '--restore-window=[restore a saved window]:window ID:' \
     '--doctor[run headless environment diagnostics]' \
     '--json[format diagnostics or saved windows as JSON]' \

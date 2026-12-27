@@ -494,6 +494,43 @@ fn saved_window_cli_lists_metadata_without_a_display_or_a_restore() {
     ] {
         assert_eq!(run(&args).status.code(), Some(2));
     }
-    assert_eq!(fs::read_to_string(source).unwrap(), private);
+    let inspect = |id: &str| {
+        let result = run(&["--inspect-window", id, "--json"]);
+        let json = serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap();
+        assert!(result.stderr.is_empty(), "{result:?}");
+        assert!(!json.to_string().contains("/private"));
+        assert!(!json.to_string().contains(root.to_str().unwrap()));
+        (result.status.code(), json)
+    };
+    let (rc, report) = inspect("1-2-3");
+    assert_eq!(rc, Some(0));
+    assert_eq!(
+        report,
+        serde_json::json!({
+            "id":"1-2-3", "window":{"restorable":true,"panes_per_tab":[1],
+            "selected_tab":null,"omitted_layouts":false,"conversation":"absent"}
+        })
+    );
+    assert_eq!(fs::read_to_string(&source).unwrap(), private);
+    fs::write(&source, "current_page=0").unwrap();
+    let (rc, report) = inspect("1-2-3");
+    assert_eq!(rc, Some(1));
+    assert_eq!(report["window"]["restorable"], false);
+    fs::write(&source, [0xff]).unwrap();
+    let (rc, report) = inspect("1-2-3");
+    assert_eq!(rc, Some(1));
+    assert!(report["window"].is_null());
+    assert!(report["error"].is_string());
+    assert_eq!(fs::read(&source).unwrap(), [0xff]);
+    assert_eq!(fs::read_dir(&windows).unwrap().count(), 2);
+    fs::write(&source, private).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&source, windows.join("window-3-4-5.state")).unwrap();
+    for id in ["2-3-4", "3-4-5"] {
+        let (rc, report) = inspect(id);
+        assert_eq!(rc, Some(1));
+        assert!(report["window"].is_null());
+        assert!(report["error"].is_string());
+    }
     fs::remove_dir_all(root).unwrap();
 }

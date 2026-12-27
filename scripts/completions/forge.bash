@@ -62,7 +62,7 @@ _forge()
         -h --help -V --version
         -c --config -d --working-directory -e --execute
         --mode --no-restore --safe-mode --ide --terminal
-        --list-windows --restore-window --doctor --json --check-config --restore-config-backup
+        --list-windows --inspect-window --restore-window --doctor --json --check-config --restore-config-backup
         --config-path --init-config --print-default-config
         --shell-integration --generate-completion --completion
     "

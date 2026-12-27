@@ -57,6 +57,7 @@ enum EarlyCommand {
     CheckConfig(Option<PathBuf>, ReportFormat),
     Doctor(ReportFormat),
     ListWindows(ReportFormat),
+    InspectWindow(crate::state::SavedWindowId, ReportFormat),
     RestoreConfigBackup,
     ConfigPath,
     InitConfig,
@@ -102,6 +103,8 @@ Launch options:
 Utilities:
       --doctor [--json]       Run headless environment diagnostics
       --list-windows [--json] List saved windows by ID, newest first
+      --inspect-window ID [--json]
+                              Check saved tabs and panes without restoring
       --check-config [PATH] [--json]
                               Validate syntax, values, and keybindings
       --restore-config-backup Restore the newest valid rotating config backup
@@ -206,20 +209,29 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
             "--list-windows" => {
                 set_command(&mut parsed, EarlyCommand::ListWindows(ReportFormat::Human))?
             }
-            _ if arg == "--restore-window" || arg.starts_with("--restore-window=") => {
-                if parsed.launch.restore_window.is_some() {
-                    return Err("only one saved window can be selected".into());
-                }
-                let value = if let Some(id) = arg.strip_prefix("--restore-window=") {
-                    Some(id)
-                } else {
-                    index += 1;
-                    args.get(index).and_then(|id| id.to_str())
+            _ if matches!(
+                arg.split_once('=').map_or(arg, |(key, _)| key),
+                "--restore-window" | "--inspect-window"
+            ) =>
+            {
+                let (key, value) = match arg.split_once('=') {
+                    Some((key, id)) => (key, Some(id)),
+                    None => {
+                        index += 1;
+                        (arg, args.get(index).and_then(|id| id.to_str()))
+                    }
                 };
                 let id = value
                     .and_then(crate::state::SavedWindowId::parse)
-                    .ok_or("--restore-window requires an ID from forge --list-windows")?;
-                parsed.launch.restore_window = Some(id);
+                    .ok_or_else(|| format!("{key} requires an ID from forge --list-windows"))?;
+                if key == "--inspect-window" {
+                    set_command(
+                        &mut parsed,
+                        EarlyCommand::InspectWindow(id, ReportFormat::Human),
+                    )?;
+                } else if parsed.launch.restore_window.replace(id).is_some() {
+                    return Err("only one saved window can be selected".into());
+                }
             }
             "--restore-config-backup" => {
                 set_command(&mut parsed, EarlyCommand::RestoreConfigBackup)?
@@ -389,18 +401,24 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
             Some(EarlyCommand::ListWindows(_)) => {
                 Some(EarlyCommand::ListWindows(ReportFormat::Json))
             }
+            Some(EarlyCommand::InspectWindow(id, _)) => {
+                Some(EarlyCommand::InspectWindow(id, ReportFormat::Json))
+            }
             Some(EarlyCommand::CheckConfig(path, _)) => {
                 Some(EarlyCommand::CheckConfig(path, ReportFormat::Json))
             }
             Some(other) => {
                 parsed.command = Some(other);
                 return Err(
-                    "--json is only valid with --doctor, --list-windows or --check-config"
+                    "--json is only valid with --doctor, --list-windows, --inspect-window or --check-config"
                         .to_string(),
                 );
             }
             None => {
-                return Err("--json requires --doctor, --list-windows or --check-config".to_string())
+                return Err(
+                    "--json requires --doctor, --list-windows, --inspect-window or --check-config"
+                        .to_string(),
+                )
             }
         };
     }
@@ -779,9 +797,65 @@ fn list_windows(format: ReportFormat) -> bool {
                 window.id.as_str()
             );
         }
+        println!("Check a window with forge --inspect-window ID");
         println!("Restore one window with forge --restore-window ID");
     }
     true
+}
+
+fn inspect_window(id: &crate::state::SavedWindowId, format: ReportFormat) -> bool {
+    let report = match crate::state::inspect_saved_window(id) {
+        Ok(report) => report,
+        Err(error) => {
+            // Bounded read errors can contain the full storage path. Keep
+            // both command-line formats free of paths and payload contents.
+            let reason = error.kind().to_string();
+            if format == ReportFormat::Json {
+                println!(
+                    "{}",
+                    serde_json::json!({"id":id, "window":null, "error":reason})
+                );
+            } else {
+                eprintln!(
+                    "forge: cannot inspect saved window {} ({reason})",
+                    id.as_str()
+                );
+            }
+            return false;
+        }
+    };
+    if format == ReportFormat::Json {
+        println!("{}", serde_json::json!({"id":id, "window":report}));
+    } else {
+        let panes: usize = report.panes_per_tab.iter().sum();
+        println!(
+            "Window {} · Tabs {} · Panes {panes}",
+            id.as_str(),
+            report.panes_per_tab.len()
+        );
+        for (index, count) in report.panes_per_tab.iter().enumerate() {
+            let tab = index + 1;
+            let selected = if report.selected_tab == Some(tab as u32) {
+                " (selected)"
+            } else {
+                ""
+            };
+            println!(
+                "  Tab {tab}{selected} · {count} {}",
+                if *count == 1 { "pane" } else { "panes" }
+            );
+        }
+        println!("Conversation data  {}", report.conversation);
+        if report.omitted_layouts {
+            println!("Some tab layouts cannot be restored.");
+        }
+        if report.restorable {
+            println!("Restore with forge --restore-window {}", id.as_str());
+        } else {
+            println!("No restorable tabs or conversation.");
+        }
+    }
+    report.restorable
 }
 
 fn doctor(format: ReportFormat) -> bool {
@@ -1369,6 +1443,7 @@ pub(crate) fn handle_early_args() -> Option<glib::ExitCode> {
         }
         EarlyCommand::Doctor(format) => doctor(format),
         EarlyCommand::ListWindows(format) => list_windows(format),
+        EarlyCommand::InspectWindow(id, format) => inspect_window(&id, format),
         EarlyCommand::InitConfig => match init_config_file() {
             Ok(()) => true,
             Err(err) => {
@@ -1730,10 +1805,41 @@ mod tests {
             assert!(script.contains(registration));
             assert!(script.contains("doctor"));
             assert!(script.contains("list-windows"));
+            assert!(script.contains("inspect-window"));
             assert!(script.contains("restore-window"));
             assert!(script.contains("generate-completion"));
             assert!(script.contains("--terminal") || script.contains("-l terminal"));
             assert!(script.ends_with('\n'));
+        }
+    }
+
+    #[test]
+    fn inspect_window_accepts_both_json_orders_and_never_launches_a_window() {
+        for args in [
+            vec!["--json", "--inspect-window", "12-34"],
+            vec!["--inspect-window=12-34", "--json"],
+        ] {
+            let parsed = parse(&args).unwrap();
+            assert_eq!(parsed.launch, LaunchOptions::default());
+            assert_eq!(
+                parsed.command,
+                Some(EarlyCommand::InspectWindow(
+                    crate::state::SavedWindowId::parse("12-34").unwrap(),
+                    ReportFormat::Json
+                ))
+            );
+        }
+        for args in [
+            vec!["--inspect-window"],
+            vec!["--inspect-window="],
+            vec!["--inspect-window=../12-34"],
+            vec!["--inspect-window", "12-34.active"],
+            vec!["--inspect-window=12-34", "--restore-window=12-34"],
+            vec!["--inspect-window", "12-34", "--safe-mode"],
+            vec!["--list-windows", "--inspect-window=12-34"],
+            vec!["--inspect-window", "12-34", "--execute", "true"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
         }
     }
 

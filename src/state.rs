@@ -504,6 +504,14 @@ impl SavedWindowId {
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
+
+    fn ready_path(&self, directory: &Path) -> PathBuf {
+        directory.join(format!(
+            "window-{}.{}",
+            self.as_str(),
+            READY_STATE_EXTENSION
+        ))
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1503,10 +1511,9 @@ struct RestoredConversation {
 /// stay recoverable, exactly as for an unreadable snapshot.
 fn restore_ai_conversation(
     path: &Path,
-    contents: &str,
+    conversation: AiConversationLine,
     preserve_unrestored_tabs: bool,
 ) -> RestoredConversation {
-    let conversation = parse_ai_conversation(contents);
     // The same original can contain both rejected layouts and an unusable AI
     // line. Preserve it once before the first autosave replaces the active file.
     let source_writable = !(preserve_unrestored_tabs
@@ -1887,27 +1894,92 @@ fn window_state_oversize_error(path: &Path, actual: u64) -> io::Error {
 
 type RestoredTabs = (Option<u32>, Vec<(Option<String>, PaneLayout)>);
 
+/// Keep decoding side-effect free. Inspection and both restore paths use
+/// exactly the same layout bounds, tab remapping and conversation validation.
+struct DecodedWindow {
+    layout: ParsedTabsState,
+    conversation: AiConversationLine,
+}
+
+impl DecodedWindow {
+    fn parse(contents: &str) -> Self {
+        Self {
+            layout: parse_tabs_state_for_restore(contents),
+            conversation: parse_ai_conversation(contents),
+        }
+    }
+
+    fn can_restore(&self) -> bool {
+        !self.layout.tabs.is_empty() || matches!(self.conversation, AiConversationLine::Parsed(_))
+    }
+}
+
+/// An allowlist of counts and states. Do not serialize the layout or the
+/// conversation itself, even when a snapshot is only partially readable.
+#[derive(Debug, Serialize)]
+pub(crate) struct WindowInspection {
+    pub(crate) restorable: bool,
+    pub(crate) panes_per_tab: Vec<usize>,
+    pub(crate) selected_tab: Option<u32>,
+    pub(crate) omitted_layouts: bool,
+    pub(crate) conversation: &'static str,
+}
+
+pub(crate) fn inspect_saved_window(id: &SavedWindowId) -> io::Result<WindowInspection> {
+    inspect_saved_window_in(&window_state_directory()?, id)
+}
+
+fn inspect_saved_window_in(directory: &Path, id: &SavedWindowId) -> io::Result<WindowInspection> {
+    let _directory = open_owned_window_directory(directory)?;
+    let source = id.ready_path(directory);
+    let file = open_private_regular_file(&source)?;
+    let before = file.metadata()?;
+    let decoded = DecodedWindow::parse(&read_window_file_bounded(&source, &file)?);
+    // A concurrent restore may already have claimed this window. Do not
+    // present a stale preview as if the original ID were still available.
+    let after = fs::symlink_metadata(&source)?;
+    if snapshot_stamp(&before) != snapshot_stamp(&after) || before.len() != after.len() {
+        return Err(io::Error::other("window changed during inspection"));
+    }
+    let panes_per_tab = decoded
+        .layout
+        .tabs
+        .iter()
+        .map(|(_, layout)| {
+            pane_layout_leaf_count_bounded(layout, MAX_RESTORED_PANES_PER_TAB)
+                .ok_or_else(|| io::Error::other("invalid saved tab layout"))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(WindowInspection {
+        restorable: decoded.can_restore(),
+        selected_tab: decoded
+            .layout
+            .current_page
+            .filter(|_| !panes_per_tab.is_empty())
+            .map(|page| page + 1),
+        panes_per_tab,
+        omitted_layouts: decoded.layout.omitted_layouts,
+        conversation: match decoded.conversation {
+            AiConversationLine::Absent => "absent",
+            AiConversationLine::Parsed(_) => "ready",
+            AiConversationLine::Rejected => "rejected",
+        },
+    })
+}
+
 /// An explicit choice never enters automatic recovery, legacy migration or
 /// newest-first fallback. Read the bounded bytes from a validated descriptor
 /// before the atomic claim, then verify the entry is still the same file.
 fn claim_selected_window(
     paths: &WindowStatePaths,
     id: &SavedWindowId,
-) -> io::Result<(String, ParsedTabsState)> {
+) -> io::Result<DecodedWindow> {
     let directory = open_owned_window_directory(&paths.directory)?;
-    let source = paths
-        .directory
-        .join(format!("window-{}.state", id.as_str()));
+    let source = id.ready_path(&paths.directory);
     let file = open_private_regular_file(&source)?;
     let expected = file.metadata()?;
-    let contents = read_window_file_bounded(&source, &file)?;
-    let parsed = parse_tabs_state_for_restore(&contents);
-    if parsed.tabs.is_empty()
-        && !matches!(
-            parse_ai_conversation(&contents),
-            AiConversationLine::Parsed(_)
-        )
-    {
+    let decoded = DecodedWindow::parse(&read_window_file_bounded(&source, &file)?);
+    if !decoded.can_restore() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "no restorable tabs or conversation",
@@ -1943,13 +2015,13 @@ fn claim_selected_window(
         }
         return Err(error);
     }
-    Ok((contents, parsed))
+    Ok(decoded)
 }
 
 pub(crate) fn load_selected_window(id: &SavedWindowId) -> io::Result<RestoredTabs> {
     let paths = window_state_paths()?;
-    let (contents, parsed) = claim_selected_window(paths, id)?;
-    Ok(restore_claimed_window(&paths.active, &contents, parsed))
+    let decoded = claim_selected_window(paths, id)?;
+    Ok(restore_claimed_window(&paths.active, decoded))
 }
 
 pub(crate) fn load_tabs_state() -> RestoredTabs {
@@ -1988,14 +2060,15 @@ pub(crate) fn load_tabs_state() -> RestoredTabs {
         }
     };
 
-    restore_claimed_window(&path, &contents, parse_tabs_state_for_restore(&contents))
+    restore_claimed_window(&path, DecodedWindow::parse(&contents))
 }
 
-fn restore_claimed_window(path: &Path, contents: &str, parsed: ParsedTabsState) -> RestoredTabs {
+fn restore_claimed_window(path: &Path, decoded: DecodedWindow) -> RestoredTabs {
+    let parsed = decoded.layout;
     // Parsing retains legacy compatibility, but restore bounds can omit whole
     // layouts. Keep the exact source alongside rejected AI snapshots before
     // startup's unconditional autosave writes the surviving workspace.
-    let conversation = restore_ai_conversation(path, contents, parsed.omitted_layouts);
+    let conversation = restore_ai_conversation(path, decoded.conversation, parsed.omitted_layouts);
     WINDOW_STATE_WRITABLE.store(conversation.source_writable, Ordering::Release);
     set_ai_conversation_snapshot(conversation.snapshot);
     log::info!("Loaded {} tabs from window snapshot", parsed.tabs.len());
@@ -2868,6 +2941,67 @@ mod tests {
     }
 
     #[test]
+    fn window_inspection_is_private_and_matches_the_claimed_layout() {
+        let dir = temporary_state_dir("inspect");
+        let id = SavedWindowId::parse("1-2").unwrap();
+        let source = id.ready_path(&dir);
+        let split = PaneLayout::Split {
+            orientation: 'h',
+            position: 100,
+            start: Box::new(test_leaf(1)),
+            end: Box::new(test_leaf(2)),
+        };
+        let contents = format!(
+            "current_page=2\ntab=/private\ntab=bad\t{{}}\ntab=secret\t{}\nai_conversation=bad\n",
+            escape_tab_state(&serde_json::to_string(&split).unwrap())
+        );
+        fs::write(&source, &contents).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o640)).unwrap();
+        let before = snapshot_stamp(&fs::metadata(&source).unwrap());
+        let report = inspect_saved_window_in(&dir, &id).unwrap();
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            serde_json::json!({
+                "restorable":true, "panes_per_tab":[1,2], "selected_tab":2,
+                "omitted_layouts":true, "conversation":"rejected"
+            })
+        );
+        assert_eq!(snapshot_stamp(&fs::metadata(&source).unwrap()), before);
+        assert_eq!(fs::read_to_string(&source).unwrap(), contents);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let chosen = claim_selected_window(&choice_paths(&dir, 15), &id).unwrap();
+        assert_eq!(chosen.layout.current_page, Some(1));
+        assert_eq!(chosen.layout.tabs.len(), 2);
+        assert!(inspect_saved_window_in(&dir, &id).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn conversation_only_inspection_distinguishes_empty_rejected_and_ready() {
+        let dir = temporary_state_dir("inspect-chat");
+        let id = SavedWindowId::parse("10-20-30").unwrap();
+        let source = id.ready_path(&dir);
+        let snapshot = conversation_snapshot("private", "answer");
+        let valid = ai_conversation_state_line(&snapshot).unwrap();
+        for (line, state, restorable) in [
+            ("", "absent", false),
+            ("ai_conversation=invalid", "rejected", false),
+            (valid.as_str(), "ready", true),
+        ] {
+            fs::write(&source, format!("current_page=99\n{line}\n")).unwrap();
+            let report = inspect_saved_window_in(&dir, &id).unwrap();
+            assert_eq!(report.conversation, state);
+            assert_eq!(report.restorable, restorable);
+            assert!(report.panes_per_tab.is_empty());
+            assert_eq!(report.selected_tab, None);
+            assert!(!serde_json::to_string(&report).unwrap().contains("private"));
+        }
+        let claimed = claim_selected_window(&choice_paths(&dir, 51), &id).unwrap();
+        assert_eq!(claimed.conversation.snapshot(), Some(snapshot));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn explicit_window_claim_is_exclusive_and_never_falls_back() {
         let directory = temporary_state_dir("claim-explicit");
         let selected = directory.join("window-1-2.state");
@@ -2881,10 +3015,12 @@ mod tests {
                 let paths = choice_paths(&directory, owner);
                 barrier.wait();
                 let result = claim_selected_window(&paths, &id);
-                if let Ok((payload, parsed)) = result {
-                    assert_eq!(payload, "tab=/chosen");
-                    assert_eq!(parsed.tabs.len(), 1);
-                    assert_eq!(fs::read_to_string(paths.active).unwrap(), payload);
+                if let Ok(decoded) = result {
+                    assert_eq!(decoded.layout.tabs.len(), 1);
+                    assert!(
+                        matches!(&decoded.layout.tabs[0].1, PaneLayout::Leaf {dir, ..} if dir == "/chosen")
+                    );
+                    assert_eq!(fs::read_to_string(paths.active).unwrap(), "tab=/chosen");
                     true
                 } else {
                     assert!(!paths.active.exists());
@@ -3608,9 +3744,11 @@ mod tests {
         );
         fs::write(&path, contents).unwrap();
 
-        assert!(restore_ai_conversation(&path, contents, false)
-            .snapshot
-            .is_none());
+        assert!(
+            restore_ai_conversation(&path, parse_ai_conversation(contents), false)
+                .snapshot
+                .is_none()
+        );
         assert!(
             !path.exists(),
             "the claimed snapshot must not stay where the next save overwrites it"
@@ -3655,7 +3793,7 @@ mod tests {
             let path = directory.join(name);
             fs::write(&path, &contents).unwrap();
             assert_eq!(
-                restore_ai_conversation(&path, &contents, false).snapshot,
+                restore_ai_conversation(&path, parse_ai_conversation(&contents), false).snapshot,
                 expected,
                 "{name}"
             );
