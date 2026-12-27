@@ -7660,31 +7660,68 @@ mod palette_activation_contract_tests {
 #[cfg(test)]
 mod native_palette_activation_tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
     #[ignore = "requires an isolated GTK process and display"]
     fn palette_activation_preserves_snapshot_unfold_failure_focus_and_stale_ownership() {
         gtk4::init().expect("GTK display");
         let pump = || {
-            let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
-            while std::time::Instant::now() < until {
-                while glib::MainContext::default().iteration(false) {}
-                std::thread::sleep(std::time::Duration::from_millis(2));
+            let until = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < until {
+                if !glib::MainContext::default().iteration(false) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
             }
-        };
-        let seed = |view: &crate::block_view::TermView| {
-            crate::block_view::palette_activation_test_feed(
-                view,
-                b"\x1b]133;A\x07$ \x1b]133;B\x07",
-            );
-            pump();
-            crate::block_view::palette_activation_test_feed(view, b"printf needle\r\n\x1b]133;C\x07needle\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
-            pump();
         };
         let options = crate::block_view::CrossBlockSearchOptions {
             case_sensitive: true,
             regex: false,
             whole_word: false,
+        };
+        let seed = |view: &crate::block_view::TermView| {
+            // The Unified fixture intentionally has no mapped surface. Observe
+            // PTY lifecycle and finalized records, not a draw or a fixed delay.
+            let wait_for = |phase: &str, ready: &dyn Fn() -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(6);
+                while !ready() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "waiting for {phase}, mapped={}, status={:?}, records={:?}",
+                        view.widget().is_mapped(),
+                        view.command_prompt_status(),
+                        view.cross_block_search_version(),
+                    );
+                    if !glib::MainContext::default().iteration(false) {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+            };
+            crate::block_view::palette_activation_test_feed(
+                view,
+                b"\x1b]133;A\x07$ \x1b]133;B\x07",
+            );
+            wait_for("first prompt", &|| view.organism_activity_settled());
+            let initial = view.cross_block_search_version();
+            crate::block_view::palette_activation_test_feed(view, b"printf needle\r\n\x1b]133;C\x07needle\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+            wait_for("completed PTY output", &|| {
+                view.cross_block_search_version() != initial && view.organism_activity_settled()
+            });
+            view.collect_fixture_hits(
+                "needle",
+                options,
+                crate::block_view::CrossBlockSearchScope::Output,
+                10,
+            )
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| {
+                panic!(
+                    "completed PTY record missing output hit, mapped={}, records={:?}",
+                    view.widget().is_mapped(),
+                    view.cross_block_search_version()
+                )
+            })
         };
         let view =
             crate::block_view::palette_activation_test_view(crate::config::TerminalMode::Block);
@@ -7695,21 +7732,7 @@ mod native_palette_activation_tests {
             .build();
         window.present();
         pump();
-        seed(&view);
-        let hits = view
-            .cross_block_search_in_scope(
-                "needle",
-                options,
-                crate::block_view::CrossBlockSearchScope::Output,
-                10,
-                &crate::block_view::BlockFilters::default(),
-            )
-            .unwrap()
-            .hits;
-        let hit = hits
-            .first()
-            .expect("production PTY completion creates output search row")
-            .clone();
+        let hit = seed(&view);
         assert_eq!(
             view.cross_block_record_kind(hit.block_id),
             crate::block_view::CrossBlockRecordKind::NativeRecord
@@ -7869,20 +7892,7 @@ mod native_palette_activation_tests {
         // draw-proven zone projection. The actual backend returns SnapshotView.
         let unified =
             crate::block_view::palette_activation_test_view(crate::config::TerminalMode::Unified);
-        seed(&unified);
-        let hit = unified
-            .cross_block_search_in_scope(
-                "needle",
-                options,
-                crate::block_view::CrossBlockSearchScope::Output,
-                10,
-                &crate::block_view::BlockFilters::default(),
-            )
-            .unwrap()
-            .hits
-            .into_iter()
-            .next()
-            .unwrap();
+        let hit = seed(&unified);
         let plan = cross_block_highlight_plan(unified.cross_block_record_kind(hit.block_id));
         assert_eq!(plan, CrossBlockHighlightPlan::NavigatedWithoutHighlight);
         let outcome = activate_cross_block_palette_hit(

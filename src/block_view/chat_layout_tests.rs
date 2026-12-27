@@ -2,13 +2,13 @@
 use super::blocks::FinishedBlock;
 use gtk::{prelude::*, Orientation};
 use gtk4 as gtk;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 use vte4::TerminalExt;
 
-fn settle() {
-    for _ in 0..40 {
-        while gtk::glib::MainContext::default().iteration(false) {}
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+fn normalize(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 #[test]
@@ -71,15 +71,71 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
     window.add_css_class("forge-window");
     let short = cards[0].command_vte_for_test();
     let short_cols = short.column_count();
-    let mapped_cols = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mapped_cols = Rc::new(Cell::new(0));
     short.connect_map({
         let mapped_cols = mapped_cols.clone();
         move |terminal| mapped_cols.set(terminal.column_count())
     });
     window.present();
+    // Mapping, VTE's queued feed and GTK allocation can land in different
+    // frames. Check the result across two paints, even on a busy compositor.
+    let clock = window.frame_clock().expect("presented Chat frame clock");
+    let frames = Rc::new(Cell::new(0));
+    let seen = frames.clone();
+    let signal = clock.connect_after_paint(move |_| seen.set(seen.get() + 1));
+    let wait_for = |phase: &str, ready: &dyn Fn() -> bool| {
+        let context = gtk::glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut last = frames.get();
+        let mut consecutive = 0;
+        window.queue_draw();
+        while Instant::now() < deadline {
+            if !context.iteration(false) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if frames.get() == last {
+                continue;
+            }
+            last = frames.get();
+            consecutive = if ready() { consecutive + 1 } else { 0 };
+            if consecutive == 2 {
+                return;
+            }
+            window.queue_draw();
+        }
+        for card in &cards {
+            let vte = card.command_vte_for_test();
+            eprintln!(
+                "command {:?} mapped={} grid={}x{} allocation={}x{} text={:?}",
+                card.cmd_text,
+                vte.is_mapped(),
+                vte.column_count(),
+                vte.row_count(),
+                vte.width(),
+                vte.height(),
+                vte.text_format(vte4::Format::Text)
+            );
+        }
+        panic!(
+            "waiting for {phase}, requested {}px, allocated {}px, paints={last}",
+            window.default_width(),
+            window.width()
+        );
+    };
+    let mut previous = None;
     for width in [900, 420, 760] {
         window.set_default_size(width, 600);
-        settle();
+        wait_for("Chat resize and command grids", &|| {
+            window.width() > 0
+                && window.width() <= width + 1
+                && previous != Some(window.width())
+                && cards
+                    .iter()
+                    .all(|card| card.command_vte_for_test().is_mapped())
+                && short.row_count() == 1
+                && cards[2].command_vte_for_test().row_count() == 2
+        });
+        previous = Some(window.width());
         assert_eq!(
             mapped_cols.get(),
             short_cols,
@@ -99,7 +155,16 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
         for card in &cards {
             card.refit_output_to_viewport();
         }
-        settle();
+        wait_for("complete command feeds after refit", &|| {
+            cards.iter().zip(commands).all(|(card, (_, command))| {
+                let vte = card.command_vte_for_test();
+                let rows = super::blocks::output_visual_row_count(command, vte.column_count());
+                i64::from(vte.height()) >= rows * vte.char_height()
+                    && vte
+                        .text_format(vte4::Format::Text)
+                        .is_some_and(|text| normalize(&text).contains(&normalize(command)))
+            })
+        });
         for (i, card) in cards.iter().enumerate() {
             let command = card
                 .command_vte_for_test()
@@ -138,11 +203,6 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
                 .command_vte_for_test()
                 .text_format(vte4::Format::Text)
                 .unwrap();
-            let normalize = |text: &str| {
-                text.chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect::<String>()
-            };
             let expected = normalize(commands[i].1);
             assert!(
                 normalize(rendered.as_str()).contains(&expected),
@@ -183,10 +243,10 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
     let request = short.height_request();
     let taller = initial + short.char_height() as i32;
     short.set_height_request(taller);
-    settle();
+    wait_for("larger minimum height", &|| capsule.height() >= taller);
     assert!(capsule.height() >= taller, "late command row would clip");
     short.set_height_request(request);
-    settle();
+    wait_for("restored minimum height", &|| capsule.height() == initial);
     assert_eq!(
         capsule.height(),
         initial,
@@ -198,7 +258,7 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
         super::alt_screen::apply_snapshot_theme_to_vte(card.command_vte_for_test(), &config);
         super::alt_screen::apply_snapshot_theme_to_vte(card.output_vte_for_test(), &config);
     }
-    settle();
+    wait_for("changed font metrics", &|| capsule.width() > before);
     assert!(
         cards[0]
             .command_vte_for_test()
@@ -208,5 +268,6 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
             > before,
         "content-sized capsules must track live font changes"
     );
+    clock.disconnect(signal);
     window.close();
 }
