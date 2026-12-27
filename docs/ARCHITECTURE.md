@@ -89,7 +89,10 @@ keeps ownership of the viewport until it exits.
 Runtime IDs identify cards but can arrive out of document order. Delete keeps
 the preceding card ID for each removed item. Undo restores neighbors in order.
 If a pending load prepends history after the first live card was removed, the
-newest restored card becomes its predecessor.
+newest restored card becomes its predecessor. Undo resolves the predecessor
+IDs to insertion points and merges the deleted ranges in one pass. It counts
+only restored cards that survive the count and byte limits. If none would
+survive, both the current history and the undo entry remain intact.
 
 Block-history load failures retain their small failure outcome after GTK consumption and after the last pre-apply save lease, so explicit Retry still chooses reload. Successful loaded documents release their reservations as before; explicit Clear discards failed state. Explicit retry saves carry a fresh-diagnostic request through same-key coalescing and generation checks, while normal autosaves remain deduplicated. Retry-triggered load failures use the persistent history surface.
 
@@ -233,7 +236,8 @@ entry lacks space.
 
 The 128-row snapshot uses one bit per original index to track marks across
 filter edits. F2 adds the current matches to that set. Ctrl+F2 removes
-only the current matches. Shift+F2 clears the set,
+only the current matches. Ctrl+Shift+F2 toggles each matching bit once
+per key press, preserving hidden marks. Shift+F2 clears the set,
 including hidden rows. Both batch formats use the same ordered intersection
 of visible rows and marks. Hidden marks prevent fallback to copying every match. A refresh
 replaces the snapshot and invalidates callbacks from the previous generation.

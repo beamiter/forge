@@ -6,6 +6,11 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Invert marks on matching Quick Select rows with Ctrl+Shift+F2. Hidden marks stay unchanged.
+- Move deleted cards into Undo without copying their output. Count only cards
+  that fit back into history and keep Undo available if none fit.
+- Resolve static card tooltips on demand while keeping their descriptions
+  available to screen readers when the cards are created.
 - Keep the exact scroll position when opening a finished card’s More menu.
 - Remove the extra delay when filtering command output in Block and Chat.
 - Reuse card heights and defer mapping offscreen content during history restore and undo.
