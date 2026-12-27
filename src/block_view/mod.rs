@@ -7111,6 +7111,26 @@ impl BackendRecords<'_> {
         }
     }
 
+    fn palette_history(&self, limit: usize) -> Vec<crate::palette::HistoryEntry> {
+        // The JSONL index uses exact text. Leading spaces may be meaningful to
+        // the shell, and an unsafe row must never shadow a distinct safe one.
+        let mut seen = std::collections::HashSet::new();
+        self.iter()
+            .rev()
+            .filter_map(|record| {
+                let command = record.command();
+                if seen.contains(command) {
+                    return None;
+                }
+                let row =
+                    crate::palette::HistoryEntry::new(command, record.cwd(), record.exit_code())?;
+                seen.insert(command);
+                Some(row)
+            })
+            .take(limit)
+            .collect()
+    }
+
     fn block_data(&self) -> Option<&VecDeque<BlockData>> {
         match self {
             Self::Blocks(records) => Some(records),
@@ -22838,16 +22858,12 @@ impl TermView {
         );
     }
 
-    /// Most-recent-first deduplicated list of finished-block command lines.
-    /// Used to populate the Ctrl+Shift+H history palette. The first entry is
-    /// the most recent unique command; whitespace-only commands are dropped.
+    /// Newest-first trimmed command lines, omitting duplicates and empty commands.
     pub fn command_history(&self) -> Vec<String> {
         self.command_history_bounded(usize::MAX)
     }
 
-    /// Newest-first, exact-command history for palette snapshots, bounded
-    /// before cloning so a very long retained Block session cannot make one
-    /// palette open allocate the whole command corpus.
+    /// Bound the command list before cloning the strings.
     pub fn command_history_bounded(&self, limit: usize) -> Vec<String> {
         if limit == 0 {
             return Vec::new();
@@ -22868,6 +22884,10 @@ impl TermView {
             }
         }
         out
+    }
+
+    pub(crate) fn palette_history(&self, limit: usize) -> Vec<crate::palette::HistoryEntry> {
+        self.render_backend.records().palette_history(limit)
     }
 
     /// Snapshot the currently selected finished block as an `ai::BlockContext`,
@@ -34580,6 +34600,32 @@ mod tests {
     }
 
     #[test]
+    fn palette_history_uses_the_latest_command_outcome_in_both_backends() {
+        for harness in [ReaderHarness::new(), ReaderHarness::metadata_only(false)] {
+            for (cmd, cwd, code) in [
+                ("cargo test", "/old", 0),
+                ("cargo fmt", "/other", 1),
+                ("cargo test", "/new", 101),
+            ] {
+                harness.feed_all([
+                    ParserEvent::PromptStart,
+                    ParserEvent::PromptEnd,
+                    command_start_in(Some(cmd), cwd),
+                    command_end(Some(code)),
+                ]);
+            }
+            let records = harness.backend.records();
+            let expected = [
+                crate::palette::HistoryEntry::new("cargo test", Some("/new"), Some(101)).unwrap(),
+                crate::palette::HistoryEntry::new("cargo fmt", Some("/other"), Some(1)).unwrap(),
+            ];
+            assert!(records.palette_history(0).is_empty());
+            assert_eq!(records.palette_history(1), expected[..1]);
+            assert_eq!(records.palette_history(20), expected);
+        }
+    }
+
+    #[test]
     fn metadata_only_finalize_never_materializes_payload() {
         let harness = ReaderHarness::metadata_only(false);
         drive_simple_command(&harness, "printf hi", "\x1b[32mhi\x1b[0m\r\n");
@@ -39435,6 +39481,18 @@ mod historical_replay_tests {
             "line_count": 0, "command_exact": true, "command_truncated": false
         }))
         .expect("owned historical record")
+    }
+
+    #[test]
+    fn palette_keeps_distinct_spaces_and_rejects_control_bytes_before_deduplication() {
+        let blocks = RefCell::new(VecDeque::from([
+            record("echo hi"),
+            record(" echo hi"),
+            record("echo hi\n"),
+        ]));
+        let history = BackendRecords::Blocks(blocks.borrow()).palette_history(2);
+        assert_eq!(history[0].command().as_ref(), " echo hi");
+        assert_eq!(history[1].command().as_ref(), "echo hi");
     }
 
     #[test]

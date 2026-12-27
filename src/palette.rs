@@ -5,8 +5,11 @@
 
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
+use std::cmp::Reverse;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use crate::block_view::BlockOutcome;
 use crate::keybindings::{Action, KeybindingMap};
 use crate::workflows::Workflow;
 
@@ -56,7 +59,7 @@ impl Query {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Accept {
     Action(Action),
-    TypeCommand(String),
+    TypeCommand(Arc<str>),
     AskAi(String),
     PrepareWorkflow(PathBuf),
     Unavailable,
@@ -73,22 +76,155 @@ impl Accept {
 /// unreported status without inventing a successful exit code.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HistoryEntry {
-    pub(crate) command: String,
-    pub(crate) cwd: Option<String>,
-    pub(crate) exit_code: Option<i32>,
+    command: Arc<str>,
+    cwd: Option<Arc<str>>,
+    exit_code: Option<i32>,
+    detail: Arc<str>,
 }
 
-impl From<jterm_core::command_history::CommandHistoryRecord> for HistoryEntry {
-    fn from(record: jterm_core::command_history::CommandHistoryRecord) -> Self {
-        Self {
-            command: record.command,
-            cwd: record.cwd,
-            exit_code: Some(record.exit_code),
+impl HistoryEntry {
+    // Validate once, before the row enters either snapshot. Neither matching
+    // nor a clipped preview can broaden what is allowed back into the shell.
+    pub(crate) fn new(command: &str, cwd: Option<&str>, exit_code: Option<i32>) -> Option<Self> {
+        jterm_core::review_input::validate(command).ok()?;
+        let cwd = cwd.filter(|path| {
+            !path.is_empty()
+                && path.len() <= 16 * 1024
+                && !path.chars().any(char::is_control)
+                && !jterm_core::review_input::contains_visual_spoofing(path)
+        });
+        let mut detail = match BlockOutcome::classify_foreground(exit_code) {
+            BlockOutcome::Success => "success".to_string(),
+            BlockOutcome::Failure(code) => format!("exit {code}"),
+            BlockOutcome::Interrupted(code) if jterm_core::exit_status::is_job_stop(code) => {
+                format!("exit {code} · suspended")
+            }
+            BlockOutcome::Interrupted(code) => format!("exit {code} · interrupted"),
+            BlockOutcome::Unknown | BlockOutcome::Background => "status unreported".to_string(),
+        };
+        if let Some(path) = cwd {
+            detail.push_str(" · ");
+            detail.push_str(&bounded_label(path, 256));
         }
+        Some(Self {
+            command: command.into(),
+            cwd: cwd.map(Arc::from),
+            exit_code,
+            detail: detail.into(),
+        })
+    }
+
+    pub(crate) fn from_record(
+        record: jterm_core::command_history::CommandHistoryRecord,
+    ) -> Option<Self> {
+        Self::new(
+            &record.command,
+            record.cwd.as_deref(),
+            Some(record.exit_code),
+        )
+    }
+
+    pub(crate) fn command(&self) -> &Arc<str> {
+        &self.command
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Copy)]
+enum Outcome {
+    Failed,
+    Interrupted,
+    Exit(i32),
+    Unknown,
+}
+
+#[derive(Default)]
+struct HistoryFilter<'a> {
+    outcome: Option<Outcome>,
+    cwd: Option<&'a str>,
+}
+
+impl<'a> HistoryFilter<'a> {
+    /// Only leading tokens in History mode are special. Keep the rest intact,
+    /// including spaces inside a pasted command. "--" escapes a literal prefix.
+    fn parse(mut text: &'a str) -> Result<(Self, &'a str), &'static str> {
+        let mut filter = Self::default();
+        loop {
+            let (token, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+            if token == "--" {
+                return Ok((filter, rest.trim_start()));
+            }
+            let Some((key, value)) = token.split_once([':', '：']) else {
+                break;
+            };
+            let outcome =
+                match key {
+                    "status" | "状态" => match value {
+                        "ok" | "success" | "成功" => Outcome::Exit(0),
+                        "failed" | "失败" => Outcome::Failed,
+                        "interrupted" | "中断" => Outcome::Interrupted,
+                        "unknown" | "未知" => Outcome::Unknown,
+                        _ => return Err(
+                            "Use status:ok, status:failed, status:interrupted or status:unknown",
+                        ),
+                    },
+                    "exit" | "退出码" => Outcome::Exit(
+                        value
+                            .parse()
+                            .map_err(|_| "Enter an exit code, e.g. exit:127")?,
+                    ),
+                    "cwd" | "目录" => {
+                        if filter.cwd.is_some() {
+                            return Err("Use one cwd: filter");
+                        }
+                        let path = if value.starts_with('"') {
+                            let (_, quoted) = text.split_once('"').expect("opening quote");
+                            let (path, tail) = quoted
+                                .split_once('"')
+                                .ok_or("Close the quoted directory name")?;
+                            if !tail.is_empty() && !tail.starts_with(char::is_whitespace) {
+                                return Err("Add a space after the quoted directory");
+                            }
+                            text = tail.trim_start();
+                            path
+                        } else {
+                            text = rest.trim_start();
+                            value
+                        };
+                        if path.trim().is_empty() {
+                            return Err("Enter a directory, e.g. cwd:/project");
+                        }
+                        filter.cwd = Some(path);
+                        continue;
+                    }
+                    _ => break,
+                };
+            if filter.outcome.replace(outcome).is_some() {
+                return Err("Use one status: or exit: filter");
+            }
+            text = rest.trim_start();
+        }
+        Ok((filter, text))
+    }
+
+    fn matches(&self, row: &HistoryEntry) -> bool {
+        let status_matches = match self.outcome {
+            None => true,
+            Some(Outcome::Failed) => BlockOutcome::classify_foreground(row.exit_code).is_failure(),
+            Some(Outcome::Interrupted) => matches!(
+                BlockOutcome::classify_foreground(row.exit_code),
+                BlockOutcome::Interrupted(_)
+            ),
+            Some(Outcome::Exit(code)) => row.exit_code == Some(code),
+            Some(Outcome::Unknown) => row.exit_code.is_none(),
+        };
+        status_matches
+            && self
+                .cwd
+                .is_none_or(|part| row.cwd.as_deref().is_some_and(|path| path.contains(part)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) tier: u8,
     pub(crate) score: i64,
@@ -191,10 +327,30 @@ pub(crate) fn gather(
     workflows: &[Workflow],
     limit: usize,
 ) -> Vec<Entry> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let (filter, needle) = if query.mode == PaletteMode::History {
+        match HistoryFilter::parse(&query.text) {
+            Ok(parsed) => parsed,
+            Err(hint) => {
+                return vec![Entry {
+                    tier: 2,
+                    score: 0,
+                    label: hint.into(),
+                    sublabel: Some("Start with -- to search for literal filter text".into()),
+                    right: None,
+                    accept: Accept::Unavailable,
+                }]
+            }
+        }
+    } else {
+        (HistoryFilter::default(), query.text.as_str())
+    };
     // Skim's score-only matrix has two rows regardless of query length.
     // Scale its column limit by the query too, bounding quadratic scoring work
     // while its linear fallback still finds matches in the complete command.
-    let max_columns = (64 * 1024 / query.text.len().max(1)).max(1);
+    let max_columns = (64 * 1024 / needle.len().max(1)).max(1);
     let matcher = SkimMatcherV2::default()
         .smart_case()
         .element_limit(max_columns * 2);
@@ -322,49 +478,49 @@ pub(crate) fn gather(
         return entries;
     }
 
-    if matches!(query.mode, PaletteMode::All | PaletteMode::History) {
-        let count = history.len();
-        for (index, item) in history.iter().enumerate() {
-            if jterm_core::review_input::validate(&item.command).is_err() {
-                continue;
-            }
-            let cwd = item
-                .cwd
-                .as_deref()
-                .filter(|cwd| {
-                    cwd.len() <= 16 * 1024
-                        && !cwd.chars().any(char::is_control)
-                        && !jterm_core::review_input::contains_visual_spoofing(cwd)
-                })
-                .map(|cwd| bounded_label(cwd, 256))
-                .unwrap_or_default();
-            let status = match item.exit_code {
-                Some(0) => "success".to_string(),
-                Some(exit_code) => format!("exit {exit_code}"),
-                None => "status unreported".to_string(),
-            };
-            push_if_match(
-                &matcher,
-                &query.text,
-                Entry {
-                    tier: 2,
-                    score: (count - index) as i64,
-                    label: bounded_label(&item.command, 512),
-                    sublabel: Some(if cwd.is_empty() {
-                        status
-                    } else {
-                        format!("{status} · {cwd}")
-                    }),
-                    right: None,
-                    accept: Accept::TypeCommand(item.command.clone()),
-                },
-                &mut entries,
-            );
-        }
-    }
-
+    // Actions and workflows always outrank history. Avoid scanning the
+    // snapshot at all when the first two tiers fill the list.
     entries.sort_by(|a, b| a.tier.cmp(&b.tier).then(b.score.cmp(&a.score)));
     entries.truncate(limit);
+    let remaining = limit - entries.len();
+    if remaining > 0 && matches!(query.mode, PaletteMode::All | PaletteMode::History) {
+        let mut ranked = Vec::new();
+        for (index, item) in history.iter().enumerate() {
+            if !filter.matches(item) {
+                continue;
+            }
+            let recency = (history.len() - index) as i64;
+            let Some(score) =
+                match_score(&matcher, needle, &item.command, Some(&item.detail), recency)
+            else {
+                continue;
+            };
+            ranked.push((Reverse(score), index));
+            if needle.is_empty() && ranked.len() == remaining {
+                break; // Already newest first.
+            }
+        }
+        // Partition small (score, index) pairs. Index preserves the previous
+        // stable ordering on ties. Only displayed rows need a clipped label.
+        if ranked.len() > remaining {
+            ranked.select_nth_unstable(remaining);
+            ranked.truncate(remaining);
+        }
+        if !needle.is_empty() {
+            ranked.sort_unstable();
+        }
+        entries.extend(ranked.into_iter().map(|(Reverse(score), index)| {
+            let item = &history[index];
+            Entry {
+                tier: 2,
+                score,
+                label: bounded_label(&item.command, 512),
+                sublabel: Some(item.detail.to_string()),
+                right: None,
+                accept: Accept::TypeCommand(item.command.clone()),
+            }
+        }));
+    }
     entries
 }
 
@@ -383,32 +539,35 @@ fn push_if_match(
     mut entry: Entry,
     entries: &mut Vec<Entry>,
 ) {
+    if let Some(score) = match_score(
+        matcher,
+        needle,
+        &entry.label,
+        entry.sublabel.as_deref(),
+        entry.score,
+    ) {
+        entry.score = score;
+        entries.push(entry);
+    }
+}
+
+fn match_score(
+    matcher: &SkimMatcherV2,
+    needle: &str,
+    label: &str,
+    detail: Option<&str>,
+    base: i64,
+) -> Option<i64> {
     if needle.is_empty() {
-        entries.push(entry);
-        return;
+        return Some(base);
     }
-    // Labels are deliberately clipped for display. Search the validated
-    // original history command so a flag/path past the label limit is findable.
-    let primary_text = match &entry.accept {
-        Accept::TypeCommand(command) => command.as_str(),
-        _ => entry.label.as_str(),
-    };
-    let primary = matcher.fuzzy_match(primary_text, needle);
-    let secondary = entry
-        .sublabel
-        .as_deref()
-        .and_then(|value| matcher.fuzzy_match(value, needle));
-    if let Some(score) = match (primary, secondary) {
-        (Some(a), Some(b)) => Some(a.max(b / 2)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b / 2),
-        (None, None) => None,
-    } {
-        entry.score = entry
-            .score
-            .saturating_add(score.saturating_mul(FUZZY_SCORE_WEIGHT));
-        entries.push(entry);
-    }
+    let primary = matcher.fuzzy_match(label, needle);
+    let secondary = detail
+        .and_then(|text| matcher.fuzzy_match(text, needle))
+        .map(|score| score / 2);
+    primary
+        .max(secondary)
+        .map(|score| base.saturating_add(score.saturating_mul(FUZZY_SCORE_WEIGHT)))
 }
 
 #[cfg(test)]
@@ -882,7 +1041,7 @@ mod tests {
         let history: Vec<HistoryEntry> = jterm_core::command_history::read_recent(&path, 10)
             .unwrap()
             .into_iter()
-            .map(HistoryEntry::from)
+            .filter_map(HistoryEntry::from_record)
             .collect();
         let entries = gather(
             &Query::parse("@", PaletteMode::All),
@@ -902,11 +1061,9 @@ mod tests {
         gather(
             &Query::parse("@", PaletteMode::All),
             &KeybindingMap::from_defaults(),
-            &[HistoryEntry {
-                command: command.into(),
-                cwd: None,
-                exit_code: None,
-            }],
+            &HistoryEntry::new(command, None, None)
+                .into_iter()
+                .collect::<Vec<_>>(),
             &[],
             10,
         )
@@ -924,7 +1081,7 @@ mod tests {
         let entries = history_rows(&command);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].label, format!("{label}…"));
-        assert_eq!(entries[0].accept, Accept::TypeCommand(command));
+        assert_eq!(entries[0].accept, Accept::TypeCommand(command.into()));
     }
 
     #[test]
@@ -961,14 +1118,147 @@ mod tests {
     }
 
     #[test]
+    fn history_filters_combine_metadata_with_full_command_search() {
+        let history = [
+            HistoryEntry::new("cargo fmt", Some("/work/应用 tests"), Some(0)).unwrap(),
+            HistoryEntry::new("  cargo test --lib  ", Some("/work/应用 tests"), Some(101)).unwrap(),
+            HistoryEntry::new("cargo test --doc", None, None).unwrap(),
+            HistoryEntry::new("printf 'success'", Some("/work/other"), Some(2)).unwrap(),
+        ];
+        let bindings = KeybindingMap::from_defaults();
+        let commands = |query| {
+            gather(
+                &Query::parse(query, PaletteMode::History),
+                &bindings,
+                &history,
+                &[],
+                10,
+            )
+            .into_iter()
+            .map(|entry| entry.accept)
+            .collect::<Vec<_>>()
+        };
+        let command = |i: usize| Accept::TypeCommand(history[i].command.clone());
+        assert_eq!(commands("@status:failed"), [command(1), command(3)]);
+        assert_eq!(
+            commands("状态：失败 目录：\"应用 tests\" --lib"),
+            [command(1)]
+        );
+        assert_eq!(commands("@cwd:/work exit:101 cargo"), [command(1)]);
+        assert_eq!(commands("退出码：0"), [command(0)]);
+        assert_eq!(commands("status:ok"), [command(0)]);
+        assert_eq!(commands("status:unknown"), [command(2)]);
+        assert!(commands("status:unknown cwd:work").is_empty());
+        assert!(commands("exit:101 cwd:/Work").is_empty());
+    }
+
+    #[test]
+    fn history_outcomes_follow_block_failure_and_stop_rules() {
+        let history = [130, 141, 143, 147, 148, 149, 150, 137]
+            .map(|code| HistoryEntry::new(&format!("exit {code}"), None, Some(code)).unwrap());
+        let bindings = KeybindingMap::from_defaults();
+        let search = |text| {
+            gather(
+                &Query::parse(text, PaletteMode::History),
+                &bindings,
+                &history,
+                &[],
+                10,
+            )
+        };
+        assert_eq!(search("status:interrupted").len(), 7);
+        assert_eq!(search("状态：中断").len(), 7);
+        let failures = search("status:failed");
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].label, "exit 137");
+        assert_eq!(search("exit:130")[0].label, "exit 130");
+    }
+
+    #[test]
+    fn invalid_history_filters_are_inert_and_escapable() {
+        let bindings = KeybindingMap::from_defaults();
+        let history = [HistoryEntry::new("status:broken", None, Some(1)).unwrap()];
+        let search = |query| {
+            gather(
+                &Query::parse(query, PaletteMode::All),
+                &bindings,
+                &history,
+                &[],
+                10,
+            )
+        };
+        for query in [
+            "@status:",
+            "@status:broken",
+            "@cwd:",
+            "@exit:not-a-code",
+            "@status:ok exit:1",
+            "@cwd:a cwd:b",
+            "@cwd:\"unclosed",
+            "@cwd:\"a\"b",
+            "@exit:2147483648",
+        ] {
+            let rows = search(query);
+            assert_eq!(rows.len(), 1, "{query}");
+            assert_eq!(rows[0].accept, Accept::Unavailable, "{query}");
+        }
+        let literal = Accept::TypeCommand("status:broken".into());
+        assert_eq!(search("@-- status:broken")[0].accept, literal);
+        assert!(search("status:broken")
+            .iter()
+            .any(|item| item.accept == literal));
+        assert_eq!(
+            search("? status:broken")[0].accept,
+            Accept::AskAi("status:broken".into())
+        );
+    }
+
+    #[test]
+    fn history_directory_filter_uses_only_safe_unclipped_metadata() {
+        let long = format!("/{}藏在末尾", "路".repeat(300));
+        let huge = format!("/{}藏在末尾", "x".repeat(16384));
+        let history = [long.as_str(), &huge, "/藏在末尾\u{202e}", "/藏在末尾\n"]
+            .map(|cwd| HistoryEntry::new("echo hi", Some(cwd), None).unwrap());
+        let results = gather(
+            &Query::parse("@cwd:藏在末尾", PaletteMode::All),
+            &KeybindingMap::from_defaults(),
+            &history,
+            &[],
+            5,
+        );
+        assert_eq!(results.len(), 1);
+        assert!(results[0].sublabel.as_ref().unwrap().ends_with('…'));
+    }
+
+    #[test]
+    fn ranked_history_limit_matches_a_full_stable_sort() {
+        let mut history: Vec<_> = (0..2000)
+            .map(|i| HistoryEntry::new(&format!("cargo run {i} --test"), None, Some(1)).unwrap())
+            .collect();
+        history.push(HistoryEntry::new("cargo test", None, Some(1)).unwrap());
+        let bindings = KeybindingMap::from_defaults();
+        for text in ["@", "@status:failed", "@cargo test", "@exit:1 ct"] {
+            let query = Query::parse(text, PaletteMode::All);
+            let rows = |limit| gather(&query, &bindings, &history, &[], limit);
+            let all = rows(history.len());
+            assert_eq!(all.len(), history.len());
+            assert!(all.windows(2).all(|pair| pair[0].score >= pair[1].score));
+            if text == "@cargo test" {
+                assert_eq!(all[0].label, "cargo test");
+                assert!(matches!(&all[0].accept, Accept::TypeCommand(command)
+                    if Arc::ptr_eq(command, history.last().unwrap().command())));
+            }
+            for limit in [0, 1, 100] {
+                assert_eq!(rows(limit), all[..limit]);
+            }
+        }
+    }
+
+    #[test]
     fn history_search_reaches_past_clipped_labels_without_changing_inserted_text() {
         for prefix in ["x".repeat(8192), "界".repeat(4096), "x".repeat(40_000)] {
             let command = format!("echo {prefix} --needle-after-preview");
-            let history = vec![HistoryEntry {
-                command: command.clone(),
-                cwd: None,
-                exit_code: Some(0),
-            }];
+            let history = vec![HistoryEntry::new(&command, None, Some(0)).unwrap()];
             let entries = gather(
                 &Query::parse("@needle-after-preview", PaletteMode::All),
                 &KeybindingMap::from_defaults(),
@@ -978,7 +1268,9 @@ mod tests {
             );
             assert_eq!(entries.len(), 1);
             assert!(!entries[0].label.contains("needle-after-preview"));
-            assert!(matches!(&entries[0].accept, Accept::TypeCommand(value) if value == &command));
+            assert!(
+                matches!(&entries[0].accept, Accept::TypeCommand(value) if value.as_ref() == command)
+            );
             // A pasted full command must also avoid a quadratic score pass.
             let exact = gather(
                 &Query {

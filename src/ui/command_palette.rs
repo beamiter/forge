@@ -7,9 +7,11 @@ use gtk4::{
     Box as GBox, Button, EventControllerKey, Image, Label, ListBox, Orientation, ScrolledWindow,
     SearchEntry, Spinner,
 };
+use jterm_core::command_history::RecentHistory;
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use super::command_review::{
     set_review_feedback, CommandReviewCard, CommandReviewSpec, ReviewPresentation,
@@ -393,25 +395,28 @@ fn palette_navigation_hint(accept: Option<&Accept>) -> &'static str {
 }
 
 struct PaletteSnapshot {
-    history: Vec<HistoryEntry>,
+    history: Arc<PaletteHistoryLoad>,
     workflows: Vec<crate::workflows::Workflow>,
 }
 
 const MAX_PALETTE_HISTORY: usize = 2_000;
+const MAX_PALETTE_RESULTS: usize = 100;
 
 struct PaletteHistoryLoad {
     entries: Vec<HistoryEntry>,
+    tail_truncated: bool,
     failed: bool,
 }
 
-fn palette_history_result(
-    result: std::io::Result<Vec<jterm_core::command_history::CommandHistoryRecord>>,
-) -> Result<Vec<jterm_core::command_history::CommandHistoryRecord>, ()> {
+fn palette_history_result(result: std::io::Result<RecentHistory>) -> Result<RecentHistory, ()> {
     match result {
         Ok(records) => Ok(records),
         // The first persisted command creates the history file. Opening
         // the palette before then must not turn an empty history into an error.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(RecentHistory {
+            records: Vec::new(),
+            tail_truncated: false,
+        }),
         Err(error) => {
             log::warn!("command palette history snapshot: {error}");
             Err(())
@@ -420,22 +425,23 @@ fn palette_history_result(
 }
 
 fn start_palette_history_load(
-    live: Vec<String>,
-    load: impl FnOnce() -> Result<Vec<jterm_core::command_history::CommandHistoryRecord>, ()>
-        + Send
-        + 'static,
+    live: Vec<HistoryEntry>,
+    load: impl FnOnce() -> Result<RecentHistory, ()> + Send + 'static,
 ) -> jterm_core::workflows::BackgroundRefresh<PaletteHistoryLoad> {
     let state = jterm_core::workflows::BackgroundRefresh::new(PaletteHistoryLoad {
-        entries: merge_palette_history(live.clone(), Vec::new(), MAX_PALETTE_HISTORY),
+        entries: live.clone(),
+        tail_truncated: false,
         failed: false,
     });
     state.refresh(move || match load() {
         Ok(persisted) => PaletteHistoryLoad {
-            entries: merge_palette_history(live, persisted, MAX_PALETTE_HISTORY),
+            entries: merge_palette_history(live, persisted.records, MAX_PALETTE_HISTORY),
+            tail_truncated: persisted.tail_truncated,
             failed: false,
         },
         Err(()) => PaletteHistoryLoad {
-            entries: merge_palette_history(live, Vec::new(), MAX_PALETTE_HISTORY),
+            entries: live,
+            tail_truncated: false,
             failed: true,
         },
     });
@@ -446,28 +452,24 @@ fn start_palette_history_load(
 /// Live commands win duplicate identity because they are the UI's freshest
 /// observation; persisted metadata remains available for older commands.
 fn merge_palette_history(
-    live: Vec<String>,
+    live: Vec<HistoryEntry>,
     persisted: Vec<jterm_core::command_history::CommandHistoryRecord>,
     limit: usize,
 ) -> Vec<HistoryEntry> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let mut seen = std::collections::HashSet::new();
     let mut merged = Vec::with_capacity(limit.min(live.len().saturating_add(persisted.len())));
     for entry in live
         .into_iter()
-        .map(|command| HistoryEntry {
-            command,
-            cwd: None,
-            exit_code: None,
-        })
-        .chain(persisted.into_iter().map(HistoryEntry::from))
+        .chain(persisted.into_iter().filter_map(HistoryEntry::from_record))
     {
-        if merged.len() == limit {
-            break;
-        }
-        if jterm_core::review_input::validate(&entry.command).is_ok()
-            && seen.insert(entry.command.clone())
-        {
+        if seen.insert(entry.command().clone()) {
             merged.push(entry);
+            if merged.len() == limit {
+                break;
+            }
         }
     }
     merged
@@ -491,7 +493,7 @@ fn palette_title(mode: PaletteMode) -> &'static str {
 
 fn palette_placeholder(mode: PaletteMode) -> &'static str {
     match mode {
-        PaletteMode::History => "Filter history · > actions · : workflows · ? ask AI",
+        PaletteMode::History => "Filter history · status:failed or exit:127 · cwd:/project",
         PaletteMode::Workflows => "Filter workflows · > actions · @ history · ? ask AI",
         _ => "Search all · > actions · @ history · : workflows · ? ask AI",
     }
@@ -546,7 +548,7 @@ impl UiState {
     ) {
         let live = self
             .current_term_view()
-            .map(|view| view.command_history_bounded(MAX_PALETTE_HISTORY))
+            .map(|view| view.palette_history(MAX_PALETTE_HISTORY))
             .unwrap_or_default();
         let request = {
             let config = self.config.borrow();
@@ -564,35 +566,33 @@ impl UiState {
         };
         let history = if let Some((path, limit)) = request {
             start_palette_history_load(live, move || {
-                palette_history_result(jterm_core::command_history::read_recent(&path, limit))
+                palette_history_result(jterm_core::command_history::read_recent_with_status(
+                    &path, limit,
+                ))
             })
         } else {
             jterm_core::workflows::BackgroundRefresh::new(PaletteHistoryLoad {
-                entries: merge_palette_history(live, Vec::new(), MAX_PALETTE_HISTORY),
+                entries: live,
+                tail_truncated: false,
                 failed: false,
             })
         };
         (
             PaletteSnapshot {
-                history: history.snapshot().value.entries.clone(),
+                history: history.snapshot().value,
                 workflows: self.workflow_library.snapshot().value.as_ref().clone(),
             },
             history,
         )
     }
 
-    fn gather_palette_entries(
-        &self,
-        raw_query: &str,
-        default_mode: PaletteMode,
-        snapshot: &PaletteSnapshot,
-    ) -> Vec<Entry> {
+    fn gather_palette_entries(&self, query: &Query, snapshot: &PaletteSnapshot) -> Vec<Entry> {
         let mut entries = crate::palette::gather(
-            &Query::parse(raw_query, default_mode),
+            query,
             &self.keybinding_map.borrow(),
-            &snapshot.history,
+            &snapshot.history.entries,
             &snapshot.workflows,
-            100,
+            MAX_PALETTE_RESULTS,
         );
         if std::env::var_os("FORGE_SAFE_MODE").is_some() {
             entries.retain(|entry| {
@@ -994,6 +994,9 @@ impl UiState {
             filter.add_controller(keys);
         }
         filter.set_placeholder_text(Some(palette_placeholder(initial_mode)));
+        filter.set_tooltip_text(Some(
+            "History (@) · status:ok / failed / interrupted / unknown, exit:127, cwd:/project\nCombine filters before the command, e.g. @status:failed cwd:/project cargo",
+        ));
         filter.update_property(&[gtk4::accessible::Property::Label("Search commands")]);
         filter.set_width_chars(6);
         filter.set_hexpand(true);
@@ -1004,11 +1007,9 @@ impl UiState {
         list.set_margin_start(12);
         list.set_margin_end(12);
         list.set_margin_bottom(12);
-        let entries = Rc::new(RefCell::new(self.gather_palette_entries(
-            "",
-            initial_mode,
-            &snapshot.borrow(),
-        )));
+        let entries = Rc::new(RefCell::new(
+            self.gather_palette_entries(&Query::parse("", initial_mode), &snapshot.borrow()),
+        ));
         render_rows(&list, &entries.borrow());
 
         let scrolled = ScrolledWindow::builder()
@@ -1073,7 +1074,15 @@ impl UiState {
             let empty_state = empty_state.downgrade();
             let scrolled = scrolled.downgrade();
             let count_label = count_label.downgrade();
-            Rc::new(move |entries: &[Entry]| {
+            let mode_hint = mode_hint.downgrade();
+            Rc::new(move |entries: &[Entry], mode: PaletteMode| {
+                if let Some(hint) = mode_hint.upgrade() {
+                    hint.set_text(if mode == PaletteMode::History {
+                        "status:failed  ·  cwd:/project"
+                    } else {
+                        "> cmd  @ hist  : flow  ? AI"
+                    });
+                }
                 let empty = entries.is_empty();
                 if let Some(label) = empty_state.upgrade() {
                     label.set_visible(empty);
@@ -1089,12 +1098,13 @@ impl UiState {
                     label.set_text(&match count {
                         0 => "0 results".to_string(),
                         1 => "1 result".to_string(),
+                        MAX_PALETTE_RESULTS => format!("{count} shown"),
                         n => format!("{n} results"),
                     });
                 }
             })
         };
-        sync_palette_chrome(&entries.borrow());
+        sync_palette_chrome(&entries.borrow(), initial_mode);
 
         let body = gtk4::Box::new(Orientation::Vertical, 0);
         filter.set_margin_start(12);
@@ -1138,13 +1148,22 @@ impl UiState {
                     PaletteRefresh::Query => None,
                     PaletteRefresh::Sources => list.selected_row().map(|row| row.index() as usize),
                 };
-                let next = ui.gather_palette_entries(query, initial_mode, &snapshot.borrow());
+                let parsed = Query::parse(query, initial_mode);
+                let next = ui.gather_palette_entries(&parsed, &snapshot.borrow());
+                if matches!(reason, PaletteRefresh::Sources)
+                    && *rendered_query.borrow() == query
+                    && *entries.borrow() == next
+                {
+                    // An unrelated source or a match below the limit did not
+                    // change any displayed row. Keep focus and scroll intact.
+                    return;
+                }
                 let selected =
                     selected.and_then(|index| refreshed_selection(&entries.borrow(), index, &next));
                 entries.replace(next);
                 let entries = entries.borrow();
                 render_rows(&list, &entries);
-                sync_palette_chrome(&entries);
+                sync_palette_chrome(&entries, parsed.mode);
                 if let Some(row) = selected.and_then(|index| list.row_at_index(index as i32)) {
                     list.select_row(Some(&row));
                 }
@@ -1283,12 +1302,16 @@ impl UiState {
                 let failed = state.error.is_some() || state.value.failed;
                 status.set_label(if failed {
                     "Command history could not load. Current pane commands remain available."
+                } else if state.value.tail_truncated {
+                    "Only the last 4 MiB of saved command history were searched."
                 } else {
                     ""
                 });
-                status.set_visible(failed);
-                if snapshot.borrow().history != state.value.entries {
-                    snapshot.borrow_mut().history = state.value.entries.clone();
+                status.set_visible(failed || state.value.tail_truncated);
+                if !Arc::ptr_eq(&snapshot.borrow().history, &state.value)
+                    && snapshot.borrow().history.entries != state.value.entries
+                {
+                    snapshot.borrow_mut().history = state.value;
                     refresh_rows();
                 }
                 gtk4::glib::ControlFlow::Break
@@ -1531,7 +1554,11 @@ pub(super) fn palette_controller(
 
 #[cfg(test)]
 mod tests {
-    use super::{compact_one_line, merge_palette_history, palette_toggle_key};
+    use super::{compact_one_line, merge_palette_history, palette_toggle_key, HistoryEntry};
+
+    fn unreported(command: &str) -> HistoryEntry {
+        HistoryEntry::new(command, None, None).unwrap()
+    }
 
     #[test]
     #[ignore = "requires an isolated X11 display and xdotool"]
@@ -1588,7 +1615,7 @@ mod tests {
         };
         let commands = || {
             ["first", "second"]
-                .map(|name| entry(name, Accept::TypeCommand(name.to_owned())))
+                .map(|name| entry(name, Accept::TypeCommand(name.into())))
                 .to_vec()
         };
         let unavailable = vec![entry("Unavailable", Accept::Unavailable)];
@@ -1937,7 +1964,10 @@ mod tests {
             },
         ];
         let merged = merge_palette_history(
-            vec!["cargo fmt".into(), "cargo test".into()],
+            vec![
+                unreported("cargo fmt"),
+                HistoryEntry::new("cargo test", Some("/newer"), Some(101)).unwrap(),
+            ],
             persisted,
             100,
         );
@@ -1945,12 +1975,19 @@ mod tests {
         assert_eq!(
             merged
                 .iter()
-                .map(|entry| entry.command.as_str())
+                .map(|entry| entry.command().as_ref())
                 .collect::<Vec<_>>(),
             ["cargo fmt", "cargo test", "git status"]
         );
-        assert_eq!(merged[1].exit_code, None, "live history wins duplicates");
-        assert_eq!(merged[2].exit_code, Some(1));
+        assert_eq!(
+            merged[1],
+            HistoryEntry::new("cargo test", Some("/newer"), Some(101)).unwrap(),
+            "live history wins duplicates"
+        );
+        assert_eq!(
+            merged[2],
+            HistoryEntry::new("git status", Some("/repo"), Some(1)).unwrap()
+        );
     }
 
     #[test]
@@ -2020,7 +2057,7 @@ mod tests {
     fn only_missing_palette_history_is_treated_as_empty() {
         use std::io::ErrorKind;
         let load = |kind: ErrorKind| super::palette_history_result(Err(kind.into()));
-        assert!(load(ErrorKind::NotFound).unwrap().is_empty());
+        assert!(load(ErrorKind::NotFound).unwrap().records.is_empty());
         assert!(load(ErrorKind::PermissionDenied).is_err());
         assert!(load(ErrorKind::InvalidData).is_err());
     }
@@ -2028,18 +2065,21 @@ mod tests {
     #[test]
     fn palette_history_live_commands_are_available_while_disk_load_is_blocked() {
         let (release, wait) = std::sync::mpsc::channel();
-        let state = super::start_palette_history_load(vec!["cargo test".into()], move || {
+        let state = super::start_palette_history_load(vec![unreported("cargo test")], move || {
             wait.recv().unwrap();
-            Ok(vec![jterm_core::command_history::CommandHistoryRecord {
-                command: "git status".into(),
-                cwd: None,
-                exit_code: 0,
-                end_time_ms: None,
-            }])
+            Ok(super::RecentHistory {
+                records: vec![jterm_core::command_history::CommandHistoryRecord {
+                    command: "git status".into(),
+                    cwd: None,
+                    exit_code: 0,
+                    end_time_ms: None,
+                }],
+                tail_truncated: true,
+            })
         });
         let initial = state.snapshot();
         assert!(initial.loading);
-        assert_eq!(initial.value.entries[0].command, "cargo test");
+        assert_eq!(initial.value.entries[0].command().as_ref(), "cargo test");
         assert_eq!(initial.value.entries.len(), 1);
         release.send(()).unwrap();
         wait_history(&state);
@@ -2049,33 +2089,37 @@ mod tests {
                 .value
                 .entries
                 .iter()
-                .map(|entry| entry.command.as_str())
+                .map(|entry| entry.command().as_ref())
                 .collect::<Vec<_>>(),
             ["cargo test", "git status"]
         );
         assert!(!completed.value.failed);
+        assert!(completed.value.tail_truncated);
     }
 
     #[test]
     fn palette_history_reopen_has_separate_results_and_failure_keeps_live_commands() {
         let (release, wait) = std::sync::mpsc::channel();
         let (started, running) = std::sync::mpsc::channel();
-        let old = super::start_palette_history_load(vec!["old pane".into()], move || {
+        let old = super::start_palette_history_load(vec![unreported("old pane")], move || {
             started.send(()).unwrap();
             wait.recv().unwrap();
-            Ok(Vec::new())
+            Ok(super::RecentHistory {
+                records: Vec::new(),
+                tail_truncated: false,
+            })
         });
         running
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        let reopened = super::start_palette_history_load(vec!["new pane".into()], || Err(()));
+        let reopened = super::start_palette_history_load(vec![unreported("new pane")], || Err(()));
         drop(old);
         release.send(()).unwrap();
         wait_history(&reopened);
         let completed = reopened.snapshot();
         assert!(completed.value.failed);
         assert_eq!(completed.value.entries.len(), 1);
-        assert_eq!(completed.value.entries[0].command, "new pane");
+        assert_eq!(completed.value.entries[0].command().as_ref(), "new pane");
     }
     #[test]
     fn palette_input_rejects_closed_switched_or_missing_opening_targets() {
