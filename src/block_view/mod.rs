@@ -18755,6 +18755,7 @@ impl TermView {
             let scroll = block_scroll.clone();
             let fullscreen = fullscreen.clone();
             let bracketed_paste_for_sticky = bracketed_paste.clone();
+            let mouse_for_sticky = mouse_reporting_mode.clone();
             let kitty_flags_for_sticky = kitty_flags.clone();
             // Last fingerprinted scan inputs plus the candidate they produced;
             // see `StickyScanInputs`. Lives only in this closure.
@@ -18808,7 +18809,9 @@ impl TermView {
                 let covers_live = following
                     && running_readout_yields_to_live(
                         unified,
-                        bracketed_paste_for_sticky.get() || kitty_flags_for_sticky.get() != 0,
+                        bracketed_paste_for_sticky.get()
+                            || kitty_flags_for_sticky.get() != 0
+                            || mouse_for_sticky.get().is_reporting(),
                     )
                     && running_secs.is_some_and(|secs| secs >= RUNNING_HEADER_AT_BOTTOM_AFTER_SECS)
                     && {

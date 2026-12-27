@@ -920,7 +920,12 @@ impl OwnedPty {
                 if token_write_fd >= 0 {
                     libc::close(token_write_fd);
                 }
-                if libc::setsid() < 0 || libc::ioctl(slave_fd, libc::TIOCSCTTY, 0) < 0 {
+                // A background launcher may have ignored or blocked Ctrl+C.
+                // Restore job control only in this forked child.
+                if !jterm_core::native_pty_launch::reset_terminal_signals()
+                    || libc::setsid() < 0
+                    || libc::ioctl(slave_fd, libc::TIOCSCTTY, 0) < 0
+                {
                     libc::_exit(126);
                 }
                 if cwd_fd >= 0 {
