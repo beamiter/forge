@@ -137,13 +137,79 @@ enum Outcome {
     Unknown,
 }
 
+// Bound repeated substring scans when a long query is pasted into the entry.
+const MAX_HISTORY_TEXT_FILTERS: usize = 8;
+
+struct HistoryLiteral<'a> {
+    text: &'a str,
+    exclude: bool,
+}
+
+impl HistoryLiteral<'_> {
+    fn matches(&self, value: Option<&str>) -> bool {
+        // A missing cwd cannot satisfy a positive directory condition, but
+        // it also provides no evidence for excluding the command.
+        value.is_some_and(|value| value.contains(self.text)) != self.exclude
+    }
+}
+
 #[derive(Default)]
 struct HistoryFilter<'a> {
     outcome: Option<Outcome>,
-    cwd: Option<&'a str>,
+    directories: Vec<HistoryLiteral<'a>>,
+    commands: Vec<HistoryLiteral<'a>>,
 }
 
 impl<'a> HistoryFilter<'a> {
+    fn add_literal(
+        &mut self,
+        key: &str,
+        text: &'a str,
+        value: &'a str,
+        rest: &'a str,
+    ) -> Result<&'a str, &'static str> {
+        let (part, tail) = if value.starts_with(['"', '“']) {
+            let (open, close) = if value.starts_with('"') {
+                ('"', '"')
+            } else {
+                ('“', '”')
+            };
+            let (part, tail) = text
+                .split_once(open)
+                .and_then(|(_, quoted)| quoted.split_once(close))
+                .ok_or("Close the quoted command or directory")?;
+            if !tail.is_empty() && !tail.starts_with(char::is_whitespace) {
+                return Err("Add a space after the closing quote");
+            }
+            (part, tail)
+        } else {
+            (value, rest)
+        };
+        if self.directories.len() + self.commands.len() >= MAX_HISTORY_TEXT_FILTERS {
+            return Err("Use at most 8 command and directory filters");
+        }
+        let exclude = key.starts_with('-');
+        let literal = HistoryLiteral {
+            text: part,
+            exclude,
+        };
+        if matches!(key, "cwd" | "目录" | "-cwd" | "-目录") {
+            if part.trim().is_empty() {
+                return Err("Enter a directory, e.g. cwd:/project");
+            }
+            if !exclude && self.directories.iter().any(|term| !term.exclude) {
+                return Err("Use one positive cwd: filter");
+            }
+            self.directories.push(literal);
+        } else {
+            if part.trim().is_empty() {
+                return Err(r#"Enter command text, e.g. cmd:"cargo test""#);
+            }
+            self.commands.push(literal);
+        }
+        Ok(tail.trim_start())
+    }
+
     /// Only leading tokens in History mode are special. Keep the rest intact,
     /// including spaces inside a pasted command. "--" escapes a literal prefix.
     fn parse(mut text: &'a str) -> Result<(Self, &'a str), &'static str> {
@@ -156,9 +222,9 @@ impl<'a> HistoryFilter<'a> {
             let Some((key, value)) = token.split_once([':', '：']) else {
                 break;
             };
-            let outcome =
-                match key {
-                    "status" | "状态" => match value {
+            let outcome = match key {
+                "status" | "状态" => {
+                    match value {
                         "ok" | "success" | "成功" => Outcome::Exit(0),
                         "failed" | "失败" => Outcome::Failed,
                         "interrupted" | "中断" => Outcome::Interrupted,
@@ -166,38 +232,19 @@ impl<'a> HistoryFilter<'a> {
                         _ => return Err(
                             "Use status:ok, status:failed, status:interrupted or status:unknown",
                         ),
-                    },
-                    "exit" | "退出码" => Outcome::Exit(
-                        value
-                            .parse()
-                            .map_err(|_| "Enter an exit code, e.g. exit:127")?,
-                    ),
-                    "cwd" | "目录" => {
-                        if filter.cwd.is_some() {
-                            return Err("Use one cwd: filter");
-                        }
-                        let path = if value.starts_with('"') {
-                            let (_, quoted) = text.split_once('"').expect("opening quote");
-                            let (path, tail) = quoted
-                                .split_once('"')
-                                .ok_or("Close the quoted directory name")?;
-                            if !tail.is_empty() && !tail.starts_with(char::is_whitespace) {
-                                return Err("Add a space after the quoted directory");
-                            }
-                            text = tail.trim_start();
-                            path
-                        } else {
-                            text = rest.trim_start();
-                            value
-                        };
-                        if path.trim().is_empty() {
-                            return Err("Enter a directory, e.g. cwd:/project");
-                        }
-                        filter.cwd = Some(path);
-                        continue;
                     }
-                    _ => break,
-                };
+                }
+                "exit" | "退出码" => Outcome::Exit(
+                    value
+                        .parse()
+                        .map_err(|_| "Enter an exit code, e.g. exit:127")?,
+                ),
+                "cwd" | "目录" | "-cwd" | "-目录" | "cmd" | "命令" | "-cmd" | "-命令" => {
+                    text = filter.add_literal(key, text, value, rest)?;
+                    continue;
+                }
+                _ => break,
+            };
             if filter.outcome.replace(outcome).is_some() {
                 return Err("Use one status: or exit: filter");
             }
@@ -219,8 +266,13 @@ impl<'a> HistoryFilter<'a> {
         };
         status_matches
             && self
-                .cwd
-                .is_none_or(|part| row.cwd.as_deref().is_some_and(|path| path.contains(part)))
+                .directories
+                .iter()
+                .all(|term| term.matches(row.cwd.as_deref()))
+            && self
+                .commands
+                .iter()
+                .all(|term| term.matches(Some(&row.command)))
     }
 }
 
@@ -1153,6 +1205,67 @@ mod tests {
     }
 
     #[test]
+    fn history_literals_match_only_the_requested_field_and_preserve_insertion() {
+        let exact = format!("  cargo test --lib {}验证  ", "界".repeat(600));
+        let history = [
+            HistoryEntry::new(&exact, Some("/项目/应用 tests"), Some(101)).unwrap(),
+            HistoryEntry::new("cargo test --doc", Some("/项目/缓存"), Some(101)).unwrap(),
+            HistoryEntry::new("Cargo test --lib", None, None).unwrap(),
+            HistoryEntry::new("cargo  test --lib", Some("/cargo test"), Some(0)).unwrap(),
+            HistoryEntry::new("cargo test --lib", None, Some(0)).unwrap(),
+        ];
+        let bindings = KeybindingMap::from_defaults();
+        let search = |text| {
+            gather(
+                &Query::parse(text, PaletteMode::History),
+                &bindings,
+                &history,
+                &[],
+                10,
+            )
+            .into_iter()
+            .map(|entry| entry.accept)
+            .collect::<Vec<_>>()
+        };
+        let item = |i: usize| Accept::TypeCommand(history[i].command.clone());
+        assert_eq!(search(r#"cmd:"cargo test""#), [item(0), item(1), item(4)]);
+        assert_eq!(
+            search(r#"@命令：“cargo test” -命令：--doc 命令:验证"#),
+            [item(0)]
+        );
+        assert_eq!(search(r#"cmd:"cargo  test""#), [item(3)]);
+        assert_eq!(
+            search(r#"@cmd:"  cargo" cmd:"验证  ""#),
+            [Accept::TypeCommand(exact.into())]
+        );
+        assert_eq!(
+            search(r#"@status:failed -cwd:缓存 cwd:"应用 tests" cmd:cargo -cmd:doc 验证"#),
+            [item(0)]
+        );
+        assert_eq!(
+            search(r#"@-目录：“应用 tests” -cwd:缓存 -cmd:"cargo  test""#),
+            [item(2), item(4)]
+        );
+        assert!(search("cmd:success").is_empty());
+        assert!(search("cmd:cargo -cmd:cargo").is_empty());
+    }
+
+    #[test]
+    fn history_literals_are_bounded_and_end_at_the_first_free_token() {
+        let repeated = "cmd:ok ".repeat(MAX_HISTORY_TEXT_FILTERS);
+        assert!(HistoryFilter::parse(&repeated).is_ok());
+        assert!(HistoryFilter::parse(&format!("{repeated}-cwd:tmp")).is_err());
+        for (text, remaining) in [
+            ("cmd:ok -- -cmd:fail", "-cmd:fail"),
+            ("-- cmd:ok", "cmd:ok"),
+            ("git -cmd:fail", "git -cmd:fail"),
+            ("-命令：失败 部署   目录：项目", "部署   目录：项目"),
+        ] {
+            assert_eq!(HistoryFilter::parse(text).unwrap().1, remaining);
+        }
+    }
+
+    #[test]
     fn history_outcomes_follow_block_failure_and_stop_rules() {
         let history = [130, 141, 143, 147, 148, 149, 150, 137]
             .map(|code| HistoryEntry::new(&format!("exit {code}"), None, Some(code)).unwrap());
@@ -1191,6 +1304,13 @@ mod tests {
             "@status:",
             "@status:broken",
             "@cwd:",
+            "@cmd:",
+            "@-命令：",
+            "@-cwd:",
+            r#"@cmd:"   ""#,
+            r#"@-cmd:"missing"#,
+            "@目录：“未闭合",
+            "@-命令：“有 空格”粘连",
             "@exit:not-a-code",
             "@status:ok exit:1",
             "@cwd:a cwd:b",

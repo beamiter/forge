@@ -493,10 +493,29 @@ fn palette_title(mode: PaletteMode) -> &'static str {
 
 fn palette_placeholder(mode: PaletteMode) -> &'static str {
     match mode {
-        PaletteMode::History => "Filter history · status:failed or exit:127 · cwd:/project",
+        PaletteMode::History => r#"Filter history · cmd:"cargo test" · -cwd:/tmp"#,
         PaletteMode::Workflows => "Filter workflows · > actions · @ history · ? ask AI",
         _ => "Search all · > actions · @ history · : workflows · ? ask AI",
     }
+}
+
+/// Probe one extra history match so an exact full page still gets an exact
+/// count. Keep the extra entry outside GTK and keyboard navigation.
+fn palette_page(mut entries: Vec<Entry>, mode: PaletteMode) -> (Vec<Entry>, String) {
+    let truncated = entries.len() > MAX_PALETTE_RESULTS;
+    entries.truncate(MAX_PALETTE_RESULTS);
+    let count = entries
+        .iter()
+        .filter(|entry| entry.accept.is_available())
+        .count();
+    let label = match count {
+        0 => "0 results".to_string(),
+        1 => "1 result".to_string(),
+        _ if truncated => format!("{count} shown · more matches"),
+        MAX_PALETTE_RESULTS if mode != PaletteMode::History => format!("{count} shown"),
+        n => format!("{n} results"),
+    };
+    (entries, label)
 }
 
 fn palette_toggle_key(
@@ -586,20 +605,24 @@ impl UiState {
         )
     }
 
-    fn gather_palette_entries(&self, query: &Query, snapshot: &PaletteSnapshot) -> Vec<Entry> {
+    fn gather_palette_entries(
+        &self,
+        query: &Query,
+        snapshot: &PaletteSnapshot,
+    ) -> (Vec<Entry>, String) {
         let mut entries = crate::palette::gather(
             query,
             &self.keybinding_map.borrow(),
             &snapshot.history.entries,
             &snapshot.workflows,
-            MAX_PALETTE_RESULTS,
+            MAX_PALETTE_RESULTS + usize::from(query.mode == PaletteMode::History),
         );
         if std::env::var_os("FORGE_SAFE_MODE").is_some() {
             entries.retain(|entry| {
                 !matches!(&entry.accept, Accept::Action(action) if !action.available_in_safe_mode())
             });
         }
-        entries
+        palette_page(entries, query.mode)
     }
 
     /// Render a workflow and insert it for review.
@@ -995,7 +1018,11 @@ impl UiState {
         }
         filter.set_placeholder_text(Some(palette_placeholder(initial_mode)));
         filter.set_tooltip_text(Some(
-            "History (@) · status:ok / failed / interrupted / unknown, exit:127, cwd:/project\nCombine filters before the command, e.g. @status:failed cwd:/project cargo",
+            concat!(
+                "History (@) · status:ok / failed / interrupted / unknown or exit:127\n",
+                r#"Match exact text with cmd:"cargo test" or cwd:/project. Exclude with -cmd: or -cwd:."#,
+                "\nExample: @status:failed cmd:cargo -cmd:fmt -cwd:/tmp",
+            ),
         ));
         filter.update_property(&[gtk4::accessible::Property::Label("Search commands")]);
         filter.set_width_chars(6);
@@ -1007,9 +1034,9 @@ impl UiState {
         list.set_margin_start(12);
         list.set_margin_end(12);
         list.set_margin_bottom(12);
-        let entries = Rc::new(RefCell::new(
-            self.gather_palette_entries(&Query::parse("", initial_mode), &snapshot.borrow()),
-        ));
+        let (initial, initial_count) =
+            self.gather_palette_entries(&Query::parse("", initial_mode), &snapshot.borrow());
+        let entries = Rc::new(RefCell::new(initial));
         render_rows(&list, &entries.borrow());
 
         let scrolled = ScrolledWindow::builder()
@@ -1075,10 +1102,10 @@ impl UiState {
             let scrolled = scrolled.downgrade();
             let count_label = count_label.downgrade();
             let mode_hint = mode_hint.downgrade();
-            Rc::new(move |entries: &[Entry], mode: PaletteMode| {
+            Rc::new(move |entries: &[Entry], mode: PaletteMode, count: &str| {
                 if let Some(hint) = mode_hint.upgrade() {
                     hint.set_text(if mode == PaletteMode::History {
-                        "status:failed  ·  cwd:/project"
+                        "status:failed  ·  cmd:cargo  ·  -cwd:/tmp"
                     } else {
                         "> cmd  @ hist  : flow  ? AI"
                     });
@@ -1091,20 +1118,11 @@ impl UiState {
                     scrolled.set_visible(!empty);
                 }
                 if let Some(label) = count_label.upgrade() {
-                    let count = entries
-                        .iter()
-                        .filter(|entry| entry.accept.is_available())
-                        .count();
-                    label.set_text(&match count {
-                        0 => "0 results".to_string(),
-                        1 => "1 result".to_string(),
-                        MAX_PALETTE_RESULTS => format!("{count} shown"),
-                        n => format!("{n} results"),
-                    });
+                    label.set_text(count);
                 }
             })
         };
-        sync_palette_chrome(&entries.borrow(), initial_mode);
+        sync_palette_chrome(&entries.borrow(), initial_mode, &initial_count);
 
         let body = gtk4::Box::new(Orientation::Vertical, 0);
         filter.set_margin_start(12);
@@ -1149,13 +1167,14 @@ impl UiState {
                     PaletteRefresh::Sources => list.selected_row().map(|row| row.index() as usize),
                 };
                 let parsed = Query::parse(query, initial_mode);
-                let next = ui.gather_palette_entries(&parsed, &snapshot.borrow());
+                let (next, count) = ui.gather_palette_entries(&parsed, &snapshot.borrow());
                 if matches!(reason, PaletteRefresh::Sources)
                     && *rendered_query.borrow() == query
                     && *entries.borrow() == next
                 {
-                    // An unrelated source or a match below the limit did not
-                    // change any displayed row. Keep focus and scroll intact.
+                    // A late history load can add the first match beyond
+                    // the page without changing any displayed row.
+                    sync_palette_chrome(&next, parsed.mode, &count);
                     return;
                 }
                 let selected =
@@ -1163,7 +1182,7 @@ impl UiState {
                 entries.replace(next);
                 let entries = entries.borrow();
                 render_rows(&list, &entries);
-                sync_palette_chrome(&entries, parsed.mode);
+                sync_palette_chrome(&entries, parsed.mode, &count);
                 if let Some(row) = selected.and_then(|index| list.row_at_index(index as i32)) {
                     list.select_row(Some(&row));
                 }
@@ -1945,6 +1964,35 @@ mod tests {
         assert_eq!(super::refreshed_selection(&before, 2, &after), None);
         assert_eq!(super::refreshed_selection(&before, 1, &[]), None);
         assert_eq!(super::refreshed_selection(&before, 4, &after), None);
+    }
+
+    #[test]
+    fn history_page_distinguishes_exact_limit_from_an_extra_matching_row() {
+        use super::{palette_page, Accept, Entry, PaletteMode, MAX_PALETTE_RESULTS};
+
+        let rows = |count| {
+            (0..count)
+                .map(|index| Entry {
+                    tier: 2,
+                    score: 0,
+                    label: index.to_string(),
+                    sublabel: None,
+                    right: None,
+                    accept: Accept::TypeCommand(index.to_string().into()),
+                })
+                .collect::<Vec<_>>()
+        };
+        let page = |count| palette_page(rows(count), PaletteMode::History);
+        assert_eq!(page(0).1, "0 results");
+        assert_eq!(page(1).1, "1 result");
+        let (before, count) = page(MAX_PALETTE_RESULTS);
+        assert_eq!(count, "100 results");
+        let (after, count) = page(MAX_PALETTE_RESULTS + 1);
+        assert_eq!(count, "100 shown · more matches");
+        assert_eq!(before, after);
+        let mut invalid = rows(1);
+        invalid[0].accept = Accept::Unavailable;
+        assert_eq!(palette_page(invalid, PaletteMode::History).1, "0 results");
     }
 
     #[test]
