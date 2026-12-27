@@ -7,7 +7,6 @@ compile_error!("Forge's shared GTK terminal requires the Linux PTY runtime");
 
 use jterm_core::codex_conversation;
 mod agent_cli;
-mod artifact_uri;
 mod child_pipe;
 #[cfg(target_os = "linux")]
 use gtk4 as remote_gtk;
