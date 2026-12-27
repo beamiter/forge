@@ -140,30 +140,74 @@ enum Outcome {
 // Bound repeated substring scans when a long query is pasted into the entry.
 const MAX_HISTORY_TEXT_FILTERS: usize = 8;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryField {
+    Command,
+    DirectoryFragment,
+    ExactDirectory,
+    DirectoryTree,
+}
+
 struct HistoryLiteral<'a> {
+    field: HistoryField,
     text: &'a str,
     exclude: bool,
 }
 
 impl HistoryLiteral<'_> {
-    fn matches(&self, value: Option<&str>) -> bool {
+    fn matches(&self, row: &HistoryEntry) -> bool {
         // A missing cwd cannot satisfy a positive directory condition, but
         // it also provides no evidence for excluding the command.
-        value.is_some_and(|value| value.contains(self.text)) != self.exclude
+        let found = match self.field {
+            HistoryField::Command => row.command.contains(self.text),
+            HistoryField::DirectoryFragment => row
+                .cwd
+                .as_deref()
+                .is_some_and(|cwd| cwd.contains(self.text)),
+            HistoryField::ExactDirectory | HistoryField::DirectoryTree => {
+                row.cwd.as_deref().is_some_and(|cwd| {
+                    directory_matches(cwd, self.text, self.field == HistoryField::DirectoryTree)
+                })
+            }
+        };
+        found != self.exclude
     }
+}
+
+/// Compare the spelling recorded by the shell, which can be remote. Only
+/// drive-rooted and UNC paths treat backslashes as directory separators.
+fn directory_matches(cwd: &str, directory: &str, descendants: bool) -> bool {
+    fn windows_path(path: &str) -> bool {
+        matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+            || path.starts_with(r"\\")
+            || path.starts_with("//")
+    }
+    let windows = windows_path(directory);
+    if windows != windows_path(cwd) {
+        return false;
+    }
+    let separator = |ch: char| ch == '/' || (windows && ch == '\\');
+    let directory = directory.trim_end_matches(separator);
+    let cwd = cwd.trim_end_matches(separator);
+    let Some((prefix, rest)) = cwd.split_at_checked(directory.len()) else {
+        return false;
+    };
+    (rest.is_empty() || (descendants && rest.starts_with(separator)))
+        && (prefix == directory
+            || (windows && prefix.split(separator).eq(directory.split(separator))))
 }
 
 #[derive(Default)]
 struct HistoryFilter<'a> {
     outcome: Option<Outcome>,
-    directories: Vec<HistoryLiteral<'a>>,
-    commands: Vec<HistoryLiteral<'a>>,
+    literals: Vec<HistoryLiteral<'a>>,
 }
 
 impl<'a> HistoryFilter<'a> {
     fn add_literal(
         &mut self,
-        key: &str,
+        field: HistoryField,
+        exclude: bool,
         text: &'a str,
         value: &'a str,
         rest: &'a str,
@@ -185,28 +229,31 @@ impl<'a> HistoryFilter<'a> {
         } else {
             (value, rest)
         };
-        if self.directories.len() + self.commands.len() >= MAX_HISTORY_TEXT_FILTERS {
+        if self.literals.len() >= MAX_HISTORY_TEXT_FILTERS {
             return Err("Use at most 8 command and directory filters");
         }
-        let exclude = key.starts_with('-');
-        let literal = HistoryLiteral {
+        if part.trim().is_empty() {
+            return Err(match field {
+                HistoryField::Command => r#"Enter command text, e.g. cmd:"cargo test""#,
+                HistoryField::DirectoryFragment => "Enter a directory, e.g. cwd:/project",
+                HistoryField::ExactDirectory => "Enter an exact directory, e.g. dir:/project",
+                HistoryField::DirectoryTree => "Enter a directory tree, e.g. tree:/project",
+            });
+        }
+        if field != HistoryField::Command
+            && !exclude
+            && self
+                .literals
+                .iter()
+                .any(|term| term.field != HistoryField::Command && !term.exclude)
+        {
+            return Err("Use one positive directory filter (cwd:, dir: or tree:)");
+        }
+        self.literals.push(HistoryLiteral {
+            field,
             text: part,
             exclude,
-        };
-        if matches!(key, "cwd" | "目录" | "-cwd" | "-目录") {
-            if part.trim().is_empty() {
-                return Err("Enter a directory, e.g. cwd:/project");
-            }
-            if !exclude && self.directories.iter().any(|term| !term.exclude) {
-                return Err("Use one positive cwd: filter");
-            }
-            self.directories.push(literal);
-        } else {
-            if part.trim().is_empty() {
-                return Err(r#"Enter command text, e.g. cmd:"cargo test""#);
-            }
-            self.commands.push(literal);
-        }
+        });
         Ok(tail.trim_start())
     }
 
@@ -239,11 +286,17 @@ impl<'a> HistoryFilter<'a> {
                         .parse()
                         .map_err(|_| "Enter an exit code, e.g. exit:127")?,
                 ),
-                "cwd" | "目录" | "-cwd" | "-目录" | "cmd" | "命令" | "-cmd" | "-命令" => {
-                    text = filter.add_literal(key, text, value, rest)?;
+                _ => {
+                    let field = match key.strip_prefix('-').unwrap_or(key) {
+                        "cmd" | "命令" => HistoryField::Command,
+                        "cwd" | "目录" => HistoryField::DirectoryFragment,
+                        "dir" | "精确目录" => HistoryField::ExactDirectory,
+                        "tree" | "目录树" => HistoryField::DirectoryTree,
+                        _ => break,
+                    };
+                    text = filter.add_literal(field, key.starts_with('-'), text, value, rest)?;
                     continue;
                 }
-                _ => break,
             };
             if filter.outcome.replace(outcome).is_some() {
                 return Err("Use one status: or exit: filter");
@@ -264,15 +317,7 @@ impl<'a> HistoryFilter<'a> {
             Some(Outcome::Exit(code)) => row.exit_code == Some(code),
             Some(Outcome::Unknown) => row.exit_code.is_none(),
         };
-        status_matches
-            && self
-                .directories
-                .iter()
-                .all(|term| term.matches(row.cwd.as_deref()))
-            && self
-                .commands
-                .iter()
-                .all(|term| term.matches(Some(&row.command)))
+        status_matches && self.literals.iter().all(|term| term.matches(row))
     }
 }
 
@@ -1342,12 +1387,89 @@ mod tests {
     }
 
     #[test]
+    fn history_directory_scopes_match_whole_paths_and_compose_with_exclusions() {
+        let exact = format!("  cargo test --lib {}  ", "验".repeat(600));
+        let rows = [
+            (exact.as_str(), Some("/work/应用 tests/"), 101),
+            ("cargo src", Some("/work/应用 tests/src"), 0),
+            ("cargo tmp", Some("/work/应用 tests/tmp/build"), 101),
+            ("cargo similar", Some("/work/应用 tests-old"), 0),
+            ("cargo nested", Some("/other/work/应用 tests"), 0),
+            ("echo /work/应用 tests", None, 0),
+        ]
+        .map(|(cmd, cwd, code)| HistoryEntry::new(cmd, cwd, Some(code)).unwrap());
+        let selected = |query| {
+            let query = Query::parse(query, PaletteMode::History);
+            HistoryMatches::search(&query.text, &rows)
+                .page(&rows, 0, 100)
+                .into_iter()
+                .map(|row| row.accept)
+                .collect::<Vec<_>>()
+        };
+        let cmd = |i: usize| Accept::TypeCommand(rows[i].command().clone());
+        assert_eq!(selected(r#"@dir:"/work/应用 tests""#), [cmd(0)]);
+        assert_eq!(selected("精确目录：“/work/应用 tests/”"), [cmd(0)]);
+        assert_eq!(
+            selected(r#"tree:"/work/应用 tests/""#),
+            [cmd(0), cmd(1), cmd(2)]
+        );
+        assert_eq!(
+            selected("目录树：“/work/应用 tests” -精确目录：“/work/应用 tests” -目录树：“/work/应用 tests/tmp”"),
+            [cmd(1)]
+        );
+        assert_eq!(
+            selected(r#"@status:failed tree:/work -tree:"/work/应用 tests/tmp" cmd:cargo --lib"#),
+            [Accept::TypeCommand(exact.into())]
+        );
+        assert_eq!(selected(r#"-dir:"/work/应用 tests" -cwd:应用"#), [cmd(5)]);
+        assert_eq!(selected("-tree:/"), [cmd(5)]);
+        assert_eq!(selected(r#"cwd:"/work/应用 tests""#).len(), 5);
+    }
+
+    #[test]
+    fn history_directory_boundaries_are_lexical_and_platform_independent() {
+        for (cwd, directory, exact, tree) in [
+            ("/", "/", true, true),
+            ("/app", "/", false, true),
+            ("app", "/", false, false),
+            ("/app/", "/app", true, true),
+            ("/app/lib", "/app/", false, true),
+            ("/apple", "/app", false, false),
+            ("/App", "/app", false, false),
+            ("/应用", "/ab", false, false),
+            (r"/app\lib", "/app", false, false),
+            (r"C:\app\", "C:/app", true, true),
+            (r"C:\app\lib", "C:/app/", false, true),
+            (r"C:\apple", r"C:\app", false, false),
+            (r"C:\app", "C:/", false, true),
+            (r"D:\app", "C:/", false, false),
+            (r"C:app", "C:/", false, false),
+            (r"\\host\share\lib", "//host/share", false, true),
+            (r"\\host\share2", "//host/share", false, false),
+        ] {
+            assert_eq!(
+                directory_matches(cwd, directory, false),
+                exact,
+                "{cwd} {directory}"
+            );
+            assert_eq!(
+                directory_matches(cwd, directory, true),
+                tree,
+                "{cwd} {directory}"
+            );
+        }
+    }
+
+    #[test]
     fn history_literals_are_bounded_and_end_at_the_first_free_token() {
         let repeated = "cmd:ok ".repeat(MAX_HISTORY_TEXT_FILTERS);
         assert!(HistoryFilter::parse(&repeated).is_ok());
         assert!(HistoryFilter::parse(&format!("{repeated}-cwd:tmp")).is_err());
+        assert!(HistoryFilter::parse(&format!("{repeated}-tree:/tmp")).is_err());
         for (text, remaining) in [
             ("cmd:ok -- -cmd:fail", "-cmd:fail"),
+            ("-- dir:/app", "dir:/app"),
+            ("echo tree:/app", "echo tree:/app"),
             ("-- cmd:ok", "cmd:ok"),
             ("git -cmd:fail", "git -cmd:fail"),
             ("-命令：失败 部署   目录：项目", "部署   目录：项目"),
@@ -1405,6 +1527,12 @@ mod tests {
             "@exit:not-a-code",
             "@status:ok exit:1",
             "@cwd:a cwd:b",
+            "@tree:/work dir:/work",
+            "@精确目录：/tmp cwd:/tmp",
+            "@dir:",
+            "@-tree:",
+            "@-精确目录：“ ”",
+            "@目录树：“未闭合",
             "@cwd:\"unclosed",
             "@cwd:\"a\"b",
             "@exit:2147483648",
@@ -1439,6 +1567,12 @@ mod tests {
         );
         assert_eq!(results.len(), 1);
         assert!(results[0].sublabel.as_ref().unwrap().ends_with('…'));
+        assert_eq!(
+            HistoryMatches::search(&format!("dir:{long}"), &history).len(),
+            1
+        );
+        assert_eq!(HistoryMatches::search("tree:/", &history).len(), 1);
+        assert_eq!(HistoryMatches::search("-tree:/", &history).len(), 3);
     }
 
     #[test]

@@ -499,7 +499,7 @@ fn palette_title(mode: PaletteMode) -> &'static str {
 
 fn palette_placeholder(mode: PaletteMode) -> &'static str {
     match mode {
-        PaletteMode::History => r#"Filter history · cmd:"cargo test" · -cwd:/tmp"#,
+        PaletteMode::History => r#"Filter history · cmd:"cargo test" · tree:/project"#,
         PaletteMode::Workflows => "Filter workflows · > actions · @ history · ? ask AI",
         _ => "Search all · > actions · @ history · : workflows · ? ask AI",
     }
@@ -1139,8 +1139,9 @@ impl UiState {
         filter.set_tooltip_text(Some(
             concat!(
                 "History (@) · status:ok / failed / interrupted / unknown or exit:127\n",
-                r#"Match exact text with cmd:"cargo test" or cwd:/project. Exclude with -cmd: or -cwd:."#,
-                "\nExample: @status:failed cmd:cargo -cmd:fmt -cwd:/tmp",
+                r#"Use cmd:"cargo test" for command text or cwd:project for part of a directory."#,
+                "\nUse dir:/project for that directory alone or tree:/project to include subdirectories.",
+                "\nExclude matches with a minus sign, e.g. @tree:/project -tree:/project/tmp cmd:cargo",
             ),
         ));
         filter.update_property(&[gtk4::accessible::Property::Label("Search commands")]);
