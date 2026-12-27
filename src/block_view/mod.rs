@@ -2401,14 +2401,6 @@ impl BookmarkState {
         }
     }
 
-    fn remove(&mut self, id: u64) -> bool {
-        let removed = self.ids.remove(&id);
-        if removed {
-            self.bump_revision();
-        }
-        removed
-    }
-
     fn remove_all(&mut self, ids: impl IntoIterator<Item = u64>) -> usize {
         let mut removed = 0usize;
         for id in ids {
@@ -2491,24 +2483,43 @@ struct DeletedBlock {
 }
 
 impl DeletedBlock {
-    fn capture(blocks: &VecDeque<BlockData>, ids: &[u64]) -> Vec<Self> {
-        blocks
-            .iter()
-            .enumerate()
-            .filter(|(_, block)| ids.contains(&block.id))
-            .map(|(index, block)| Self {
-                previous_id: index.checked_sub(1).map(|i| blocks[i].id),
-                block: block.clone(),
-            })
-            .collect()
+    /// Rotate through the original deque once. Moving the records into Undo
+    /// avoids cloning their output, even for a full-document selection.
+    fn take(blocks: &mut VecDeque<BlockData>, ids: &HashSet<u64>) -> Vec<Self> {
+        let mut removed = Vec::with_capacity(ids.len());
+        let mut previous = None;
+        for _ in 0..blocks.len() {
+            let block = blocks
+                .pop_front()
+                .expect("one pass over the original records");
+            let previous_id = previous.replace(block.id);
+            if ids.contains(&block.id) {
+                removed.push(Self { previous_id, block });
+            } else {
+                blocks.push_back(block);
+            }
+        }
+        removed
     }
 
-    /// Retention only evicts a prefix. If several predecessors have gone,
-    /// their cards still return in order before the surviving document.
-    fn position(&self, mut live_ids: impl Iterator<Item = u64>, after_restored: usize) -> usize {
-        self.previous_id
-            .and_then(|id| live_ids.position(|current| current == id))
-            .map_or(after_restored, |index| index + 1)
+    /// Each gap counts surviving cards before a restored card. A deleted
+    /// neighbor shares the preceding gap, as does a retired predecessor
+    /// because retention only ever evicts a prefix.
+    fn restore_gaps(deleted: &[Self], live_ids: impl Iterator<Item = u64>) -> Vec<usize> {
+        let gaps: std::collections::HashMap<_, _> = live_ids
+            .enumerate()
+            .map(|(index, id)| (id, index + 1))
+            .collect();
+        let mut gap = 0;
+        deleted
+            .iter()
+            .map(|deleted| {
+                if let Some(&position) = deleted.previous_id.and_then(|id| gaps.get(&id)) {
+                    gap = position;
+                }
+                gap
+            })
+            .collect()
     }
 
     fn anchor_prefix(&mut self, newest_loaded: u64, live: &VecDeque<BlockData>) {
@@ -2519,6 +2530,25 @@ impl DeletedBlock {
             self.previous_id = Some(newest_loaded);
         }
     }
+}
+
+/// Apply the same insertion plan to the widget and history collections
+/// without repeatedly shifting the suffix for each restored card.
+fn merge_deleted<T>(
+    mut live: impl ExactSizeIterator<Item = T>,
+    restored: Vec<T>,
+    gaps: &[usize],
+) -> Vec<T> {
+    debug_assert_eq!(restored.len(), gaps.len());
+    let mut merged = Vec::with_capacity(live.len() + restored.len());
+    let mut consumed = 0;
+    for (card, &gap) in restored.into_iter().zip(gaps) {
+        merged.extend(live.by_ref().take(gap - consumed));
+        merged.push(card);
+        consumed = gap;
+    }
+    merged.extend(live);
+    merged
 }
 
 /// Clear restores a prefix. Delete can restore several disjoint ranges.
@@ -4041,22 +4071,16 @@ fn delete_finished_blocks(
     #[cfg(any(test, forge_legacy_renderer))] active_vte: Option<&Terminal>,
     refs: BlockRemovalRefs<'_>,
 ) -> Option<u64> {
-    // Capture the original order before removing any selected neighbors.
-    let removed = DeletedBlock::capture(&block_data.borrow(), ids);
-    let mut next_selection = None;
-    for id in ids {
-        next_selection = remove_finished_block(
-            *id,
-            finished_blocks,
-            block_data,
-            block_list,
-            find_state,
-            #[cfg(any(test, forge_legacy_renderer))]
-            active_vte,
-            refs,
-        )
-        .or(next_selection);
-    }
+    let (next_selection, removed) = remove_finished_blocks(
+        ids,
+        finished_blocks,
+        block_data,
+        block_list,
+        find_state,
+        #[cfg(any(test, forge_legacy_renderer))]
+        active_vte,
+        refs,
+    );
     if !removed.is_empty() {
         *removed_blocks.borrow_mut() = Some(RemovedBlocks::Deleted(removed));
     }
@@ -4187,78 +4211,96 @@ fn evict_finished_block_prefix(
     evicted_count
 }
 
-/// Remove one block and all of its parallel state. Keeping the GTK widgets,
-/// serializable history, selection, and bookmarks in lockstep prevents deleted
-/// blocks from reappearing in history/search or leaving stale keyboard targets.
-/// Returns the nearest surviving block so repeated Delete presses can keep going.
-fn remove_finished_block(
-    block_id: u64,
+/// Compact the cards and their index-based visibility in one pass. The
+/// last removed position is measured in the surviving document, so Delete
+/// can select the next visible card even after a disjoint selection.
+fn extract_selected_cards<T>(
+    cards: &mut Vec<T>,
+    visible: &mut HashSet<usize>,
+    selected: impl Fn(&T) -> bool,
+) -> (Vec<T>, usize) {
+    let mut shifted = HashSet::with_capacity(visible.len());
+    let mut old_index = 0;
+    let mut kept = 0;
+    let mut last_gap = 0;
+    let removed = cards
+        .extract_if(.., |card| {
+            let remove = selected(card);
+            if remove {
+                last_gap = kept;
+            } else {
+                if visible.contains(&old_index) {
+                    shifted.insert(kept);
+                }
+                kept += 1;
+            }
+            old_index += 1;
+            remove
+        })
+        .collect();
+    *visible = shifted;
+    (removed, last_gap)
+}
+
+fn remove_finished_blocks(
+    ids: &[u64],
     finished_blocks: &Rc<RefCell<Vec<FinishedBlock>>>,
     block_data: &Rc<RefCell<VecDeque<BlockData>>>,
     block_list: &gtk4::Box,
     find_state: &Rc<RefCell<FindState>>,
     #[cfg(any(test, forge_legacy_renderer))] active_vte: Option<&Terminal>,
     refs: BlockRemovalRefs<'_>,
-) -> Option<u64> {
-    if !finished_blocks
-        .borrow()
-        .iter()
-        .any(|block| block.id == block_id)
+) -> (Option<u64>, Vec<DeletedBlock>) {
+    let requested: HashSet<_> = ids.iter().copied().collect();
+    if requested.is_empty()
+        || !finished_blocks
+            .borrow()
+            .iter()
+            .any(|card| requested.contains(&card.id))
     {
-        return None;
+        return (None, Vec::new());
     }
-    // Clear while every highlighted VTE is still reachable. The helper drops
-    // its block-list borrow before calling GTK, so re-entrant signals cannot
-    // collide with the mutation below.
+    // Clear once while every highlighted surface is still reachable.
     find::clear_find_state(
         find_state.as_ref(),
         #[cfg(any(test, forge_legacy_renderer))]
         active_vte,
     );
-    let removed = {
-        let mut finished = finished_blocks.borrow_mut();
-        finished
-            .iter()
-            .position(|b| b.id == block_id)
-            .map(|pos| (pos, finished.remove(pos)))
-    };
-    let (removed_pos, block) = removed?;
-
-    block_list.remove(block.widget());
-    mutate_block_data_and_redraw(block_data, refs.failure_marker_redraw, |blocks| {
-        blocks.retain(|block| block.id != block_id);
-    });
-    refs.bookmarks.borrow_mut().remove(block_id);
-    // Virtual-scroll visibility is index-based, so shift every surviving index
-    // above the removed position down by one.
-    let mut visible = refs.visible_indices.borrow_mut();
-    let shifted = visible
-        .iter()
-        .filter_map(|&i| {
-            if i == removed_pos {
-                None
-            } else if i > removed_pos {
-                Some(i - 1)
-            } else {
-                Some(i)
-            }
-        })
-        .collect();
-    *visible = shifted;
-    let finished = finished_blocks.borrow();
-    remove_finished_block_from_selection(
-        &finished,
+    let (removed, last_gap) = extract_selected_cards(
+        &mut finished_blocks.borrow_mut(),
+        &mut refs.visible_indices.borrow_mut(),
+        |card| requested.contains(&card.id),
+    );
+    if removed.is_empty() {
+        return (None, Vec::new());
+    }
+    let removed_ids: Vec<_> = removed.iter().map(|card| card.id).collect();
+    let actual: HashSet<_> = removed_ids.iter().copied().collect();
+    let records = DeletedBlock::take(&mut block_data.borrow_mut(), &actual);
+    refs.bookmarks
+        .borrow_mut()
+        .remove_all(removed_ids.iter().copied());
+    remove_finished_blocks_from_selection(
+        &finished_blocks.borrow(),
         refs.selection.ids,
         refs.selection.active,
         refs.selection.anchor,
-        block_id,
+        &removed_ids,
     );
-    visible_neighbor_after_removal(
+    // Unmapping and redraw may run GTK callbacks. All parallel collections
+    // are coherent and no mutable borrow is held at either boundary.
+    for card in removed {
+        block_list.remove(card.widget());
+    }
+    (refs.failure_marker_redraw)();
+    let finished = finished_blocks.borrow();
+    let next = visible_neighbor_after_removal(
         finished
             .iter()
             .map(|block| (block.id, block.is_filtered_out())),
-        removed_pos,
-    )
+        last_gap,
+    );
+    (next, records)
 }
 
 /// Whether a press at (`x`, `y`) in `card`'s coordinates lands on a button
@@ -21683,8 +21725,8 @@ impl TermView {
         }
     }
 
-    /// Restore in document order so each deleted neighbor is available as
-    /// an anchor before restoring the following card.
+    /// Place each restored group before its next live sibling, then merge
+    /// both backing collections once using the same gaps.
     fn restore_deleted_blocks(&self, restored: Vec<DeletedBlock>) -> usize {
         if restored.is_empty() || !self.supports_block_mutation() {
             return 0;
@@ -21694,23 +21736,21 @@ impl TermView {
         self.clear_find();
         let fallback_cols = self.active.borrow().grid_cols() as i64;
         let restored_len = restored.len();
+        let gaps = DeletedBlock::restore_gaps(
+            &restored,
+            self.finished_blocks.borrow().iter().map(|card| card.id),
+        );
+        let mut cards = Vec::with_capacity(restored_len);
+        let mut data = Vec::with_capacity(restored_len);
         {
             let config = self.config.borrow();
-            let mut after_restored = 0;
-            for deleted in restored {
-                let position = deleted.position(
-                    self.finished_blocks.borrow().iter().map(|card| card.id),
-                    after_restored,
-                );
-                after_restored = position + 1;
+            for (deleted, &gap) in restored.into_iter().zip(&gaps) {
                 let mut block = deleted.block;
                 let finished = self.rebuild_retained_card(&mut block, &config, fallback_cols);
-                // The card that will follow this one, or the live block when
-                // every mounted card is older.
                 let sibling = self
                     .finished_blocks
                     .borrow()
-                    .get(position)
+                    .get(gap)
                     .map(|card| card.widget().clone().upcast::<gtk4::Widget>())
                     .unwrap_or_else(|| {
                         self.active
@@ -21722,14 +21762,19 @@ impl TermView {
                 finished
                     .widget()
                     .insert_before(&self.block_list, Some(&sibling));
-                self.finished_blocks.borrow_mut().insert(position, finished);
-                mutate_block_data_and_redraw(
-                    &self.block_data,
-                    self.failure_marker_redraw.as_ref(),
-                    |blocks| blocks.insert(position, block),
-                );
+                cards.push(finished);
+                data.push(block);
             }
         }
+        {
+            let mut finished = self.finished_blocks.borrow_mut();
+            *finished = merge_deleted(finished.drain(..), cards, &gaps);
+        }
+        mutate_block_data_and_redraw(
+            &self.block_data,
+            self.failure_marker_redraw.as_ref(),
+            |blocks| *blocks = merge_deleted(blocks.drain(..), data, &gaps).into(),
+        );
 
         // Restoring can push the pane back over its budget; evict from the
         // oldest end exactly as a new block would.
@@ -22672,8 +22717,8 @@ impl TermView {
 
     /// Delete a block by ID while keeping every parallel block-mode state in sync.
     pub fn delete_block_by_id(&self, block_id: u64) {
-        let _ = remove_finished_block(
-            block_id,
+        let _ = remove_finished_blocks(
+            &[block_id],
             &self.finished_blocks,
             &self.block_data,
             &self.block_list,
@@ -24379,18 +24424,62 @@ mod tests {
                 })
                 .collect::<VecDeque<_>>()
         };
-        let mut removed = super::DeletedBlock::capture(&document(before), selected);
+        let mut removed =
+            super::DeletedBlock::take(&mut document(before), &selected.iter().copied().collect());
         if let Some(&last) = prefix.last() {
             removed[0].anchor_prefix(last, &document(live));
         }
-        let mut ids = [prefix, live].concat();
-        let mut after_restored = 0;
-        for deleted in removed {
-            let index = deleted.position(ids.iter().copied(), after_restored);
-            ids.insert(index, deleted.block.id);
-            after_restored = index + 1;
-        }
-        ids
+        let ids = [prefix, live].concat();
+        let gaps = super::DeletedBlock::restore_gaps(&removed, ids.iter().copied());
+        super::merge_deleted(
+            ids.into_iter(),
+            removed.into_iter().map(|d| d.block.id).collect(),
+            &gaps,
+        )
+    }
+
+    #[test]
+    fn batch_delete_remaps_visibility_and_skips_hidden_neighbors() {
+        let mut cards = vec![10, 20, 30, 40, 50, 60, 70];
+        let mut visible = std::collections::HashSet::from([0, 1, 2, 4, 6]);
+        let (removed, gap) =
+            super::extract_selected_cards(&mut cards, &mut visible, |id| [20, 40, 50].contains(id));
+        assert_eq!(removed, [20, 40, 50]);
+        assert_eq!(cards, [10, 30, 60, 70]);
+        assert_eq!(visible, std::collections::HashSet::from([0, 1, 3]));
+        assert_eq!(gap, 2);
+        assert_eq!(
+            super::visible_neighbor_after_removal(cards.into_iter().map(|id| (id, id == 60)), gap),
+            Some(70)
+        );
+    }
+
+    #[test]
+    fn batch_delete_moves_output_and_remerges_large_disjoint_ranges() {
+        let mut records = (0..4096)
+            .map(|index| BlockData {
+                id: index ^ 1024,
+                output: format!("line {index}"),
+                ..block_with_height(20)
+            })
+            .collect::<VecDeque<_>>();
+        let before: Vec<_> = records.iter().map(|b| (b.id, b.output.as_ptr())).collect();
+        let ids = records
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 3 != 1)
+            .map(|(_, b)| b.id)
+            .collect();
+        let removed = super::DeletedBlock::take(&mut records, &ids);
+        assert_eq!(records.len(), 1365);
+        let gaps = super::DeletedBlock::restore_gaps(&removed, records.iter().map(|b| b.id));
+        let restored = super::merge_deleted(
+            records.into_iter(),
+            removed.into_iter().map(|d| d.block).collect(),
+            &gaps,
+        );
+        let actual: Vec<_> = restored.iter().map(|b| (b.id, b.output.as_ptr())).collect();
+        assert_eq!(actual, before);
     }
 
     #[test]
@@ -29812,7 +29901,7 @@ mod tests {
 
         assert!(bookmarks.toggle(7));
         assert_eq!(bookmarks.revision(), 1);
-        assert!(!bookmarks.remove(99));
+        assert_eq!(bookmarks.remove_all([99]), 0);
         assert_eq!(
             bookmarks.revision(),
             1,
