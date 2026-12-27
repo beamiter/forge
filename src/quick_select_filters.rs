@@ -144,15 +144,14 @@ pub(super) fn menu(query: &gtk::Entry, input: &FindInput) -> gtk::MenuButton {
     menu
 }
 
-pub(super) fn mark_menu(query: &gtk::Entry, results: &Rc<Results>) -> gtk::MenuButton {
-    let menu = gtk::MenuButton::builder()
-        .icon_name("pan-down-symbolic")
-        .tooltip_text("More mark actions")
-        .build();
+pub(super) fn install_mark_menu(query: &gtk::Entry, results: &Rc<Results>) {
+    let menu = &results.mark_menu;
+    menu.set_icon_name("pan-down-symbolic");
+    menu.set_tooltip_text(Some("More mark actions"));
     menu.update_property(&[gtk::accessible::Property::Label("More mark actions")]);
-    let popup = popup_for(&menu, query);
+    let popup = popup_for(menu, query);
     let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let action = |name: &str, shortcut: &str, update: fn(&mut QuickSelect)| {
+    let action = |name: &str, shortcut: &str, update: fn(&Rc<Results>)| {
         let button = item(name, &shortcut.replace("Control", "Ctrl"), false);
         button.update_property(&[
             gtk::accessible::Property::Label(name),
@@ -161,28 +160,33 @@ pub(super) fn mark_menu(query: &gtk::Entry, results: &Rc<Results>) -> gtk::MenuB
         let weak_results = Rc::downgrade(results);
         on_choice(&button, &popup, query, &results.input, move |_| {
             if let Some(results) = weak_results.upgrade() {
-                results.update_marks(update);
+                update(&results);
             }
         });
         items.append(&button);
         button
     };
-    action(
-        "Invert matches",
-        "Control+Shift+F2",
-        QuickSelect::invert_matches,
-    );
-    let unmark = action("Unmark matches", "Control+F2", QuickSelect::unmark_matches);
-    // Hidden marks belong to the separate Clear all marks action.
+    let invert = action("Invert matches", "Control+Shift+F2", |results| {
+        results.update_marks(QuickSelect::invert_matches)
+    });
+    let unmark = action("Unmark matches", "Control+F2", |results| {
+        results.update_marks(QuickSelect::unmark_matches)
+    });
+    let show = action("Show marked", "F3", Results::toggle_review);
+    let back = action("Back to filter", "F3", Results::toggle_review);
     popup.connect_show({
         let results = Rc::downgrade(results);
         move |_| {
             if let Some(results) = results.upgrade() {
                 let snapshot = results.snapshot.borrow();
+                let reviewing = results.return_row.get().is_some();
+                show.set_visible(!reviewing);
+                show.set_sensitive(snapshot.marked_len() != 0 && snapshot.filter_error().is_none());
+                back.set_visible(reviewing);
+                invert.set_sensitive(snapshot.len() != 0);
                 unmark.set_sensitive(snapshot.marked_len() != 0 && snapshot.batch_len() != 0);
             }
         }
     });
     popup.set_child(Some(&items));
-    menu
 }

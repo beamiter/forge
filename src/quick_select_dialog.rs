@@ -351,6 +351,9 @@ struct Results {
     all: gtk::Button,
     json: gtk::Button,
     clear: gtk::Button,
+    mark_menu: gtk::MenuButton,
+    // The entry retains the original filter and caret during review.
+    return_row: Cell<Option<i32>>,
 }
 
 impl Results {
@@ -360,6 +363,8 @@ impl Results {
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
         self.loading.set(true);
+        self.return_row.set(None);
+        self.mark_menu.set_sensitive(false);
         *self.snapshot.borrow_mut() = QuickSelect::new();
         for result in self.rows.take() {
             self.list.remove(&result.row);
@@ -517,9 +522,44 @@ impl Results {
         if self.loading.get() {
             return;
         }
-        let rows = self.rows.borrow();
+        self.return_row.set(None);
         self.snapshot.borrow_mut().filter(text);
+        self.display_at(0);
+    }
+
+    fn toggle_review(self: &Rc<Self>) {
+        if self.loading.get() || self.input.resume_preedit() {
+            return;
+        }
+        let Some(query) = self.query.upgrade() else {
+            return;
+        };
+        if let Some(row) = self.return_row.take() {
+            self.snapshot.borrow_mut().filter(&query.text());
+            self.display_at(row);
+        } else {
+            let snapshot = self.snapshot.borrow();
+            if snapshot.marked_len() == 0 || snapshot.filter_error().is_some() {
+                return;
+            }
+            let row = self.list.selected_row().map_or(0, |row| row.index());
+            self.return_row.set(Some(row));
+            let start = if snapshot.is_marked(row as usize) {
+                row
+            } else {
+                0
+            };
+            drop(snapshot);
+            self.snapshot.borrow_mut().filter_marked();
+            self.display_at(start);
+        }
+        query.grab_focus_without_selecting();
+    }
+
+    fn display_at(self: &Rc<Self>, preferred: i32) {
+        let rows = self.rows.borrow();
         let snapshot = self.snapshot.borrow();
+        let mut selected = None;
         let mut visible = snapshot.results().enumerate().peekable();
         for (id, result) in rows.iter().enumerate() {
             let ResultRow {
@@ -537,13 +577,18 @@ impl Results {
                 if last_slot.replace(slot) != slot {
                     hint.set_text(&item.hint(pos));
                 }
-                if pos == 0 {
-                    self.list.select_row(Some(row));
+                // After unmarking a row in review, prefer the next one.
+                if selected.is_none_or(|index| index < preferred) {
+                    selected = Some(id as i32);
                 }
             }
         }
+        self.list
+            .select_row(selected.map(|index| &rows[index as usize].row));
         self.empty
-            .set_text(if let Some(hint) = snapshot.filter_hint() {
+            .set_text(if self.return_row.get().is_some() {
+                "No marks left. Press F3 to return to your filter."
+            } else if let Some(hint) = snapshot.filter_hint() {
                 hint
             } else if rows.is_empty() && snapshot.is_limited() {
                 "No copyable values. Hidden or incomplete lines are skipped. Try bringing the full line below the top row and reopening Quick Select."
@@ -553,13 +598,15 @@ impl Results {
                 "No matches. Try a shorter filter."
             });
         self.update_actions();
-        self.scroll.vadjustment().set_value(0.0);
+        if preferred == 0 {
+            self.scroll.vadjustment().set_value(0.0);
+        }
         self.reveal_after_layout();
     }
 
     fn update_batch_label(&self) {
         let compact = self.footer.orientation() == gtk::Orientation::Vertical;
-        let marked = self.snapshot.borrow().marked_len() != 0;
+        let marked = self.return_row.get().is_some() || self.snapshot.borrow().marked_len() != 0;
         let label = match (compact, marked) {
             (true, true) => "Marked",
             (true, false) => "Copy all",
@@ -573,8 +620,26 @@ impl Results {
 
     fn update_actions(&self) {
         let snapshot = self.snapshot.borrow();
-        self.status.set_text(&snapshot.status());
+        let reviewing = self.return_row.get().is_some();
+        if reviewing {
+            let limited = if snapshot.is_limited() {
+                " · Limited snapshot"
+            } else {
+                ""
+            };
+            self.status.set_text(&format!(
+                "Showing {} marked · F3 to return{limited}",
+                snapshot.len()
+            ));
+        } else {
+            self.status.set_text(&snapshot.status());
+        }
         self.copy.set_sensitive(snapshot.len() != 0);
+        self.mark_menu.set_sensitive(
+            reviewing
+                || snapshot.len() != 0
+                || (snapshot.marked_len() != 0 && snapshot.filter_error().is_none()),
+        );
         let can_copy = snapshot.batch_len() != 0;
         self.all.set_sensitive(can_copy);
         self.json.set_sensitive(can_copy);
@@ -591,7 +656,7 @@ impl Results {
         self.update_batch_label();
     }
 
-    fn mark_changed(&self, index: usize, button: &gtk::CheckButton) {
+    fn mark_changed(self: &Rc<Self>, index: usize, button: &gtk::CheckButton) {
         let marked = button.is_active();
         // Clearing or reverting a mark also emits toggled.
         if self.snapshot.borrow().is_marked(index) == marked {
@@ -602,6 +667,11 @@ impl Results {
         }
         if self.snapshot.borrow().is_marked(index) != marked {
             button.set_active(!marked);
+            return;
+        }
+        if self.return_row.get().is_some() {
+            self.snapshot.borrow_mut().filter_marked();
+            self.display_at(index as i32);
             return;
         }
         // The count can wrap and resize the viewport. Keep the clicked
@@ -619,7 +689,7 @@ impl Results {
         }
     }
 
-    fn update_marks(&self, update: fn(&mut QuickSelect)) {
+    fn update_marks(self: &Rc<Self>, update: fn(&mut QuickSelect)) {
         if self.input.resume_preedit() {
             return;
         }
@@ -630,7 +700,14 @@ impl Results {
         for (index, result) in self.rows.borrow().iter().enumerate() {
             result.mark.set_active(snapshot.is_marked(index));
         }
-        self.update_actions();
+        drop(snapshot);
+        if self.return_row.get().is_some() {
+            let row = self.list.selected_row().map_or(0, |row| row.index());
+            self.snapshot.borrow_mut().filter_marked();
+            self.display_at(row);
+        } else {
+            self.update_actions();
+        }
     }
 }
 
@@ -739,7 +816,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     body.append(&footer);
     // Keep each shortcut and its description on the same line.
     let help = gtk::Label::builder()
-        .label("F1 Filters   F2 Mark matches   F5 Refresh   ↑ ↓ Navigate   Insert Mark   Enter Copy   Alt+1–\u{2060}9 Copy   Ctrl+Enter Batch copy   Shift+Enter JSON   Esc Cancel")
+        .label("F1 Filters   F2 Mark matches   F3 Review marks   F5 Refresh   ↑ ↓ Navigate   Insert Mark   Enter Copy   Alt+1–\u{2060}9 Copy   Ctrl+Enter Batch copy   Shift+Enter JSON   Esc Cancel")
         .wrap(true)
         .build();
     help.add_css_class("caption");
@@ -769,6 +846,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     clear.update_property(&[gtk::accessible::Property::Label("Clear all marks")]);
     header.pack_start(&clear);
     let snapshot = Rc::new(RefCell::new(QuickSelect::new()));
+    let mark_menu = gtk::MenuButton::new();
     let results = Rc::new(Results {
         snapshot: snapshot.clone(),
         input: find_input.clone(),
@@ -786,13 +864,15 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         all: all.clone(),
         json: json.clone(),
         clear: clear.clone(),
+        mark_menu: mark_menu.clone(),
+        return_row: Cell::new(None),
     });
-    let mark_menu = filters::mark_menu(&query, &results);
+    filters::install_mark_menu(&query, &results);
     let mark_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     mark_group.add_css_class("linked");
     mark_group.append(&mark_matches);
     mark_group.append(&mark_menu);
-    copy.bind_property("sensitive", &mark_group, "sensitive")
+    copy.bind_property("sensitive", &mark_matches, "sensitive")
         .sync_create()
         .build();
     header.pack_end(&mark_group);
@@ -928,7 +1008,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     let weak_filters = filters.downgrade();
     let weak_mark_menu = mark_menu.downgrade();
     // Releasing modifiers while holding F2 must not trigger another action.
-    let held = Rc::new([Key::F2, Key::F5, Key::Insert].map(|key| (key, Cell::new(false))));
+    let held = Rc::new([Key::F2, Key::F3, Key::F5, Key::Insert].map(|key| (key, Cell::new(false))));
     let track = move |key: Key, pressed: bool| {
         held.iter()
             .find(|(tracked, _)| *tracked == key)
@@ -1001,6 +1081,10 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             };
             if !repeat {
                 results.update_marks(update);
+            }
+        } else if key == Key::F3 && mods.is_empty() {
+            if !repeat {
+                results.toggle_review();
             }
         } else if key == Key::F5 && mods.is_empty() {
             if !repeat {

@@ -1104,13 +1104,13 @@ os.read(0, 1)
         middle = 'https://api.example.org:443/intermediate'
         health = 'https://Api.Example.org:443/health'
 
-        def choices():
+        def choices(expected=(ready, middle, health)):
             visible = [(node.get_name().removeprefix('Mark '), node)
                        for node in application_nodes(process.pid)
                        if node.get_role() == Atspi.Role.CHECK_BOX
                        and node.get_state_set().contains(Atspi.StateType.SHOWING)
                        and node.get_name().startswith('Mark ')]
-            if [value for value, _ in visible] == [ready, middle, health]:
+            if tuple(value for value, _ in visible) == expected:
                 return dict(visible)
 
         rows = wait_for('only the three HTTPS URLs with the exact host and explicit port', choices)
@@ -1138,6 +1138,17 @@ os.read(0, 1)
         wait_for('Shift+F2 clears the batch once', lambda: not marked())
         xdotool('key', '--clearmodifiers', 'Insert')
         wait_for('Insert marks just the first result', lambda: marked() == [ready])
+        # Emptying review in bulk must not fall back to the underlying
+        # three matches, even for keyboard actions that bypass the buttons.
+        xdotool('key', '--clearmodifiers', 'F3')
+        wait_for('review of one URL', lambda: choices((ready,)))
+        xdotool('key', '--clearmodifiers', 'ctrl+F2')
+        wait_for('empty review', lambda: first_named(process.pid, 'No marks left. Press F3 to return to your filter.'))
+        xdotool('key', '--clearmodifiers', 'ctrl+Return', 'shift+Return', 'alt+1', 'F3')
+        rows = wait_for('still open with the original matches', choices)
+        assert not marked()
+        xdotool('key', '--clearmodifiers', 'Insert')
+        wait_for('first row selected again after review', lambda: marked() == [ready])
         bounds = rows[health].get_component_iface().get_extents(Atspi.CoordType.WINDOW)
         # GTK may omit the dialog's inner padding from the AT-SPI origin.
         # Aim inside the lower-right quadrant of the checkbox.
@@ -1175,6 +1186,15 @@ os.read(0, 1)
         assert unmark.do_action(0)
         wait_for('menu unmarks the visible URL', lambda:
                  focused(field) and not rows[middle].get_state_set().contains(Atspi.StateType.CHECKED))
+        # A physical hold must not toggle review back off. All and only the
+        # marks are now visible, even though the entry still names the middle row.
+        xdotool('keydown', 'F3', 'sleep', '1.3', 'keyup', 'F3')
+        wait_for('review reveals both hidden marks', lambda: choices((ready, health)))
+        assert accessible_text(focused(field)) == url_query + ' intermediate'
+        open_mark_actions()
+        back = wait_for('return to the saved filter', lambda: first_named(process.pid, 'Back to filter'))
+        assert back.do_action(0)
+        wait_for('original result after review', lambda: focused(field) and choices((middle,)))
         # With the remaining marks hidden neither shortcut may copy or close.
         xdotool('key', '--clearmodifiers', 'ctrl+Return', 'shift+Return', 'ctrl+a')
         type_query(url_query)

@@ -305,6 +305,57 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(copy.is_sensitive());
     assert!(!all.is_sensitive() && !json.is_sensitive());
     assert!(status.text().contains("0/2 marked"));
+    // Review bypasses a valid filter without erasing its selection or
+    // caret. A second F3 restores the same grid row and hidden-only batch.
+    press(Key::Page_Down, ModifierType::empty());
+    query.select_region(2, 6);
+    press(Key::F3, ModifierType::empty());
+    assert_eq!(query.text(), "source:grid");
+    assert!(status.text().starts_with("Showing 2 marked"));
+    assert!(status.text().contains("Limited snapshot"));
+    assert!(all.is_sensitive() && json.is_sensitive());
+    assert_visible(40);
+    press(Key::Down, ModifierType::empty());
+    assert_visible(42);
+    press(Key::F3, ModifierType::empty());
+    assert_visible(8);
+    assert_eq!(query.selection_bounds(), Some((2, 6)));
+    assert!(status.text().contains("0/2 marked"));
+    assert!(!all.is_sensitive() && !json.is_sensitive());
+
+    query.set_text("-port:443-");
+    press(Key::F3, ModifierType::empty());
+    assert!(!marks.is_sensitive() && !copy.is_sensitive());
+    assert!(status.text().starts_with("Invalid port"));
+    query.set_text("no-such-result");
+    assert!(marks.is_sensitive() && !mark_matches.is_sensitive());
+    open_marks();
+    assert!(!mark_action("Invert matches").is_sensitive());
+    mark_action("Show marked").emit_clicked();
+    back_from_marks();
+    assert_visible(40);
+    press(Key::Insert, ModifierType::empty());
+    assert_visible(42);
+    assert!(status.text().starts_with("Showing 1 marked"));
+    press(Key::Insert, ModifierType::empty());
+    assert!(!copy.is_sensitive() && !all.is_sensitive() && !json.is_sensitive());
+    assert!(empty.text().starts_with("No marks left."));
+    press(Key::Return, ModifierType::CONTROL_MASK);
+    press(Key::Return, ModifierType::SHIFT_MASK);
+    assert!(owns_keyboard(&window));
+    open_marks();
+    mark_action("Back to filter").emit_clicked();
+    back_from_marks();
+    assert_eq!(query.text(), "no-such-result");
+    assert!(!marks.is_sensitive());
+
+    query.set_text("source:history");
+    mark(40).set_active(true);
+    mark(42).set_active(true);
+    press(Key::F3, ModifierType::empty());
+    assert_visible(42);
+    query.set_text("source:grid");
+    assert!(status.text().contains("0/2 marked"));
     open_marks();
     assert!(!mark_action("Unmark matches").is_sensitive());
     mark_action("Invert matches").emit_clicked();
@@ -412,6 +463,8 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::Escape, ModifierType::empty());
     back_from_marks();
     assert!(mark(48).is_active());
+    press(Key::F3, ModifierType::empty());
+    assert!(status.text().starts_with("Showing 1 marked"));
     assert_visible(48);
     for widget in [
         query.upcast_ref::<gtk::Widget>(),
@@ -425,6 +478,8 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             b.width() > 0.0 && b.x() >= 0.0 && b.x() + b.width() <= window.width() as f32 + 0.5
         );
     }
+    press(Key::F3, ModifierType::empty());
+    assert_visible(48);
     press(Key::Insert, ModifierType::empty());
     let value = list
         .selected_row()
@@ -466,6 +521,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     for (key, mods) in [
         (Key::F5, ModifierType::empty()),
         (Key::F1, ModifierType::empty()),
+        (Key::F3, ModifierType::empty()),
         (Key::F2, ModifierType::empty()),
         (Key::F2, ModifierType::CONTROL_MASK),
         (Key::F2, ModifierType::SHIFT_MASK),
@@ -495,6 +551,8 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::Insert, ModifierType::empty());
     assert!(old.is_active());
     assert_eq!(all.label().as_deref(), Some("Marked"));
+    press(Key::F3, ModifierType::empty());
+    assert!(status.text().starts_with("Showing 1 marked"));
     press(Key::F5, ModifierType::empty());
     old.set_active(false);
     old.set_active(true);

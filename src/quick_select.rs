@@ -1057,6 +1057,20 @@ impl QuickSelect {
             }));
     }
 
+    /// Project the marked rows in snapshot order. Keep an empty review
+    /// empty so clearing the last mark cannot broaden a batch copy.
+    pub fn filter_marked(&mut self) {
+        if self.error.is_some() {
+            return;
+        }
+        self.visible.clear();
+        let mut remaining = self.marked;
+        while remaining != 0 {
+            self.visible.push(remaining.trailing_zeros() as usize);
+            remaining &= remaining - 1;
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.visible.len()
     }
@@ -2938,6 +2952,34 @@ mod tests {
             picker.copy_json().as_deref(),
             Some(r#"["./note.md","./two.rs"]"#)
         );
+    }
+
+    #[test]
+    fn reviewing_hidden_marks_never_widens_empty_or_invalid_copies() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./one.rs ./two.md ./three.rs");
+        picker.set_marked(2, true);
+        picker.set_marked(0, true);
+        picker.filter("ext:md");
+        assert_eq!(picker.copy_all(), None);
+        picker.filter_marked();
+        assert_eq!(picker.copy_all().as_deref(), Some("./one.rs\n./three.rs"));
+        assert_eq!(
+            picker.copy_json().as_deref(),
+            Some(r#"["./one.rs","./three.rs"]"#)
+        );
+        assert_eq!(picker.copy_row(1), None);
+        picker.filter("-port:443-");
+        picker.filter_marked();
+        assert_eq!(picker.filter_error(), Some("Invalid port"));
+        assert_eq!(picker.copy_all(), None);
+        picker.filter("no-such-result");
+        picker.filter_marked();
+        picker.clear_marks();
+        picker.filter_marked();
+        assert_eq!(picker.copy_all(), None);
+        assert_eq!(picker.copy_at(0), None);
+        assert_eq!(picker.copy_json(), None);
     }
 
     #[test]
