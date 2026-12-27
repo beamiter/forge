@@ -7,6 +7,12 @@ use std::os::fd::AsRawFd;
 pub(crate) trait PipeControl: Clone {
     fn check(&self) -> io::Result<()>;
 
+    /// Policies that drain a retired process can check for a finite tail.
+    /// Other policies (notebook cancellation) never need the extra poll.
+    fn check_io(&self, _writer_closed: impl FnOnce() -> bool) -> io::Result<()> {
+        self.check()
+    }
+
     fn wrap<T: AsRawFd>(&self, inner: T) -> io::Result<ChildPipe<T, Self>> {
         let fd = inner.as_raw_fd();
         // SAFETY: inner owns the descriptor throughout both calls. Preserve
@@ -29,23 +35,17 @@ pub(crate) struct ChildPipe<T, C> {
 }
 
 impl<T: AsRawFd, C: PipeControl> ChildPipe<T, C> {
-    fn wait_ready(&self, events: libc::c_short) -> io::Result<()> {
-        self.control.check()?;
+    fn poll(&self, events: libc::c_short, timeout_ms: i32) -> io::Result<libc::c_short> {
         let mut poll = libc::pollfd {
             fd: self.inner.as_raw_fd(),
             events,
             revents: 0,
         };
         // SAFETY: poll points to a single live descriptor owned by inner.
-        // A short poll lets an escaped child keep its pipe open without
-        // preventing a worker from observing retirement.
-        if unsafe { libc::poll(&mut poll, 1, 10) } < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
+        if unsafe { libc::poll(&mut poll, 1, timeout_ms) } < 0 {
+            return Err(io::Error::last_os_error());
         }
-        self.control.check()
+        Ok(poll.revents)
     }
 
     fn retry_io(
@@ -54,10 +54,21 @@ impl<T: AsRawFd, C: PipeControl> ChildPipe<T, C> {
         mut op: impl FnMut(&mut T) -> io::Result<usize>,
     ) -> io::Result<usize> {
         loop {
-            self.control.check()?;
+            self.control.check_io(|| {
+                events == libc::POLLIN
+                    && self
+                        .poll(events, 0)
+                        .is_ok_and(|flags| flags & libc::POLLHUP != 0)
+            })?;
             match op(&mut self.inner) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.wait_ready(events)?
+                    // Keep checking retirement even if a descendant holds the pipe.
+                    match self.poll(events, 10) {
+                        Err(error) if error.kind() != io::ErrorKind::Interrupted => {
+                            return Err(error)
+                        }
+                        _ => {}
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 result => return result,

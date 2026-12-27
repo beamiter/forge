@@ -642,7 +642,7 @@ impl Drop for HelperChild {
 #[derive(Clone)]
 struct PipeDeadline {
     deadline: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
-    retired: std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>,
+    retired: std::sync::Arc<std::sync::OnceLock<std::time::Instant>>,
 }
 
 impl PipeDeadline {
@@ -651,7 +651,7 @@ impl PipeDeadline {
             deadline: std::sync::Arc::new(std::sync::Mutex::new(
                 std::time::Instant::now() + timeout,
             )),
-            retired: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            retired: Default::default(),
         }
     }
 
@@ -661,16 +661,25 @@ impl PipeDeadline {
     }
 
     fn retire(&self) {
-        // Leave a short drain window for bytes already in the kernel pipes.
-        *self.retired.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        self.retired.get_or_init(std::time::Instant::now);
     }
 }
 
 impl PipeControl for PipeDeadline {
     fn check(&self) -> io::Result<()> {
-        let retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
+        self.check_io(|| false)
+    }
+
+    fn check_io(&self, writer_closed: impl FnOnce() -> bool) -> io::Result<()> {
+        // A slow local write may outlast the drain window. Once every writer
+        // is gone, only buffered bytes and EOF remain. An inherited writer
+        // (even a continuously readable one) still gets just 100 ms.
         if std::time::Instant::now() >= *self.deadline.lock().unwrap_or_else(|e| e.into_inner())
-            || retired.is_some_and(|when| when.elapsed() >= Duration::from_millis(100))
+            || (self
+                .retired
+                .get()
+                .is_some_and(|when| when.elapsed() >= Duration::from_millis(100))
+                && !writer_closed())
         {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
@@ -724,16 +733,6 @@ fn kill_tree(child: &mut HelperChild) {
     let _ = child.wait();
 }
 
-/// Poll `child` to exit, killing its whole process group and reaping it past
-/// the deadline. The calling worker thread doubles as the watchdog, so a hung
-/// ssh or stopped container cannot pin the thread forever.
-fn wait_with_timeout(
-    child: &mut HelperChild,
-    timeout: Duration,
-) -> io::Result<std::process::ExitStatus> {
-    wait_with_timeout_or_cancel(child, timeout, None)
-}
-
 /// Timeout watchdog with optional caller cancellation. Directory scans use
 /// the token to retire a superseded ssh/docker probe immediately; the same
 /// process-group kill path as a timeout prevents descendants retaining pipes.
@@ -744,9 +743,8 @@ fn wait_with_timeout_or_cancel(
 ) -> io::Result<std::process::ExitStatus> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
+        // A stop request and a clean exit may arrive during the same poll.
+        // The caller must not publish a cancelled or expired download.
         if cancel.is_some_and(CancelToken::is_cancelled) {
             kill_tree(child);
             return Err(cancelled_error());
@@ -757,6 +755,9 @@ fn wait_with_timeout_or_cancel(
                 io::ErrorKind::TimedOut,
                 "remote-fs probe timed out",
             ));
+        }
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
         }
         std::thread::sleep(WATCHDOG_POLL_INTERVAL);
     }
@@ -1156,13 +1157,10 @@ impl Drop for TempFileGuard {
     }
 }
 
-/// The watchdog half of a streaming transfer: poll the child while the pump
-/// thread reports through `rx`. Only a FAILED pump (overflow, write error)
-/// kills the child outright — a finished pump means the payload has moved
-/// but the child may still be flushing it (`put` renames after stdin EOF),
-/// so a successful pump keeps waiting for a natural exit until the deadline.
-/// A cancelled token kills exactly like the timeout: same group kill, same
-/// reap.
+/// A successful transfer needs both the exit status and the pump result.
+/// Either can arrive first: a download may still be syncing to disk after
+/// EOF, and an upload may still be committing after the pump closes stdin.
+/// Poll both under one deadline, keeping cancellation live in either order.
 fn watchdog_streaming_child(
     child: &mut HelperChild,
     rx: &mpsc::Receiver<io::Result<()>>,
@@ -1170,56 +1168,58 @@ fn watchdog_streaming_child(
     token: &CancelToken,
 ) -> (i32, io::Result<()>) {
     let deadline = std::time::Instant::now() + timeout;
-    let mut pump_outcome = None;
+    let mut pumped = false;
     loop {
-        if pump_outcome.is_none() {
-            if let Ok(outcome) = rx.try_recv() {
-                if outcome.is_err() {
-                    // The pump gave up: the child is stuck on a full pipe or
-                    // a dead peer — kill it rather than waiting it out.
-                    kill_process_group(child);
-                    let status = child
-                        .wait()
-                        .map(|status| status.code().unwrap_or(-1))
-                        .unwrap_or(-1);
-                    return (status, outcome);
-                }
-                pump_outcome = Some(outcome);
-            }
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let outcome = match pump_outcome {
-                    Some(outcome) => outcome,
-                    // The child exited without the pump reporting yet; EOF
-                    // makes that report arrive promptly.
-                    None => rx
-                        .recv_timeout(Duration::from_millis(250))
-                        .unwrap_or_else(|_| Err(io::Error::other("transfer pump died"))),
-                };
-                return (status.code().unwrap_or(-1), outcome);
-            }
-            Ok(None) => {}
-            Err(error) => return (-1, Err(error)),
-        }
         if token.is_cancelled() {
             kill_tree(child);
-            // Let the pump observe the dead child and wind down.
-            let _ = rx.recv_timeout(Duration::from_millis(250));
             return (-1, Err(cancelled_error()));
         }
-        if std::time::Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            // A known rejection still takes priority over a stalled writer.
+            // A successful exit alone must never turn a timeout into success.
+            let rejected = child
+                .status
+                .and_then(|status| status.code())
+                .filter(|&code| code != 0);
             kill_tree(child);
-            let _ = rx.recv_timeout(Duration::from_millis(250));
             return (
-                -1,
+                rejected.unwrap_or(-1),
                 Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "remote-fs transfer timed out",
                 )),
             );
         }
-        std::thread::sleep(WATCHDOG_POLL_INTERVAL);
+        // try_wait caches the exit status and retires inherited pipes even
+        // while the pump is still finishing its local work.
+        match child.try_wait() {
+            Ok(Some(status)) if pumped => return (status.code().unwrap_or(-1), Ok(())),
+            Ok(_) => {}
+            Err(error) => return (-1, Err(error)),
+        }
+        let interval = WATCHDOG_POLL_INTERVAL.min(remaining);
+        if pumped {
+            std::thread::sleep(interval);
+            continue;
+        }
+        let error = match rx.recv_timeout(interval) {
+            Ok(Ok(())) => {
+                pumped = true;
+                continue;
+            }
+            Ok(Err(error)) => error,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => io::Error::other("transfer pump died"),
+        };
+        // A failed or disconnected pump cannot make further progress. Retain
+        // any real exit code (notably 17 for an existing upload target).
+        let status = child
+            .finish()
+            .ok()
+            .and_then(|status| status.code())
+            .unwrap_or(-1);
+        return (status, Err(error));
     }
 }
 
@@ -1317,17 +1317,20 @@ fn stream_download_to_file(
     }
     probe_status_result(status, stderr?.0)?;
     outcome?;
-    finalize_download(&temp, dst)?;
+    finalize_download(&temp, dst, &control.token)?;
     temp_guard.disarm();
     Ok(())
 }
 
 /// Commit a finished download. The pre-check gives the readable error; the
 /// no-replace rename is what actually prevents clobbering a `dst` created
-/// during the transfer. Called with the temp file still guarded, so a failure
-/// here still unlinks the partial download.
-fn finalize_download(temp: &Path, dst: &Path) -> io::Result<()> {
+/// during the transfer. Recheck cancellation after the last local work
+/// (sync, extraction or validation), while staging is still guarded.
+fn finalize_download(temp: &Path, dst: &Path, token: &CancelToken) -> io::Result<()> {
     fail_if_exists(dst)?;
+    if token.is_cancelled() {
+        return Err(cancelled_error());
+    }
     rename_noreplace(temp, dst)
 }
 
@@ -1465,58 +1468,35 @@ fn local_tar_create_argv(src: &Path) -> io::Result<Vec<String>> {
     ])
 }
 
-/// Pump `reader` → `writer` in chunks with a byte cap. On overflow the
-/// `source_child` (the producing tar) is killed so it cannot linger blocked
-/// on a full pipe; IO errors and cancellation kill it too, then it is reaped.
+/// Pump the archive in bounded chunks. The watchdog owns both children
+/// so a blocked extractor can be killed even if the pump is stuck writing.
 fn pump_capped(
     mut reader: impl Read,
     mut writer: impl Write,
-    mut source_child: HelperChild,
     cap: u64,
-    timeout: Duration,
     control: TransferControl,
 ) -> io::Result<()> {
     let mut total = 0_u64;
     let mut buffer = vec![0_u8; STREAM_CHUNK];
     let mut throttle = ProgressThrottle::new();
-    let result = loop {
+    loop {
         if control.token.is_cancelled() {
-            break Err(cancelled_error());
+            return Err(cancelled_error());
         }
-        match reader.read(&mut buffer) {
-            Ok(0) => break Ok(()),
-            Ok(read) => {
-                total += read as u64;
-                if total > cap {
-                    break Err(transfer_cap_error(cap));
-                }
-                if let Err(error) = writer.write_all(&buffer[..read]) {
-                    break Err(error);
-                }
-                report_progress(&control.progress, &mut throttle, total);
-            }
-            Err(error) => break Err(error),
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
         }
-    };
-    drop(writer); // EOF for the consumer
-    if result.is_ok() {
-        report_progress_final(&control.progress, total);
-    } else {
-        kill_process_group(&mut source_child);
+        total += read as u64;
+        if total > cap {
+            return Err(transfer_cap_error(cap));
+        }
+        writer.write_all(&buffer[..read])?;
+        report_progress(&control.progress, &mut throttle, total);
     }
-    // Reap the producer; after EOF it exits on its own, after a failure the
-    // kill above needs a wait to collect.
-    match wait_with_timeout(&mut source_child, timeout) {
-        Ok(status) if result.is_ok() => match status.code() {
-            Some(0) => Ok(()),
-            Some(code) => Err(io::Error::other(format!(
-                "local tar exited with status {code}"
-            ))),
-            None => Err(io::Error::other("local tar died to a signal")),
-        },
-        Ok(_) => result,
-        Err(error) => Err(error),
-    }
+    drop(writer);
+    report_progress_final(&control.progress, total);
+    Ok(())
 }
 
 /// Download one regular file from a remote host to `dst`, streaming.
@@ -1702,8 +1682,7 @@ pub(crate) fn download_dir(
     // empty directory created in that window would be swallowed silently.
     // Staging is still removed by the guard, which by then holds only an empty
     // directory.
-    rename_noreplace(&staged, dst)?;
-    Ok(())
+    finalize_download(&staged, dst, &control.token)
 }
 
 fn stream_download_dir(
@@ -1716,12 +1695,14 @@ fn stream_download_dir(
     if control.token.is_cancelled() {
         return Err(cancelled_error());
     }
+    let started = std::time::Instant::now();
+    let remaining = || timeout.saturating_sub(started.elapsed());
     let mut remote = spawn_argv(argv, Stdio::null(), Stdio::piped(), Stdio::piped())?;
-    remote.pipes.set_timeout(timeout);
+    remote.pipes.set_timeout(remaining());
     let remote_stderr =
         spawn_bounded_reader(remote.stderr.take(), PROBE_OP_MAX_OUTPUT, &remote.pipes)?;
     let mut local = spawn_argv(local_argv, Stdio::piped(), Stdio::null(), Stdio::piped())?;
-    local.pipes.set_timeout(timeout);
+    local.pipes.set_timeout(remaining());
     let local_stderr =
         spawn_bounded_reader(local.stderr.take(), PROBE_OP_MAX_OUTPUT, &local.pipes)?;
     let Some(remote_stdout) = remote.stdout.take() else {
@@ -1736,26 +1717,31 @@ fn stream_download_dir(
     std::thread::Builder::new()
         .name("forge-remote-fs-dldir".to_string())
         .spawn(move || {
-            // The "source child" here is the local extractor: a pump failure
-            // must kill it so it cannot linger waiting for stdin.
-            let outcome = pump_capped(
-                remote_stdout,
-                local_stdin,
-                local,
-                cap,
-                timeout,
-                pump_control,
-            );
-            let _ = tx.send(outcome);
+            let _ = tx.send(pump_capped(remote_stdout, local_stdin, cap, pump_control));
         })
         .map_err(|error| io::Error::other(format!("could not start download pump: {error}")))?;
 
-    let (status, outcome) = watchdog_streaming_child(&mut remote, &rx, timeout, &control.token);
+    let (status, outcome) = watchdog_streaming_child(&mut remote, &rx, remaining(), &control.token);
     if control.token.is_cancelled() {
         return Err(cancelled_error());
     }
+    if status == -1 {
+        return outcome.and_then(|_| Err(io::Error::other("probe died to a signal")));
+    }
     probe_status_result(status, join_bounded_reader(remote_stderr)?.0)?;
     outcome?;
+    // Closing stdin only hands the archive to tar. Wait for extraction to
+    // finish before publishing, with no new timeout or detached child.
+    let status = wait_with_timeout_or_cancel(&mut local, remaining(), Some(&control.token))?;
+    match status.code() {
+        Some(0) => {}
+        Some(code) => {
+            return Err(io::Error::other(format!(
+                "local tar exited with status {code}"
+            )))
+        }
+        None => return Err(io::Error::other("local tar died to a signal")),
+    }
     let local_err = String::from_utf8_lossy(&join_bounded_reader(local_stderr)?.0)
         .trim()
         .to_string();
@@ -3151,7 +3137,7 @@ mod tests {
         // Drop has joined, not merely detached: the first owned pipe is gone
         // before the setup error can return to the scheduler.
         assert!(first_dropped.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(pipes.retired.lock().unwrap().is_some());
+        assert!(pipes.retired.get().is_some());
     }
 
     /// The pre-check is a diagnostic, not a guarantee: whatever appears between
@@ -4275,7 +4261,9 @@ mod tests {
         {
             let guard = TempFileGuard(temp.clone());
             assert_eq!(
-                finalize_download(&temp, &dst).unwrap_err().kind(),
+                finalize_download(&temp, &dst, &CancelToken::default())
+                    .unwrap_err()
+                    .kind(),
                 io::ErrorKind::AlreadyExists
             );
             drop(guard);
@@ -4342,6 +4330,108 @@ mod tests {
         assert!(!root.join("remote/other").exists());
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn exited_stream_child(script: &str) -> HelperChild {
+        let mut child = spawn_argv(
+            &["sh".into(), "-c".into(), script.into()],
+            Stdio::null(),
+            Stdio::piped(),
+            Stdio::null(),
+        )
+        .unwrap();
+        child.wait().unwrap();
+        child
+    }
+
+    #[test]
+    fn streaming_watchdog_allows_late_completion_after_child_exit() {
+        // Guarantee child-first ordering. A descheduled reader must still
+        // drain the exact kernel-buffered bytes and see EOF after waking.
+        let mut child = exited_stream_child("printf payload");
+        let mut stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let pump = std::thread::spawn(move || {
+            let mut data = vec![0];
+            stdout.read_exact(&mut data).unwrap();
+            std::thread::sleep(Duration::from_millis(350));
+            tx.send(stdout.read_to_end(&mut data).map(|_| ())).unwrap();
+            data
+        });
+        let (status, result) = watchdog_streaming_child(
+            &mut child,
+            &rx,
+            Duration::from_secs(5),
+            &CancelToken::default(),
+        );
+        let data = pump.join().unwrap();
+        result.unwrap();
+        assert_eq!(status, 0);
+        assert_eq!(data, b"payload");
+        // Repeated retirement must not restart the drain window.
+        child.pipes.retire();
+        assert_eq!(
+            child.pipes.check().unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn streaming_watchdog_bounds_post_exit_wait_and_detects_disconnect() {
+        let mut child = exited_stream_child("exit 0");
+        let (tx, rx) = mpsc::channel();
+        let token = CancelToken::default();
+        let wait = Duration::from_secs(5);
+        let mut outcome = |timeout, token: &CancelToken| {
+            watchdog_streaming_child(&mut child, &rx, timeout, token)
+                .1
+                .unwrap_err()
+        };
+        // A live but silent sender must not mask either stop condition.
+        let cancelled = CancelToken::default();
+        cancelled.cancel();
+        assert_eq!(outcome(wait, &cancelled).kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            outcome(Duration::ZERO, &token).kind(),
+            io::ErrorKind::TimedOut
+        );
+        tx.send(Err(io::ErrorKind::WriteZero.into())).unwrap();
+        assert_eq!(outcome(wait, &token).kind(), io::ErrorKind::WriteZero);
+        drop(tx);
+        assert_eq!(outcome(wait, &token).to_string(), "transfer pump died");
+
+        let mut rejected = exited_stream_child("exit 17");
+        let (tx, rx) = mpsc::channel();
+        let (status, error) = watchdog_streaming_child(&mut rejected, &rx, Duration::ZERO, &token);
+        assert_eq!(status, 17);
+        assert_eq!(error.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        tx.send(Err(io::ErrorKind::BrokenPipe.into())).unwrap();
+        let (status, error) = watchdog_streaming_child(&mut rejected, &rx, wait, &token);
+        assert_eq!(status, 17);
+        assert_eq!(error.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn directory_download_requires_extractor_success_after_eof() {
+        let producer = ["sh".into(), "-c".into(), "printf archive".into()];
+        let extract = |script: &str, timeout| {
+            stream_download_dir(
+                &producer,
+                &["sh".into(), "-c".into(), script.into()],
+                1024,
+                timeout,
+                TransferControl::default(),
+            )
+        };
+        let error = extract(
+            "test \"$(cat)\" = archive || exit 1; exit 23",
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "local tar exited with status 23");
+        let error =
+            extract("cat >/dev/null; exec sleep 5", Duration::from_millis(150)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]
@@ -4419,6 +4509,66 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cancellation_before_publication_keeps_completed_downloads_in_staging() {
+        let cancelled = CancelToken::default();
+        cancelled.cancel();
+        let mut child = exited_stream_child("exit 0");
+        for (timeout, token, error) in [
+            (
+                Duration::from_secs(1),
+                Some(&cancelled),
+                io::ErrorKind::Interrupted,
+            ),
+            (Duration::ZERO, None, io::ErrorKind::TimedOut),
+        ] {
+            assert_eq!(
+                wait_with_timeout_or_cancel(&mut child, timeout, token)
+                    .unwrap_err()
+                    .kind(),
+                error
+            );
+        }
+        let staging = DownloadStaging::create(&std::env::temp_dir()).unwrap();
+        let dst = staging.path.join("destination");
+        let directory = staging.path.join("directory");
+        let file = directory.join("file");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(&file, b"ready").unwrap();
+        for src in [&file, &directory] {
+            assert_eq!(
+                finalize_download(src, &dst, &cancelled).unwrap_err().kind(),
+                io::ErrorKind::Interrupted
+            );
+            assert!(src.exists());
+            assert!(!dst.exists());
+        }
+    }
+
+    #[test]
+    fn retired_pipe_requires_hangup_and_never_extends_the_transfer_deadline() {
+        let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let pipes = PipeDeadline::new(Duration::from_secs(5));
+        let mut reader = pipes.wrap(reader).unwrap();
+        writer.write_all(b"pending").unwrap();
+        pipes.retire();
+        std::thread::sleep(Duration::from_millis(150));
+        let mut bytes = [0; 7];
+        // POLLIN alone is insufficient: an escaped writer can keep feeding us.
+        assert_eq!(
+            reader.read(&mut bytes).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        drop(writer);
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"pending");
+        pipes.set_timeout(Duration::ZERO);
+        assert_eq!(
+            reader.read(&mut bytes).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
     }
 
     #[test]
