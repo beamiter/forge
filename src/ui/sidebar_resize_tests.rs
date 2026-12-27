@@ -194,12 +194,6 @@ fn native_sidebar_drags_preserve_requests_and_input_focus() {
     observer.connect_resize(move |_, _, _| update());
     window.present();
     settle();
-    // GTK clamps the initial width on a 1280px Xvfb display. Ensure both
-    // test drags have room before inspecting their saved preferences.
-    if window.width() < 1356 {
-        window.set_default_size(1440, 704);
-        settle();
-    }
     reflow();
     settle();
     let (surface_x, surface_y) = window.surface_transform();
@@ -279,9 +273,15 @@ fn native_sidebar_drags_preserve_requests_and_input_focus() {
         drag_widget(&handle(paned).expect("real GtkPaned handle"), offset)
     };
     assert_eq!(left.position(), initial_navigation);
-    drag(&left, 140);
+    // GTK clamps windows to the monitor. Reserve room for the second
+    // drag as well as a minimum-width center on 1280px Xvfb displays.
+    let available =
+        right.width() - token::MIN_CENTER_WIDTH as i32 - token::SIDEBAR_DIVIDER_WIDTH as i32 - 346;
+    let offset = available.min(140);
+    assert!(offset >= 60, "the native drag requires a 1280px display");
+    drag(&left, offset);
     assert!(
-        (config.borrow().sidebar_width as i32 - (initial_navigation + 140)).abs() <= 2,
+        (config.borrow().sidebar_width as i32 - (initial_navigation + offset)).abs() <= 2,
         "navigation drag must persist its allocated origin plus offset: saved={}, position={}",
         config.borrow().sidebar_width,
         left.position()
