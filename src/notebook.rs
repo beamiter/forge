@@ -38,6 +38,8 @@ const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// after this many events instead of draining the whole queue in one go, so
 /// the UI thread stays responsive under an output flood.
 const MAX_OUTPUT_EVENTS_PER_TICK: usize = 32;
+const OUTPUT_QUEUE_CAPACITY: usize = 64;
+const OUTPUT_READ_BYTES: usize = 4096;
 /// Process-wide ceiling on simultaneously running cell workers, so a "run
 /// all" over many cells cannot spawn an unbounded set of interpreters.
 const MAX_CONCURRENT_CELL_WORKERS: usize = 8;
@@ -472,7 +474,7 @@ fn stream_cell_output<T: Read + std::os::fd::AsRawFd>(
     stream: OutputStream,
     sender: mpsc::SyncSender<WorkerEvent>,
 ) {
-    let mut buffer = [0u8; 4096];
+    let mut buffer = [0u8; OUTPUT_READ_BYTES];
     let tail = loop {
         match output.read(&mut buffer) {
             Ok(0) => return,
@@ -535,6 +537,10 @@ struct CellIoSpawner {
     fail_at: Option<usize>,
     #[cfg(test)]
     attempts: usize,
+    // A stalled consumer can wait for descriptor closure without draining
+    // the event queue or guessing how quickly the worker will retire.
+    #[cfg(test)]
+    io_joined: Option<mpsc::Sender<()>>,
 }
 
 impl CellIoSpawner {
@@ -558,18 +564,24 @@ impl CellIoSpawner {
 }
 
 fn spawn_cell_worker(spec: CommandSpec, handle: &CellHandle) -> mpsc::Receiver<WorkerEvent> {
-    spawn_cell_worker_with_io_spawner(spec, handle, CellIoSpawner::default())
+    spawn_cell_worker_with_io_spawner(
+        spec,
+        handle,
+        OUTPUT_QUEUE_CAPACITY,
+        CellIoSpawner::default(),
+    )
 }
 
 fn spawn_cell_worker_with_io_spawner(
     spec: CommandSpec,
     handle: &CellHandle,
+    queue_capacity: usize,
     mut io_spawner: CellIoSpawner,
 ) -> mpsc::Receiver<WorkerEvent> {
     // Bound queued output as well as the rendered buffers: a command that
     // writes faster than GTK can paint applies backpressure instead of growing
     // an unbounded cross-thread queue.
-    let (sender, receiver) = mpsc::sync_channel(64);
+    let (sender, receiver) = mpsc::sync_channel(queue_capacity);
     let child_slot = handle.child.clone();
     let cancelled = handle.cancelled.clone();
     let pgid = handle.pgid.clone();
@@ -714,6 +726,10 @@ fn spawn_cell_worker_with_io_spawner(
             pipes.retire();
             for thread in io_threads {
                 let _ = thread.join();
+            }
+            #[cfg(test)]
+            if let Some(joined) = io_spawner.io_joined {
+                let _ = joined.send(());
             }
             pipes.send_tail(&sender);
 
@@ -2107,42 +2123,44 @@ mod pipe_cleanup_tests {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let handle = CellHandle::new();
-        let words = (0..100).map(|_| "x").collect::<Vec<_>>().join(" ");
-        let receiver = spawn_cell_worker(
+        // Started occupies the only queue slot. Even if the shell's writes
+        // coalesce, no output can be delivered until we resume consumption.
+        // More than one read ensures the final drain must visit the pipe.
+        let (joined, closed) = mpsc::channel();
+        let expected = format!("{}final-tail", "x".repeat(OUTPUT_READ_BYTES));
+        let receiver = spawn_cell_worker_with_io_spawner(
             CommandSpec {
                 argv: vec!["sh".into()],
-                source: format!(
-                    "for value in {words}; do printf x; sleep 0.02; done; printf final-tail"
-                ),
+                source: format!("printf '%s' '{expected}'"),
                 cwd: std::env::temp_dir(),
             },
             &handle,
+            1,
+            CellIoSpawner {
+                io_joined: Some(joined),
+                ..Default::default()
+            },
         );
+        closed
+            .recv_timeout(Duration::from_secs(3))
+            .expect("root and I/O workers must finish before the UI consumes any events");
+        assert!(handle.child.lock().unwrap().is_none());
+        assert!(matches!(receiver.try_recv(), Ok(WorkerEvent::Started(id)) if id > 0));
         let mut stdout = Vec::new();
-        // A real output event acknowledges that the root and reader started.
-        while stdout.is_empty() {
-            match receiver.recv_timeout(Duration::from_secs(3)).unwrap() {
-                WorkerEvent::Output(OutputStream::Stdout, bytes) => stdout.extend(bytes),
-                WorkerEvent::Done(outcome) => panic!("root ended before handshake: {outcome:?}"),
-                _ => {}
-            }
-        }
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while handle.child.lock().unwrap().is_some() {
-            assert!(Instant::now() < deadline, "root did not exit");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // Simulate a busy UI with a full output queue throughout retirement.
-        std::thread::sleep(Duration::from_millis(200));
         let outcome = loop {
             match receiver.recv_timeout(Duration::from_secs(2)).unwrap() {
                 WorkerEvent::Output(OutputStream::Stdout, bytes) => stdout.extend(bytes),
                 WorkerEvent::Done(outcome) => break outcome,
-                _ => {}
+                _ => panic!("unexpected stderr or duplicate Started event"),
             }
         };
         assert_eq!(outcome, CellOutcome::Exited(0));
-        assert_eq!(stdout, format!("{}final-tail", "x".repeat(100)).as_bytes());
+        assert_eq!(stdout, expected.as_bytes());
+        assert_eq!(handle.pgid.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            receiver.recv_timeout(Duration::from_secs(1)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 
     #[test]
@@ -2273,9 +2291,10 @@ mod pipe_cleanup_tests {
                     cwd: std::env::temp_dir(),
                 },
                 &handle,
+                OUTPUT_QUEUE_CAPACITY,
                 CellIoSpawner {
                     fail_at: Some(fail_at),
-                    attempts: 0,
+                    ..Default::default()
                 },
             );
             let deadline = started + Duration::from_secs(2);

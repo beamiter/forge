@@ -646,7 +646,14 @@ fn native_search_identity_characterization() {
     );
     let geometry_before = (terminal.column_count(), terminal.row_count());
     window.set_default_size(window.width() + 160, window.height() + 80);
-    settle();
+    // The compositor and VTE can apply a resize on separate frame ticks.
+    // Wait for the terminal grid itself, including on a busy display.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while (terminal.column_count(), terminal.row_count()) == geometry_before
+        && Instant::now() < deadline
+    {
+        settle();
+    }
     assert_ne!(
         (terminal.column_count(), terminal.row_count()),
         geometry_before,

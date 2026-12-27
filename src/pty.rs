@@ -2454,13 +2454,21 @@ mod tests {
         let (started_tx, started_rx) = mpsc::channel();
         let (result_tx, result_rx) = mpsc::channel();
         let reader = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(2);
             started_tx.send(()).unwrap();
-            result_tx
-                .send(poll_pty_or_reader_cancel(
+            loop {
+                let result = poll_pty_or_reader_cancel(
                     reader.as_raw_fd(),
                     Some(cancel_for_reader.as_raw_fd()),
-                ))
-                .unwrap();
+                );
+                // The real reader resumes after each parent probe. A busy
+                // scheduler may let a probe finish before cancellation.
+                if matches!(result, Ok(ReaderPoll::TimedOut)) && Instant::now() < deadline {
+                    continue;
+                }
+                result_tx.send(result).unwrap();
+                break;
+            }
         });
 
         started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
