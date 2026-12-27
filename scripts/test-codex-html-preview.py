@@ -131,6 +131,112 @@ class HtmlPreview(unittest.TestCase):
         self.assertFalse(live.files)
         self.assertFalse(live.monitors)
 
+    def test_recovery_requires_a_previous_read_on_the_same_page(self):
+        gio, glib, refresh, warn = Mock(), Mock(), Mock(), Mock()
+        live = viewer.LiveReload(self.root, refresh, warn, gio, glib)
+        live.enable(True)
+        name = Path("theme.css")
+        css = self.root / name
+        css.write_bytes(b"before")
+        live.reset("index.html")
+        self.assertEqual(live.read(name), b"before")
+        old = live.monitors[name]
+        css.unlink()
+        events = gio.FileMonitorEvent
+        live.changed(old, None, None, events.DELETED, name)
+        self.assertIsNone(live.pending)
+        warn.assert_called_once()
+
+        # A reload while the file is missing should keep its watch, but an
+        # unserved path or a stale event must never trigger a reload.
+        live.reset("index.html#chapter")
+        old.cancel.assert_called_once()
+        gio.File.new_for_path.return_value.monitor_file.return_value = Mock()
+        for missing in [name, Path("unknown.css")]:
+            with self.assertRaises(FileNotFoundError):
+                live.read(missing)
+        self.assertEqual(set(live.monitors), {name})
+        live.changed(old, None, None, events.CREATED, name)
+        self.assertIsNone(live.pending)
+        live.changed(live.monitors[name], None, None, events.CREATED, name)
+        self.assertIsNotNone(live.pending)
+        live.reset("other.html")
+        self.assertIsNone(live.pending)
+        with self.assertRaises(FileNotFoundError):
+            live.read(name)
+        self.assertFalse(live.monitors)
+        refresh.assert_not_called()
+
+    def test_recovery_never_watches_a_symlink_replacement(self):
+        live = viewer.LiveReload(self.root, Mock(), Mock(), Mock(), Mock())
+        live.enable(True)
+        name = Path("theme.css")
+        css = self.root / name
+        css.write_bytes(b"before")
+        live.reset("index.html")
+        live.read(name)
+        css.unlink()
+        css.symlink_to(self.page)
+        live.reset("index.html")
+        with self.assertRaises(OSError):
+            live.read(name)
+        self.assertFalse(live.monitors)
+
+    @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
+    def test_live_recovers_after_reloading_without_a_stylesheet_or_page(self):
+        from gi.repository import GLib
+
+        css = self.root / "theme.css"
+        css.write_text("body { color: rgb(1, 2, 3) }")
+        source = (
+            '<!doctype html><style>body { color: black }</style>'
+            '<link rel="stylesheet" href="theme.css?v=1">'
+            '<body style="height:4000px"><script>'
+            'history.scrollRestoration = "manual";'
+            'const color = getComputedStyle(document.body).color;'
+            'if (color === "rgb(1, 2, 3)") scrollTo(0, 900);'
+            'setTimeout(() => document.title = color + "/" + scrollY, 450);'
+            '</script></body>'
+        )
+        self.page.write_text(source)
+        deadline = time.monotonic() + 20
+        seen = []
+
+        def check_page():
+            from gi.repository import Gtk, WebKit2
+
+            for window in Gtk.Window.list_toplevels():
+                view = window.get_child()
+                if not isinstance(view, WebKit2.WebView):
+                    continue
+                title = view.get_title()
+                if not seen and title == "rgb(1, 2, 3)/900":
+                    seen.append("initial")
+                    css.unlink()
+                    self.page.write_text(source)
+                elif len(seen) == 1 and title == "rgb(0, 0, 0)/900":
+                    seen.append("missing style")
+                    css.write_text("body { color: rgb(4, 5, 6) }")
+                elif len(seen) == 2 and title == "rgb(4, 5, 6)/900":
+                    seen.append("new style")
+                    self.page.unlink()
+                    css.write_text("body { color: rgb(7, 8, 9) }")
+                elif len(seen) == 3 and not view.is_loading():
+                    response = view.get_main_resource().get_response()
+                    if response and response.get_status_code() == 404:
+                        seen.append("missing page")
+                        self.page.write_text(source)
+                elif len(seen) == 4 and title == "rgb(7, 8, 9)/900":
+                    seen.append("new page")
+                if len(seen) == 5 or time.monotonic() >= deadline:
+                    window.destroy()
+                    return False
+            return True
+
+        GLib.timeout_add(100, check_page)
+        self.assertTrue(viewer.preview(self.page))
+        self.assertEqual(seen, ["initial", "missing style", "new style", "missing page", "new page"])
+
     @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
     def test_live_updates_keep_scroll_and_follow_atomic_saves(self):
         from gi.repository import GLib

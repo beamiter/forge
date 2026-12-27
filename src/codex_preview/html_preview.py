@@ -109,14 +109,22 @@ class LiveReload:
         self.gio = gio
         self.glib = glib
         self.enabled = False
+        self.page = None
+        self.previous = set()
         self.files = set()
         self.overflow = False
         self.monitors = {}
         self.pending = None
 
-    def reset(self):
+    def reset(self, page=None):
         self.stop()
-        self.files.clear()
+        # During a rebuild the old file may vanish before its replacement is
+        # ready. Keep only the names from this document's last load, never its
+        # timers, monitors or bytes. Navigation starts with an empty set.
+        page = page.partition("#")[0] if page else None
+        self.previous = self.files if page and self.page == page else set()
+        self.page = page
+        self.files = set()
         self.overflow = False
 
     def stop(self):
@@ -136,6 +144,20 @@ class LiveReload:
                 self.warn("Live preview limit reached — use Reload for other files")
         else:
             self.stop()
+
+    def read(self, relative):
+        try:
+            data = read_asset(self.root, relative)
+        except FileNotFoundError:
+            # A page cannot start monitoring arbitrary missing paths. Only a
+            # previously served file requested again can keep a watch slot.
+            if relative in self.previous:
+                self.served(relative)
+                if relative in self.monitors:
+                    self.warn("Waiting for a local file to return")
+            raise
+        self.served(relative)
+        return data
 
     def served(self, relative):
         if relative in self.files:
@@ -165,6 +187,10 @@ class LiveReload:
         if self.monitors.get(relative) is not monitor:
             return
         events = self.gio.FileMonitorEvent
+        if event == events.DELETED:
+            # Leave the current content in place until the replacement arrives.
+            self.warn("Waiting for a local file to return")
+            return
         if event not in (events.CHANGED, events.CHANGES_DONE_HINT, events.CREATED):
             return
         # Editors may replace a file atomically or save several assets together.
@@ -231,7 +257,8 @@ def preview(path):
         nonlocal revision
         revision += 1
         token, page = revision, view.get_uri()
-        if (view.is_loading() or not hasattr(view, "evaluate_javascript")
+        # Do not replace a saved reading position with the 404 page's origin.
+        if (saved or view.is_loading() or not hasattr(view, "evaluate_javascript")
                 or not hasattr(view, "call_async_javascript_function")):
             view.reload_bypass_cache()
             return
@@ -255,13 +282,10 @@ def preview(path):
     def serve(request):
         try:
             relative, mime = local_asset(request.get_uri(), path.name)
-            data = read_asset(root, relative)
-            live.served(relative)
+            data = live.read(relative)
             status = 200
         except (ValueError, KeyError, OSError):
             status, mime, data = 404, "text/plain", b"Local resource unavailable"
-            if request.get_uri() == uri:
-                header.set_subtitle("Cannot read page — try the system browser")
         stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
         response = WebKit2.URISchemeResponse.new(stream, len(data))
         response.set_status(status, None)
@@ -332,7 +356,7 @@ def preview(path):
             revision += 1
             if saved and saved[0] != view.get_uri():
                 saved = None
-            live.reset()
+            live.reset(view.get_uri())
             header.set_subtitle("Local web preview")
         elif event == WebKit2.LoadEvent.COMMITTED:
             try:
@@ -340,7 +364,16 @@ def preview(path):
                 header.set_title(str(current))
             except (ValueError, KeyError):
                 header.set_title(path.name)
-        elif event == WebKit2.LoadEvent.FINISHED and saved:
+        elif event == WebKit2.LoadEvent.FINISHED:
+            resource = view.get_main_resource()
+            response = resource and resource.get_response()
+            if response and response.get_status_code() == 404:
+                # Keep the last good position until this document is restored.
+                if not live.monitors:
+                    header.set_subtitle("Cannot read page — save it and reload")
+                return
+            if not saved:
+                return
             page, position = saved
             saved = None
             if live.enabled and view.get_uri() == page:
