@@ -81,6 +81,16 @@ The entire compact AI collection, not each chat independently, has an 8 MiB JSON
 
 Window-state parsing records whether complete layouts were omitted without changing the public parser or selected-tab remapping. The startup loader combines this signal with AI-payload rejection and moves the source aside once before autosave. A failed recovery move blocks session writes for the process's immutable active path; normal saves, preserved-workspace AI refreshes, and publication recheck this gate when they execute. Successful actual reload or a genuinely missing source restores write authority. Recovery copies retain the existing eight-file pruning policy; this is bounded recovery, not indefinite archival.
 
+Block history can arrive after a live command has finished. The pane prepends
+the restored data and widgets, then applies the current filter once to the
+combined stream. Hidden cards contribute zero height. The alternate screen
+keeps ownership of the viewport until it exits.
+
+Runtime IDs identify cards but can arrive out of document order. Delete keeps
+the preceding card ID for each removed item. Undo restores neighbors in order.
+If a pending load prepends history after the first live card was removed, the
+newest restored card becomes its predecessor.
+
 Block-history load failures retain their small failure outcome after GTK consumption and after the last pre-apply save lease, so explicit Retry still chooses reload. Successful loaded documents release their reservations as before; explicit Clear discards failed state. Explicit retry saves carry a fresh-diagnostic request through same-key coalescing and generation checks, while normal autosaves remain deduplicated. Retry-triggered load failures use the persistent history surface.
 
 Unified zone-history persistence binds save authority to the exact path that was restored. Missing, valid-empty, and restored documents permit ordinary writes; unobserved paths, unsupported versions, damaged documents, read failures, and incomplete restores do not. A bounded suffix returned after shedding records or output is distinguished from a genuinely empty document, so closing that pane cannot erase its unreplayed source bytes. A failed restore remains fail-closed through empty shutdown and later writes, even after an external repair, until real replay/reopen occurs. Version detection precedes decoding today's zone schema. A bounded sequence visitor validates every record while retaining at most the newest 64 in a fixed-capacity queue, without trusting size hints or allocating the complete record array. Snapshot-byte compaction runs after count eviction so output is not discarded prematurely; any eviction keeps the restore incomplete and the source file protected. A persistent native pane notice explains preservation and recovery; it does not delete, repair, or reinterpret the file.
@@ -222,7 +232,8 @@ The example menu appends a complete filter or leaves the query untouched if the
 entry lacks space.
 
 The 128-row snapshot uses one bit per original index to track marks across
-filter edits. F2 adds the current matches to that set. Shift+F2 clears it,
+filter edits. F2 adds the current matches to that set. Ctrl+F2 removes
+only the current matches. Shift+F2 clears the set,
 including hidden rows. Both batch formats use the same ordered intersection
 of visible rows and marks. Hidden marks prevent fallback to copying every match. A refresh
 replaces the snapshot and invalidates callbacks from the previous generation.

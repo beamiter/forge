@@ -6,6 +6,12 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Apply the active Block filter when saved cards arrive during a session.
+  Restored cards stay hidden while a full-screen program owns the terminal.
+- Restore deleted cards in document order even if a history load finishes
+  between running a command and undoing its deletion.
+- Press Ctrl+F2 to unmark the current Quick Select matches while keeping hidden marks.
+- Stop HTML preview searches when GTK clips a query longer than 1,024 characters.
 - Reduce temporary allocations when replaying saved Unified output.
   Run `make benchmark-history` to measure restore, first paint, close and peak RSS.
 - Block marking and copying when a pasted Quick Select filter exceeds 2,048
