@@ -103,9 +103,14 @@ Window-state parsing records whether complete layouts were omitted without chang
 The **Saved windows** dialog uses the same inventory and inspection routines
 as the CLI. Both run off the GTK thread. Only a restorable, inspected ID
 enables opening. Reloading the inventory or changing selection clears the
-review. Opening runs the current executable with `--restore-window` and the
-validated numeric ID as separate arguments. The child owns the claim and
-the new active file. Safe mode blocks both discovery and dispatch.
+review and resets the optional starting tab. Opening runs the current
+executable with `--restore-window`, a validated ID and optionally
+`--restore-tab N`. The child consumes a private record of the file identity,
+change time and size before capturing the environment for PTY children.
+The CLI inspection report omits this record. The child checks it against
+the opened file and validates the one-based tab number against the surviving
+layouts before claiming the snapshot. The override changes only the initial
+selection. Safe mode blocks both discovery and dispatch.
 
 The read-only `--list-windows` inventory returns ready file IDs, modification
 times and sizes without parsing their contents. Shell completions call
@@ -334,6 +339,9 @@ Ctrl+F2 removes only the current matches. Ctrl+Shift+F2 toggles each
 matching bit once per key press, preserving hidden marks. Shift+F2 clears the set,
 including hidden rows. All batch formats use the same ordered intersection
 of visible rows and marks. Hidden marks prevent fallback to copying every match.
+Directory copy derives parents from the same coordinate-free paths as
+path copy. It skips inputs without an explicit parent, preserves drive and
+share roots, and deduplicates by exact spelling in first-seen order.
 
 Shift+F3 adds the visible interval between the most recent manual check
 and the current row. Removing the anchor clears it. Each undo record also

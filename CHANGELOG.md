@@ -6,6 +6,14 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Start on a specific tab when restoring a window. Pick **Start on** after
+  inspection or add `--restore-tab N` to `--restore-window ID`. All available
+  tabs reopen. The picker rejects snapshots replaced after inspection.
+- Copy distinct parent directories from the Quick Select batch with
+  **Copy directories**, preserving their original spelling and order.
+- Wait for both the transfer and its helper process to finish under the
+  same deadline. A slow local write or archive extraction could previously
+  be mistaken for a stopped transfer.
 - Choose **Saved windows** in the command palette to inspect a snapshot
   and restore it in a separate window. The current workspace stays open.
 - Match one recorded working directory with `dir:/work/app` or include

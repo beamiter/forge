@@ -445,11 +445,14 @@ forge --safe-mode
 `--safe-mode` 不读取指定或默认配置，也不采用 `FORGE_*` 外观/行为覆盖；它使用内置终端主题与默认快捷键，并禁用配置重载、恢复、持久化、远程主机、历史、仓库探测、AI/Agent 与 Notebook 执行，适合排查损坏配置或启动环境。
 
 在 Forge 中按 `Ctrl+Shift+P`，搜索“已保存窗口”或 `Saved windows`。按保存时间或编号选择快照，
-点击 **Inspect** 检查标签、窗格和对话状态，再点击 **Open in New Window** 在独立窗口恢复。当前工作区会保留。
+点击 **Inspect** 检查标签、窗格和对话状态。有多个标签时，可在 **Start on** 中指定打开后先显示哪个标签。
+点击 **Open in New Window** 在独立窗口恢复。其他标签和当前工作区都会保留。
 
 在命令行中，先用 `forge --list-windows` 查看编号、保存时间和大小。
 用 `forge --inspect-window ID` 检查可恢复的标签、窗格数与对话状态。检查保留原快照，输出不含目录、命令或对话正文。
 确认后运行 `forge --restore-window ID`。若该快照已被另一个进程领取，Forge 会报告失败并保留其余快照。
+例如，要在恢复后先显示检查结果中的第 2 个标签，运行 `forge --restore-window ID --restore-tab 2`。
+指定的标签不存在时，Forge 会保留快照并退出。
 
 诊断命令均可在没有图形显示的 SSH/CI 环境运行：
 
@@ -673,6 +676,10 @@ Static 模式只限制动画，仍支持用户明确开启的文字提醒。
 按 `Ctrl+Shift+Enter`，或在同一菜单选择 **Copy paths**，可从这批结果中逐行复制去重后的文件路径。
 例如 `src/main.rs:8:2` 和 `src/main.rs#L42` 只复制一次 `src/main.rs`。路径保留原始大小写和首次出现的顺序，
 网址等其他项目会被跳过。没有路径时，剪贴板保持原样。
+
+选择 **Copy directories** 可逐行复制这批路径的父目录，按首次出现的顺序去重。
+例如 `src/main.rs:8` 和 `src/lib.rs#L42` 只会复制一次 `src`。
+没有写明父目录的文件名和网址会被跳过。没有可复制的目录时，菜单项变灰，剪贴板保持原样。
 
 按 `F3` 或在下拉菜单中选择 **Show marked**，就能按快照顺序查看并复制所有勾选项，包括被筛选隐藏的项目。
 再次按 `F3` 或选择 **Back to filter** 可返回原筛选和选中行。
