@@ -1948,8 +1948,8 @@ fn exercise_expanded_fixture(
                 &list,
                 &dialog,
                 slot.clone(),
-                &filter,
-                Rc::new(move |_query| query_callback.set(true)),
+                (&filter, crate::palette::PaletteMode::All),
+                Rc::new(move |_query, _| query_callback.set(true)),
                 activate,
             );
             dialog.add_controller(keys.clone());

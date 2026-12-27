@@ -372,6 +372,122 @@ fn preferred_agent_action(query: &str) -> Option<Action> {
     }
 }
 
+/// Keep only scores and indices for a search. Indices refer to the
+/// immutable history snapshot and must be rebuilt when it is replaced.
+#[derive(Default)]
+pub(crate) struct HistoryMatches {
+    ranked: Vec<(Reverse<i64>, usize)>,
+    hint: Option<&'static str>,
+}
+
+impl HistoryMatches {
+    pub(crate) fn search(text: &str, history: &[HistoryEntry]) -> Self {
+        match HistoryFilter::parse(text) {
+            Ok((filter, needle)) => Self::rank(
+                &matcher_for(needle),
+                &filter,
+                needle,
+                history,
+                history.len(),
+            ),
+            Err(hint) => Self {
+                ranked: vec![],
+                hint: Some(hint),
+            },
+        }
+    }
+
+    fn rank(
+        matcher: &SkimMatcherV2,
+        filter: &HistoryFilter<'_>,
+        needle: &str,
+        history: &[HistoryEntry],
+        limit: usize,
+    ) -> Self {
+        let mut ranked = Vec::new();
+        for (index, item) in history.iter().enumerate() {
+            if !filter.matches(item) {
+                continue;
+            }
+            let recency = (history.len() - index) as i64;
+            let Some(score) =
+                match_score(matcher, needle, &item.command, Some(&item.detail), recency)
+            else {
+                continue;
+            };
+            ranked.push((Reverse(score), index));
+            if needle.is_empty() && ranked.len() == limit {
+                break; // Already newest first.
+            }
+        }
+        // Partition small (score, index) pairs. Index preserves the previous
+        // stable ordering on ties. Only displayed rows need a clipped label.
+        if ranked.len() > limit {
+            ranked.select_nth_unstable(limit);
+            ranked.truncate(limit);
+        }
+        if !needle.is_empty() {
+            ranked.sort_unstable();
+        }
+        Self { ranked, hint: None }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.ranked.len()
+    }
+
+    pub(crate) fn position(&self, history: &[HistoryEntry], selected: &Accept) -> Option<usize> {
+        let Accept::TypeCommand(command) = selected else {
+            return None;
+        };
+        self.ranked
+            .iter()
+            .position(|&(_, index)| history[index].command() == command)
+    }
+
+    pub(crate) fn page(&self, history: &[HistoryEntry], start: usize, limit: usize) -> Vec<Entry> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        if let Some(hint) = self.hint.filter(|_| start == 0) {
+            return vec![Entry {
+                tier: 2,
+                score: 0,
+                label: hint.into(),
+                sublabel: Some("Start with -- to search for literal filter text".into()),
+                right: None,
+                accept: Accept::Unavailable,
+            }];
+        }
+        self.ranked
+            .iter()
+            .skip(start)
+            .take(limit)
+            .map(|&(Reverse(score), index)| {
+                let item = &history[index];
+                Entry {
+                    tier: 2,
+                    score,
+                    label: bounded_label(&item.command, 512),
+                    sublabel: Some(item.detail.to_string()),
+                    right: None,
+                    accept: Accept::TypeCommand(item.command.clone()),
+                }
+            })
+            .collect()
+    }
+}
+
+fn matcher_for(needle: &str) -> SkimMatcherV2 {
+    // Skim's score-only matrix has two rows regardless of query length.
+    // Scale its column limit by the query too, bounding quadratic scoring work
+    // while its linear fallback still finds matches in the complete command.
+    let max_columns = (64 * 1024 / needle.len().max(1)).max(1);
+    SkimMatcherV2::default()
+        .smart_case()
+        .element_limit(max_columns * 2)
+}
+
 pub(crate) fn gather(
     query: &Query,
     keybindings: &KeybindingMap,
@@ -382,30 +498,10 @@ pub(crate) fn gather(
     if limit == 0 {
         return Vec::new();
     }
-    let (filter, needle) = if query.mode == PaletteMode::History {
-        match HistoryFilter::parse(&query.text) {
-            Ok(parsed) => parsed,
-            Err(hint) => {
-                return vec![Entry {
-                    tier: 2,
-                    score: 0,
-                    label: hint.into(),
-                    sublabel: Some("Start with -- to search for literal filter text".into()),
-                    right: None,
-                    accept: Accept::Unavailable,
-                }]
-            }
-        }
-    } else {
-        (HistoryFilter::default(), query.text.as_str())
-    };
-    // Skim's score-only matrix has two rows regardless of query length.
-    // Scale its column limit by the query too, bounding quadratic scoring work
-    // while its linear fallback still finds matches in the complete command.
-    let max_columns = (64 * 1024 / needle.len().max(1)).max(1);
-    let matcher = SkimMatcherV2::default()
-        .smart_case()
-        .element_limit(max_columns * 2);
+    if query.mode == PaletteMode::History {
+        return HistoryMatches::search(&query.text, history).page(history, 0, limit);
+    }
+    let matcher = matcher_for(&query.text);
     let mut entries = Vec::new();
 
     if matches!(query.mode, PaletteMode::All | PaletteMode::Commands) {
@@ -535,43 +631,15 @@ pub(crate) fn gather(
     entries.sort_by(|a, b| a.tier.cmp(&b.tier).then(b.score.cmp(&a.score)));
     entries.truncate(limit);
     let remaining = limit - entries.len();
-    if remaining > 0 && matches!(query.mode, PaletteMode::All | PaletteMode::History) {
-        let mut ranked = Vec::new();
-        for (index, item) in history.iter().enumerate() {
-            if !filter.matches(item) {
-                continue;
-            }
-            let recency = (history.len() - index) as i64;
-            let Some(score) =
-                match_score(&matcher, needle, &item.command, Some(&item.detail), recency)
-            else {
-                continue;
-            };
-            ranked.push((Reverse(score), index));
-            if needle.is_empty() && ranked.len() == remaining {
-                break; // Already newest first.
-            }
-        }
-        // Partition small (score, index) pairs. Index preserves the previous
-        // stable ordering on ties. Only displayed rows need a clipped label.
-        if ranked.len() > remaining {
-            ranked.select_nth_unstable(remaining);
-            ranked.truncate(remaining);
-        }
-        if !needle.is_empty() {
-            ranked.sort_unstable();
-        }
-        entries.extend(ranked.into_iter().map(|(Reverse(score), index)| {
-            let item = &history[index];
-            Entry {
-                tier: 2,
-                score,
-                label: bounded_label(&item.command, 512),
-                sublabel: Some(item.detail.to_string()),
-                right: None,
-                accept: Accept::TypeCommand(item.command.clone()),
-            }
-        }));
+    if remaining > 0 && query.mode == PaletteMode::All {
+        let matches = HistoryMatches::rank(
+            &matcher,
+            &HistoryFilter::default(),
+            &query.text,
+            history,
+            remaining,
+        );
+        entries.extend(matches.page(history, 0, remaining));
     }
     entries
 }

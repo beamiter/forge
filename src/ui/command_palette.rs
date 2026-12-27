@@ -20,7 +20,7 @@ use super::dialogs::reveal_dialog_selection;
 use super::UiState;
 use crate::block_view::TermView;
 use crate::keybindings::{Action, KeybindingMap};
-use crate::palette::{Accept, Entry, HistoryEntry, PaletteMode, Query};
+use crate::palette::{Accept, Entry, HistoryEntry, HistoryMatches, PaletteMode, Query};
 
 const MAX_PALETTE_QUERY_CHARS: i32 = 16 * 1024;
 const PALETTE_CONTENT_WIDTH: i32 = 620;
@@ -372,10 +372,15 @@ fn render_rows(list: &ListBox, entries: &[Entry]) {
     }
 }
 
-enum PaletteRefresh {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PaletteRefresh {
     Query,
     Sources,
+    Previous,
+    Next,
 }
+
+pub(super) type PaletteRefreshHandler = Rc<dyn Fn(&str, PaletteRefresh)>;
 
 /// A background load can reorder rows. Match the action, original command or
 /// workflow path, since labels may be clipped or shared by multiple entries.
@@ -499,23 +504,68 @@ fn palette_placeholder(mode: PaletteMode) -> &'static str {
     }
 }
 
-/// Probe one extra history match so an exact full page still gets an exact
-/// count. Keep the extra entry outside GTK and keyboard navigation.
-fn palette_page(mut entries: Vec<Entry>, mode: PaletteMode) -> (Vec<Entry>, String) {
-    let truncated = entries.len() > MAX_PALETTE_RESULTS;
-    entries.truncate(MAX_PALETTE_RESULTS);
-    let count = entries
+#[derive(Default)]
+struct HistoryPages {
+    matches: HistoryMatches,
+    start: usize,
+}
+
+impl HistoryPages {
+    /// Only a source refresh may follow the old selection to another page.
+    /// An explicit page turn reuses the scores and selects the first new row.
+    fn update(
+        &mut self,
+        reason: PaletteRefresh,
+        query: &str,
+        history: &[HistoryEntry],
+        selected: Option<&Accept>,
+    ) -> bool {
+        match reason {
+            PaletteRefresh::Next if self.start + MAX_PALETTE_RESULTS < self.matches.len() => {
+                self.start += MAX_PALETTE_RESULTS
+            }
+            PaletteRefresh::Previous if self.start > 0 => self.start -= MAX_PALETTE_RESULTS,
+            PaletteRefresh::Previous | PaletteRefresh::Next => return false,
+            PaletteRefresh::Sources | PaletteRefresh::Query => {
+                self.matches = HistoryMatches::search(query, history);
+                self.start = selected
+                    .filter(|_| reason == PaletteRefresh::Sources)
+                    .and_then(|accept| self.matches.position(history, accept))
+                    .map_or(0, |position| {
+                        position / MAX_PALETTE_RESULTS * MAX_PALETTE_RESULTS
+                    });
+            }
+        }
+        true
+    }
+
+    fn rows(&self, history: &[HistoryEntry]) -> Vec<Entry> {
+        self.matches.page(history, self.start, MAX_PALETTE_RESULTS)
+    }
+
+    fn multiple(&self) -> bool {
+        self.matches.len() > MAX_PALETTE_RESULTS
+    }
+}
+
+fn palette_count(entries: &[Entry], history: Option<&HistoryPages>) -> String {
+    if let Some(pages) = history.filter(|pages| pages.multiple()) {
+        return format!(
+            "{}–{} / {}",
+            pages.start + 1,
+            pages.start + entries.len(),
+            pages.matches.len()
+        );
+    }
+    match entries
         .iter()
         .filter(|entry| entry.accept.is_available())
-        .count();
-    let label = match count {
-        0 => "0 results".to_string(),
+        .count()
+    {
         1 => "1 result".to_string(),
-        _ if truncated => format!("{count} shown · more matches"),
-        MAX_PALETTE_RESULTS if mode != PaletteMode::History => format!("{count} shown"),
+        MAX_PALETTE_RESULTS if history.is_none() => format!("{MAX_PALETTE_RESULTS} shown"),
         n => format!("{n} results"),
-    };
-    (entries, label)
+    }
 }
 
 fn palette_toggle_key(
@@ -605,24 +655,20 @@ impl UiState {
         )
     }
 
-    fn gather_palette_entries(
-        &self,
-        query: &Query,
-        snapshot: &PaletteSnapshot,
-    ) -> (Vec<Entry>, String) {
+    fn gather_palette_entries(&self, query: &Query, snapshot: &PaletteSnapshot) -> Vec<Entry> {
         let mut entries = crate::palette::gather(
             query,
             &self.keybinding_map.borrow(),
             &snapshot.history.entries,
             &snapshot.workflows,
-            MAX_PALETTE_RESULTS + usize::from(query.mode == PaletteMode::History),
+            MAX_PALETTE_RESULTS,
         );
         if std::env::var_os("FORGE_SAFE_MODE").is_some() {
             entries.retain(|entry| {
                 !matches!(&entry.accept, Accept::Action(action) if !action.available_in_safe_mode())
             });
         }
-        palette_page(entries, query.mode)
+        entries
     }
 
     /// Render a workflow and insert it for review.
@@ -1034,10 +1080,7 @@ impl UiState {
         list.set_margin_start(12);
         list.set_margin_end(12);
         list.set_margin_bottom(12);
-        let (initial, initial_count) =
-            self.gather_palette_entries(&Query::parse("", initial_mode), &snapshot.borrow());
-        let entries = Rc::new(RefCell::new(initial));
-        render_rows(&list, &entries.borrow());
+        let entries = Rc::new(RefCell::new(Vec::<Entry>::new()));
 
         let scrolled = ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -1102,9 +1145,11 @@ impl UiState {
             let scrolled = scrolled.downgrade();
             let count_label = count_label.downgrade();
             let mode_hint = mode_hint.downgrade();
-            Rc::new(move |entries: &[Entry], mode: PaletteMode, count: &str| {
+            move |entries: &[Entry], history: Option<&HistoryPages>| {
                 if let Some(hint) = mode_hint.upgrade() {
-                    hint.set_text(if mode == PaletteMode::History {
+                    hint.set_text(if history.is_some_and(HistoryPages::multiple) {
+                        "Alt+PgUp / PgDn  ·  Change page"
+                    } else if history.is_some() {
                         "status:failed  ·  cmd:cargo  ·  -cwd:/tmp"
                     } else {
                         "> cmd  @ hist  : flow  ? AI"
@@ -1118,11 +1163,10 @@ impl UiState {
                     scrolled.set_visible(!empty);
                 }
                 if let Some(label) = count_label.upgrade() {
-                    label.set_text(count);
+                    label.set_text(&palette_count(entries, history));
                 }
-            })
+            }
         };
-        sync_palette_chrome(&entries.borrow(), initial_mode, &initial_count);
 
         let body = gtk4::Box::new(Orientation::Vertical, 0);
         filter.set_margin_start(12);
@@ -1152,29 +1196,52 @@ impl UiState {
             let list = list.downgrade();
             let entries = entries.clone();
             let snapshot = snapshot.clone();
-            let rendered_query = RefCell::new(String::new());
+            let rendered_query = RefCell::new(None::<String>);
+            let pages = RefCell::new(HistoryPages::default());
             Rc::new(move |query: &str, reason: PaletteRefresh| {
-                // A delayed SearchEntry signal must not reset the selection
-                // after keyboard navigation or an asynchronous source refresh.
-                if matches!(reason, PaletteRefresh::Query) && *rendered_query.borrow() == query {
+                // Navigation and background loads can beat the delayed
+                // search-changed signal. Always render new text on page one.
+                let reason = if rendered_query.borrow().as_deref() != Some(query) {
+                    PaletteRefresh::Query
+                } else if reason == PaletteRefresh::Query {
                     return;
-                }
-                let Some(list) = list.upgrade() else {
-                    return;
+                } else {
+                    reason
                 };
-                let selected = match reason {
-                    PaletteRefresh::Query => None,
-                    PaletteRefresh::Sources => list.selected_row().map(|row| row.index() as usize),
-                };
+                let Some(list) = list.upgrade() else { return };
+                let selected = list
+                    .selected_row()
+                    .filter(|_| reason == PaletteRefresh::Sources)
+                    .map(|row| row.index() as usize);
                 let parsed = Query::parse(query, initial_mode);
-                let (next, count) = ui.gather_palette_entries(&parsed, &snapshot.borrow());
-                if matches!(reason, PaletteRefresh::Sources)
-                    && *rendered_query.borrow() == query
-                    && *entries.borrow() == next
-                {
-                    // A late history load can add the first match beyond
-                    // the page without changing any displayed row.
-                    sync_palette_chrome(&next, parsed.mode, &count);
+                let next = if parsed.mode == PaletteMode::History {
+                    let snapshot = snapshot.borrow();
+                    let history = &snapshot.history.entries;
+                    let mut pages = pages.borrow_mut();
+                    let entries = entries.borrow();
+                    let accept = selected
+                        .and_then(|index| entries.get(index))
+                        .map(|entry| &entry.accept);
+                    if !pages.update(reason, &parsed.text, history, accept) {
+                        return;
+                    }
+                    pages.rows(history)
+                } else {
+                    if matches!(reason, PaletteRefresh::Next | PaletteRefresh::Previous) {
+                        return;
+                    }
+                    ui.gather_palette_entries(&parsed, &snapshot.borrow())
+                };
+                let sync = |entries: &[Entry]| {
+                    let pages = pages.borrow();
+                    sync_palette_chrome(
+                        entries,
+                        (parsed.mode == PaletteMode::History).then_some(&pages),
+                    );
+                };
+                if reason == PaletteRefresh::Sources && *entries.borrow() == next {
+                    // A late load can add pages without changing a visible row.
+                    sync(&next);
                     return;
                 }
                 let selected =
@@ -1182,16 +1249,19 @@ impl UiState {
                 entries.replace(next);
                 let entries = entries.borrow();
                 render_rows(&list, &entries);
-                sync_palette_chrome(&entries, parsed.mode, &count);
+                sync(&entries);
                 if let Some(row) = selected.and_then(|index| list.row_at_index(index as i32)) {
                     list.select_row(Some(&row));
                 }
                 if let Some(row) = list.selected_row() {
                     reveal_dialog_selection(&list, &row);
                 }
-                *rendered_query.borrow_mut() = query.to_string();
+                if reason == PaletteRefresh::Query {
+                    *rendered_query.borrow_mut() = Some(query.to_string());
+                }
             })
         };
+        refresh("", PaletteRefresh::Query);
         let refresh_query = {
             let refresh = refresh.clone();
             Rc::new(move |query: &str| refresh(query, PaletteRefresh::Query))
@@ -1279,8 +1349,8 @@ impl UiState {
             &list,
             &dialog,
             self.command_palette_dialog.clone(),
-            &filter,
-            refresh_query,
+            (&filter, initial_mode),
+            refresh.clone(),
             activate,
         );
         dialog.add_controller(keys);
@@ -1455,8 +1525,8 @@ pub(super) fn palette_controller(
     list: &ListBox,
     dialog: &adw::Dialog,
     dialog_slot: Rc<RefCell<Option<adw::Dialog>>>,
-    filter: &SearchEntry,
-    refresh_query: Rc<dyn Fn(&str)>,
+    (filter, initial_mode): (&SearchEntry, PaletteMode),
+    refresh: PaletteRefreshHandler,
     activate: Rc<dyn Fn(usize)>,
 ) -> EventControllerKey {
     let keys = EventControllerKey::new();
@@ -1506,12 +1576,17 @@ pub(super) fn palette_controller(
             forward_opening_key(controller, &filter);
         }
     });
+    let input = crate::find_input::FindInput::default();
+    input.bind(filter);
     let filter = filter.clone();
     keys.connect_key_pressed(move |controller, key, _, state| {
         // The dialog owns this controller; callbacks must not own it back.
         let Some(dialog) = dialog.upgrade() else {
             return false.into();
         };
+        if input.composing() {
+            return false.into();
+        }
         if key == Key::Escape || is_toggle(key, state) {
             dialog_slot.borrow_mut().take();
             dialog.force_close();
@@ -1520,11 +1595,27 @@ pub(super) fn palette_controller(
         if matches!(key, Key::Return | Key::KP_Enter) {
             // search-changed is delayed; accept against the text that is
             // visible now, while retaining selection if it has not changed.
-            refresh_query(&filter.text());
+            refresh(&filter.text(), PaletteRefresh::Query);
             if let Some(row) = list.selected_row() {
                 activate(row.index() as usize);
             }
             return true.into();
+        }
+        if state & gtk4::accelerator_get_default_mod_mask() == ModifierType::ALT_MASK {
+            let page = match key {
+                Key::Page_Down | Key::KP_Page_Down => Some(PaletteRefresh::Next),
+                Key::Page_Up | Key::KP_Page_Up => Some(PaletteRefresh::Previous),
+                _ => None,
+            };
+            if let Some(reason) = page {
+                // A prefix can switch into or out of History before the
+                // delayed search signal. Other modes keep the eight-row step.
+                let query = filter.text();
+                if Query::parse(&query, initial_mode).mode == PaletteMode::History {
+                    refresh(&query, reason);
+                    return true.into();
+                }
+            }
         }
         let ctrl_only = state.contains(ModifierType::CONTROL_MASK)
             && !state.intersects(
@@ -1544,7 +1635,7 @@ pub(super) fn palette_controller(
         if let Some(delta) = step_delta {
             // Match the displayed text before moving. The delayed signal
             // skips this same query, so it cannot reset the new selection.
-            refresh_query(&filter.text());
+            refresh(&filter.text(), PaletteRefresh::Query);
             let mut count = 0i32;
             while list.row_at_index(count).is_some() {
                 count += 1;
@@ -1674,8 +1765,8 @@ mod tests {
                 &list,
                 &dialog,
                 Rc::new(RefCell::new(None)),
-                &filter,
-                Rc::new(move |_| {
+                (&filter, PaletteMode::All),
+                Rc::new(move |_, _| {
                     render_rows(&refresh, &entries);
                     observed.set(true);
                 }),
@@ -1737,7 +1828,55 @@ mod tests {
             dialog.force_close();
             wait_for("closed palette", || window.visible_dialog().is_none());
         }
+        check_history_page_keys();
         window.close();
+    }
+
+    fn check_history_page_keys() {
+        use super::*;
+
+        for (mode, history_query, other_query) in [
+            (PaletteMode::All, "  @cargo", "cargo"),
+            (PaletteMode::History, "cargo", ">open"),
+            (PaletteMode::Workflows, "@cargo", ":build"),
+        ] {
+            let dialog = unified_palette_dialog(mode);
+            let filter = SearchEntry::new();
+            let list = ListBox::new();
+            for index in 0..12 {
+                list.append(&Label::new(Some(&index.to_string())));
+            }
+            list.select_row(list.row_at_index(0).as_ref());
+            let last = Rc::new(Cell::new(PaletteRefresh::Query));
+            let observed = last.clone();
+            let keys = palette_controller(
+                |_, _| false,
+                &list,
+                &dialog,
+                Rc::new(RefCell::new(None)),
+                (&filter, mode),
+                Rc::new(move |_, reason| observed.set(reason)),
+                Rc::new(|_| panic!("page navigation must not activate a row")),
+            );
+            let press = |key: Key, mods: ModifierType| {
+                assert!(keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &mods]));
+                list.selected_row().unwrap().index()
+            };
+            let alt = ModifierType::ALT_MASK;
+            filter.set_text(history_query);
+            assert_eq!(press(Key::Page_Down, ModifierType::empty()), 8);
+            assert_eq!(press(Key::Page_Up, ModifierType::empty()), 0);
+            assert_eq!(press(Key::Page_Down, alt), 0);
+            assert!(last.get() == PaletteRefresh::Next);
+            assert_eq!(press(Key::KP_Page_Up, alt), 0);
+            assert!(last.get() == PaletteRefresh::Previous);
+
+            // No main-loop iteration between editing and pressing the key.
+            filter.set_text(other_query);
+            assert_eq!(press(Key::KP_Page_Down, alt), 8);
+            assert!(last.get() == PaletteRefresh::Query);
+            assert_eq!(press(Key::Page_Up, alt), 0);
+        }
     }
 
     #[test]
@@ -1920,7 +2059,9 @@ mod tests {
             .split_once("return true.into();")
             .unwrap()
             .0;
-        let refresh = enter.find("refresh_query(&filter.text());").unwrap();
+        let refresh = enter
+            .find("refresh(&filter.text(), PaletteRefresh::Query);")
+            .unwrap();
         let selection = enter.find("list.selected_row()").unwrap();
         let activation = enter.find("activate(row.index() as usize)").unwrap();
         assert!(refresh < selection && selection < activation);
@@ -1932,7 +2073,9 @@ mod tests {
             .split_once("return true.into();")
             .unwrap()
             .0;
-        let refresh = movement.find("refresh_query(&filter.text());").unwrap();
+        let refresh = movement
+            .find("refresh(&filter.text(), PaletteRefresh::Query);")
+            .unwrap();
         let selection = movement.find("list.selected_row()").unwrap();
         let reveal = movement
             .find("reveal_dialog_selection(&list, &row)")
@@ -1967,32 +2110,71 @@ mod tests {
     }
 
     #[test]
-    fn history_page_distinguishes_exact_limit_from_an_extra_matching_row() {
-        use super::{palette_page, Accept, Entry, PaletteMode, MAX_PALETTE_RESULTS};
+    fn history_pages_cover_the_snapshot_and_stop_at_both_ends() {
+        use super::{palette_count, Accept, HistoryPages, PaletteRefresh::*, MAX_PALETTE_RESULTS};
+        let history = (0..2_000)
+            .map(|id| unreported(&format!("echo 日志 {id}")))
+            .collect::<Vec<_>>();
+        let mut pages = HistoryPages::default();
+        assert!(pages.update(Query, "", &history, None));
+        assert!(!pages.update(Previous, "", &history, None));
+        for page in 0..20 {
+            let rows = pages.rows(&history);
+            assert_eq!(rows.len(), MAX_PALETTE_RESULTS);
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(
+                    row.accept,
+                    Accept::TypeCommand(history[page * MAX_PALETTE_RESULTS + i].command().clone())
+                );
+            }
+            assert_eq!(pages.update(Next, "", &history, None), page < 19);
+        }
+        assert_eq!(
+            palette_count(&pages.rows(&history), Some(&pages)),
+            "1901–2000 / 2000"
+        );
+        assert!(pages.update(Previous, "", &history, None));
+        assert_eq!(pages.start, 1800);
+        for (filter, count) in [
+            ("cmd:日志", "1–100 / 2000"),
+            ("cmd:1999", "1 result"),
+            ("cmd:", "0 results"),
+            ("missing", "0 results"),
+        ] {
+            assert!(pages.update(Query, filter, &history, None));
+            assert_eq!(pages.start, 0);
+            assert_eq!(palette_count(&pages.rows(&history), Some(&pages)), count);
+        }
+        assert!(!pages.update(Next, "missing", &history, None));
+    }
 
-        let rows = |count| {
-            (0..count)
-                .map(|index| Entry {
-                    tier: 2,
-                    score: 0,
-                    label: index.to_string(),
-                    sublabel: None,
-                    right: None,
-                    accept: Accept::TypeCommand(index.to_string().into()),
-                })
-                .collect::<Vec<_>>()
-        };
-        let page = |count| palette_page(rows(count), PaletteMode::History);
-        assert_eq!(page(0).1, "0 results");
-        assert_eq!(page(1).1, "1 result");
-        let (before, count) = page(MAX_PALETTE_RESULTS);
-        assert_eq!(count, "100 results");
-        let (after, count) = page(MAX_PALETTE_RESULTS + 1);
-        assert_eq!(count, "100 shown · more matches");
-        assert_eq!(before, after);
-        let mut invalid = rows(1);
-        invalid[0].accept = Accept::Unavailable;
-        assert_eq!(palette_page(invalid, PaletteMode::History).1, "0 results");
+    #[test]
+    fn history_pages_follow_full_command_over_a_new_rank_boundary() {
+        use super::{palette_count, refreshed_selection, HistoryPages, PaletteRefresh::*};
+        let prefix = "界".repeat(520);
+        let mut history = (0..100)
+            .map(|id| unreported(&format!("{prefix} echo-{id}")))
+            .collect::<Vec<_>>();
+        let mut pages = HistoryPages::default();
+        pages.update(Query, "echo", &history, None);
+        let before = pages.rows(&history);
+        assert_eq!(palette_count(&before, Some(&pages)), "100 results");
+        assert_eq!(before[0].label, before[99].label);
+        // A better fuzzy match arriving from disk pushes the selected
+        // command across the page boundary despite identical previews.
+        history.push(unreported("echo"));
+        pages.update(Sources, "echo", &history, Some(&before[99].accept));
+        let after = pages.rows(&history);
+        assert_eq!(palette_count(&after, Some(&pages)), "101–101 / 101");
+        assert_eq!(refreshed_selection(&before, 99, &after), Some(0));
+        assert!(!pages.update(Next, "echo", &history, None));
+        assert!(pages.update(Previous, "echo", &history, None));
+        assert_eq!(
+            palette_count(&pages.rows(&history), Some(&pages)),
+            "1–100 / 101"
+        );
+        pages.update(Query, "echo", &history, Some(&before[99].accept));
+        assert_eq!(pages.start, 0);
     }
 
     #[test]
