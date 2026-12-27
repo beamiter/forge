@@ -3067,11 +3067,8 @@ impl FinishedBlock {
         });
         #[cfg(any(test, forge_legacy_renderer))]
         let command_render_cols = Rc::new(Cell::new(0_i64));
-        // Defer feeds until the widget is actually mapped — VTE's internal
-        // grid resize from set_size() doesn't take effect until the widget is
-        // realized, so feeding immediately wraps content at a smaller default
-        // width (the ls-output misalignment bug). connect_map fires once the
-        // widget has been allocated, when the grid actually matches set_size.
+        // Defer feeds until the widget is realized so VTE uses the requested
+        // grid. Mapping can still precede GTK's first pixel allocation.
         // One-shot: re-mapping during scroll must not re-feed.
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(command_vte) = &command_vte {
@@ -3085,10 +3082,14 @@ impl FinishedBlock {
                     return;
                 }
                 fed.set(true);
-                // A pane narrower than the recorded width wraps the command
-                // onto more rows; size the grid and the pixel request for the
-                // wrapped count or the settle pass fights the allocation.
-                let eff_cols = effective_render_cols(w, cols_for_map);
+                // Keep Chat's text-sized grid until there is a real width.
+                // Falling back to the whole pane forces a second feed on refit.
+                let chat = w.has_css_class("chat-command-terminal");
+                let eff_cols = if chat && w.width() == 0 {
+                    w.column_count().clamp(1, cols_for_map)
+                } else {
+                    effective_render_cols(w, cols_for_map)
+                };
                 command_render_cols.set(eff_cols);
                 let requested_cmd_rows = if eff_cols < cols_for_map {
                     output_visual_row_count(&String::from_utf8_lossy(&cmd_bytes_for_map), eff_cols)
@@ -3102,9 +3103,17 @@ impl FinishedBlock {
                 // Keep a recovery ring while the first native allocation
                 // settles; the tail-gated fit retires it after the full feed.
                 w.set_scrollback_lines(scrollback);
-                w.feed(&finished_snapshot_stream(&String::from_utf8_lossy(
-                    &cmd_bytes_for_map,
-                )));
+                // This command VTE is fresh and fed exactly once on map.
+                // Erasing even its empty screen can advance VTE's absolute
+                // cursor row, leaving blank space under a one-line command.
+                // Later refits still need the ordered in-stream clear.
+                if chat {
+                    w.feed(&cmd_bytes_for_map);
+                } else {
+                    w.feed(&finished_snapshot_stream(&String::from_utf8_lossy(
+                        &cmd_bytes_for_map,
+                    )));
+                }
                 hide_chat_snapshot_cursor(w);
                 let tail = snapshot_settle_tail(&String::from_utf8_lossy(&cmd_bytes_for_map));
                 settle_finished_terminal_after_feed(w, tail.as_deref());

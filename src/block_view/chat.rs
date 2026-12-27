@@ -983,6 +983,11 @@ pub(super) fn viewport_height_for(vte: &impl IsA<gtk4::Widget>) -> Option<i32> {
             && widget.has_css_class("block-alt-keeps-dock");
         if widget.has_css_class("chat-canvas") {
             let mut height = widget.height();
+            // A Wayland map can precede the first allocation. There is no
+            // usable grid yet, and the history overlay cannot measure at 0.
+            if height <= 1 {
+                return None;
+            }
             let dock = widget.last_child()?;
             // Preserve the footer budget for an inline agent's transcript.
             // The controls remain visible within the hidden parent so their
@@ -1021,7 +1026,10 @@ pub(super) fn viewport_height_for(vte: &impl IsA<gtk4::Widget>) -> Option<i32> {
                     height -= controls.measure(Orientation::Vertical, width).1;
                 }
                 if let Some(history) = widget.first_child() {
-                    height -= history.measure(Orientation::Vertical, widget.width()).0;
+                    let width = widget
+                        .width()
+                        .max(history.measure(Orientation::Horizontal, -1).0);
+                    height -= history.measure(Orientation::Vertical, width).0;
                 }
             }
             return (height > 1).then_some(height);

@@ -94,6 +94,10 @@ mod imp {
                         rows,
                         terminal.char_height().max(1) as i32,
                     ) + super::super::blocks::terminal_vertical_insets(&terminal);
+                    // The asynchronous VTE fit may discover more rows than
+                    // the text estimate. The inner box needs its current
+                    // minimum before we can measure it at the assigned height.
+                    let height = height.max(measured.0);
                     return (height, height, -1, -1);
                 }
                 // Preserve the prompt chevron and CSS insets, replacing only the

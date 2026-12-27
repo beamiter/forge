@@ -16,6 +16,19 @@ fn settle() {
 fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
     gtk::init().expect("GTK display");
     crate::ui::reference_shell::install_css();
+    // The initial grid query can run before the compositor sizes the canvas.
+    // Exercise the same overlay minimum with G_DEBUG=fatal-warnings.
+    let canvas = gtk::Box::new(Orientation::Vertical, 0);
+    canvas.add_css_class("chat-canvas");
+    let history = gtk::Overlay::new();
+    history.set_size_request(46, 38);
+    let dock = gtk::Box::new(Orientation::Vertical, 0);
+    let input = gtk::Label::new(Some("prompt"));
+    dock.append(&input);
+    canvas.append(&history);
+    canvas.append(&dock);
+    assert_eq!(super::chat::viewport_height_for(&input), None);
+
     let mut config = crate::config::Config::safe_defaults();
     config.terminal_mode = crate::config::TerminalMode::Chat;
     super::install_block_css(&config);
@@ -25,7 +38,8 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
     list.add_css_class("block-list");
     let long_command = format!("printf '%s\\n' {}", "some-long-value ".repeat(12));
     let mut cards = Vec::new();
-    for (id, command) in [(1, "pwd"), (2, long_command.as_str())] {
+    let commands = [(1, "pwd"), (2, long_command.as_str()), (3, "pwd\n")];
+    for (id, command) in commands {
         let card = FinishedBlock::new(
             id,
             "$ ",
@@ -55,10 +69,28 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
         .build();
     window.add_css_class("reference-shell");
     window.add_css_class("forge-window");
+    let short = cards[0].command_vte_for_test();
+    let short_cols = short.column_count();
+    let mapped_cols = std::rc::Rc::new(std::cell::Cell::new(0));
+    short.connect_map({
+        let mapped_cols = mapped_cols.clone();
+        move |terminal| mapped_cols.set(terminal.column_count())
+    });
     window.present();
     for width in [900, 420, 760] {
         window.set_default_size(width, 600);
         settle();
+        assert_eq!(
+            mapped_cols.get(),
+            short_cols,
+            "first map must keep the short command grid"
+        );
+        assert_eq!(short.row_count(), 1, "one-line command grew a blank row");
+        assert_eq!(
+            cards[2].command_vte_for_test().row_count(),
+            2,
+            "a trailing line break needs a real second row"
+        );
         assert!(
             window.width() <= width + 1,
             "chat content must allow the requested window width: requested {width}, got {}",
@@ -111,13 +143,13 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
                     .filter(|c| !c.is_whitespace())
                     .collect::<String>()
             };
-            let expected = normalize(if i == 0 { "pwd" } else { &long_command });
+            let expected = normalize(commands[i].1);
             assert!(
                 normalize(rendered.as_str()).contains(&expected),
                 "the complete command must survive wrapping at {width}px: {rendered:?}"
             );
             let rows = super::blocks::output_visual_row_count(
-                if i == 0 { "pwd" } else { &long_command },
+                commands[i].1,
                 card.command_vte_for_test().column_count(),
             );
             assert!(
@@ -142,11 +174,25 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
                 .unwrap();
         }
     }
-    let before = cards[0]
-        .command_vte_for_test()
+    let capsule = short
         .ancestor(super::command_row::CommandRow::static_type())
-        .unwrap()
-        .width();
+        .unwrap();
+    // A later VTE fit can raise its minimum without changing the width.
+    // The capsule must follow that request in both directions.
+    let initial = capsule.height();
+    let request = short.height_request();
+    let taller = initial + short.char_height() as i32;
+    short.set_height_request(taller);
+    settle();
+    assert!(capsule.height() >= taller, "late command row would clip");
+    short.set_height_request(request);
+    settle();
+    assert_eq!(
+        capsule.height(),
+        initial,
+        "stale command row would leave a gap"
+    );
+    let before = capsule.width();
     config.default_font_scale *= 1.25;
     for card in &cards {
         super::alt_screen::apply_snapshot_theme_to_vte(card.command_vte_for_test(), &config);
