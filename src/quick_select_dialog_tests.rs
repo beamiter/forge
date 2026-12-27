@@ -210,20 +210,10 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             !marks.is_active() && !marks_popup.is_mapped() && text.is_focus()
         });
     };
-    let add_host = || {
+    let add_filter = |example: &str| {
         press(Key::F1, ModifierType::empty());
         wait_for("filter menu is mapped", || popup.is_mapped());
-        let mut controls = Vec::new();
-        descendants(popup.upcast_ref(), &mut controls);
-        let host = controls
-            .iter()
-            .filter_map(|w| w.downcast_ref::<gtk::Label>())
-            .find(|label| label.text() == "host:example.org")
-            .unwrap();
-        host.ancestor(gtk::Button::static_type())
-            .and_downcast::<gtk::Button>()
-            .unwrap()
-            .emit_clicked();
+        menu_item(&popup, example).emit_clicked();
         wait_for("returned from filter menu", || {
             !filters.is_active() && text.is_focus()
         });
@@ -384,6 +374,21 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(text.is_focus() && mark(40).is_active() && mark(42).is_active());
     assert!(status.text().contains("0/2 marked"));
     assert!(!all.is_sensitive() && !json.is_sensitive());
+
+    query.set_text("-“中文项目");
+    assert!(status.text().starts_with("Invalid phrase"));
+    assert!(!copy.is_sensitive() && !marks.is_sensitive());
+    press(Key::F3, ModifierType::empty());
+    press(Key::Return, invert);
+    assert!(owns_keyboard(&window) && list.selected_row().is_none());
+    query.set_text("-“中文项目”");
+    assert_visible(0);
+    assert!(status.text().contains("40 of 80 · 0/2 marked"));
+    assert!(copy.is_sensitive() && !all.is_sensitive() && !json.is_sensitive());
+    press(Key::F3, ModifierType::empty());
+    assert_visible(40);
+    press(Key::F3, ModifierType::empty());
+    assert_visible(0);
 
     query.set_text("-port:443-");
     press(Key::F3, ModifierType::empty());
@@ -614,7 +619,12 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     // Always append a complete token. Select only its editable value,
     // using character offsets even when the existing query is non-ASCII.
     query.set_text("类型：网址");
-    add_host();
+    add_filter("Exclude text");
+    assert_eq!(query.text(), "类型：网址 -\"generated\"");
+    assert_eq!(query.selection_bounds(), Some((8, 17)));
+    assert!(copy.is_sensitive());
+    query.set_text("类型：网址");
+    add_filter("host:example.org");
     assert_eq!(query.text(), "类型：网址 host:example.org");
     assert_eq!(query.selection_bounds(), Some((11, 22)));
     assert!(!copy.is_sensitive());
@@ -622,11 +632,11 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(copy.is_sensitive());
     let prefix = "中".repeat(MAX_QUERY_CHARS - " host:example.org".len());
     query.set_text(&prefix);
-    add_host();
+    add_filter("host:example.org");
     assert_eq!(query.text(), format!("{prefix} host:example.org"));
     let full = format!("{prefix}中");
     query.set_text(&full);
-    add_host();
+    add_filter("host:example.org");
     assert_eq!(query.text(), full);
     query.set_text("中");
     press(Key::Down, ModifierType::empty());

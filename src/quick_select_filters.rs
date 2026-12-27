@@ -14,6 +14,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("Line range", "line:7-20"),
     ("Column", "col:2"),
     ("Exclude", "-dir:target"),
+    ("Exclude text", "-\"generated\""),
 ];
 
 fn insert_example(entry: &gtk::Entry, example: &str) {
@@ -32,7 +33,14 @@ fn insert_example(entry: &gtk::Entry, example: &str) {
         return;
     }
     entry.insert_text(&addition, &mut end);
-    let (_, value) = example.split_once(':').unwrap();
+    // Leave the exclusion prefix and both quote marks in the entry.
+    let (value, end) = match example
+        .strip_prefix("-\"")
+        .and_then(|s| s.strip_suffix('"'))
+    {
+        Some(phrase) => (phrase, end - 1),
+        None => (example.split_once(':').unwrap().1, end),
+    };
     entry.select_region(end - value.chars().count() as i32, end);
 }
 

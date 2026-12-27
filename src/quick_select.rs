@@ -890,20 +890,24 @@ impl QuickSelect {
         let mut columns = Vec::new();
         let mut rest = query.trim_start();
         let mut since_host = rest;
-        while let Some(first) = rest.chars().next() {
-            if matches!(first, '"' | '“' | '「' | '『') {
-                let Some((phrase, after)) = quoted_term(rest) else {
+        while !rest.is_empty() {
+            // A minus negates a quoted phrase or a recognized field only.
+            // Keep it in plain search terms such as -v and --release.
+            let after_minus = rest.strip_prefix('-');
+            let exclude = after_minus.is_some();
+            let term = after_minus.unwrap_or(rest);
+            if term.starts_with(['"', '“', '「', '『']) {
+                let Some((phrase, after)) = quoted_term(term) else {
                     self.error = Some(FilterError::Phrase);
                     return;
                 };
-                phrases.push(phrase);
+                phrases.push((phrase, exclude));
                 rest = after;
                 continue;
             }
             let input = rest;
             let (token, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
             rest = after.trim_start();
-            let exclude = token.starts_with('-');
             let Some((field, list)) = token
                 .strip_prefix('-')
                 .unwrap_or(token)
@@ -1106,7 +1110,9 @@ impl QuickSelect {
                     }
                 }
                 (words.iter().all(|word| item.search.contains(*word))
-                    && phrases.iter().all(|phrase| value.contains(*phrase)))
+                    && phrases
+                        .iter()
+                        .all(|&(phrase, exclude)| value.contains(phrase) != exclude))
                 .then_some(id)
             })
             .fold(0, |mask, id| mask | (1 << id));
@@ -1296,7 +1302,7 @@ impl QuickSelect {
             FilterError::Host => Some("Try host:example.org,::1 or -主机：*.example.org"),
             FilterError::Port => Some("Try port:443,8000-8099 or -端口：22 · Range 0–65535"),
             FilterError::Extension => Some("Try ext:rs,md or -后缀：tar.gz"),
-            FilterError::Phrase => Some("Use paired quotes around a phrase, e.g. “年度 报告”"),
+            FilterError::Phrase => Some("Use paired quotes, e.g. “年度 报告” or -“临时 文件”"),
         }
     }
 
@@ -3662,6 +3668,63 @@ mod tests {
         picker.filter("『plain』");
         assert_eq!(picker.copy_at(0).as_deref(), Some("./plain"));
         assert!(!picker.status().contains("Invalid"));
+    }
+
+    #[test]
+    fn excluded_phrases_match_only_literal_value_text_and_keep_plain_dashes() {
+        let mut picker = QuickSelect::new();
+        picker.scan(r#""./src/临时 文件.rs" "./src/临时  文件.rs" ./src/Generated.rs ./src/-v.rs https://example.org/src"#);
+        picker.filter(r#"type:path "src" -“临时 文件” -"GENERATED" -「path」"#);
+        assert_eq!(
+            picker.copy_all().as_deref(),
+            Some("./src/临时  文件.rs\n./src/-v.rs")
+        );
+        picker.filter("ext:rs -『临时』 -「generated」 -“GENERATED”");
+        assert_eq!(picker.copy_all().as_deref(), Some("./src/-v.rs"));
+        picker.filter(r#"-v -"*.rs""#);
+        assert_eq!(picker.copy_all().as_deref(), Some("./src/-v.rs"));
+        picker.filter(r#""src" -"src""#);
+        assert_eq!(picker.len(), 0);
+        assert_eq!(picker.filter_error(), None);
+        // A multiword phrase and Unicode folding must not shift host validation.
+        picker.filter(r#"-"İ host:elsewhere" host:example.org"#);
+        assert_eq!(
+            picker.copy_all().as_deref(),
+            Some("https://example.org/src")
+        );
+        picker.filter(r#"-"İ host:elsewhere" host:K.example.org"#);
+        assert_eq!(picker.filter_error(), Some("Invalid host"));
+    }
+
+    #[test]
+    fn incomplete_phrase_exclusions_block_copy_and_preserve_hidden_marks() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./src/main.rs:2 ./generated/lib.rs:8");
+        picker.set_marked(1, true);
+        for invalid in [
+            "-\"",
+            "-\"\"",
+            "ext:rs -“generated",
+            "type:path type:url -「 」",
+            "-『generated」",
+            "-\"generated\"word",
+        ] {
+            picker.filter(invalid);
+            assert_eq!(picker.filter_error(), Some("Invalid phrase"), "{invalid}");
+            picker.filter_marked();
+            assert_eq!(picker.copy_at(0), None);
+            assert_eq!(picker.copy_row(1), None);
+            assert_eq!(picker.copy_all(), None);
+            assert_eq!(picker.copy_json(), None);
+            assert_eq!(picker.copy_paths(), None);
+            assert_eq!(picker.undo_marks().len(), 0);
+        }
+        picker.filter("-“generated”");
+        assert_eq!(picker.status(), "1 of 2 · 0/1 marked");
+        assert_eq!(picker.copy_at(0).as_deref(), Some("./src/main.rs:2"));
+        assert_eq!(picker.copy_paths(), None);
+        picker.filter_marked();
+        assert_eq!(picker.copy_paths().as_deref(), Some("./generated/lib.rs"));
     }
 
     #[test]
