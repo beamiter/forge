@@ -12,7 +12,7 @@ import tempfile
 import time
 
 from native import Atspi, accessible_text, application_nodes, first_named, start_accessibility, wait_for
-from native_jsh import application, pty_columns, window_for, xdotool
+from native_jsh import application as native_application, pty_columns, window_for, xdotool
 
 
 @contextmanager
@@ -31,6 +31,33 @@ def hold_x11_display():
     finally:
         if x11.XCloseDisplay(display) != 0:
             raise RuntimeError('Could not close the X11 test display')
+
+
+@contextmanager
+def application(binary, config, environment, log_path, restore, launch_args=()):
+    # The GUI otherwise starts a detached workspace host that outlives the
+    # temporary fixture. Own it here and reap it after the GUI, even on failure.
+    # Keep the state path under 70 bytes so jterm puts its socket inside it.
+    with tempfile.TemporaryDirectory(prefix='forge-ws-', dir='/tmp') as state:
+        env = dict(environment, JTERM_WORKSPACE_STATE_DIR=state)
+        endpoint = Path(state) / 'run/host.sock'
+        with subprocess.Popen([binary, '--jterm-session-host'], cwd=config.parent, env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL) as host:
+            def ready():
+                if host.poll() is not None:
+                    raise RuntimeError(f'Fixture session host exited with {host.returncode}')
+                return endpoint.is_socket()
+
+            try:
+                wait_for('private session host', ready)
+                with native_application(binary, config, env, log_path, restore, launch_args) as process:
+                    yield process
+            finally:
+                host.terminate()
+                try:
+                    host.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    host.kill()
 
 
 SHELL = r"""#!/usr/bin/python3
@@ -165,7 +192,7 @@ def fixture(root, mode, transcript=SHELL):
            if not key.startswith(('JSH_', 'JTERM_SHARED_'))
            and key not in ('FORGE_SHELL', 'FORGE_HISTORY_PATH', 'BASH_ENV')}
     for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
-                'XDG_RUNTIME_DIR', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'JTERM_WORKSPACE_STATE_DIR'):
+                'XDG_RUNTIME_DIR', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'):
         directory = root / key
         directory.mkdir(mode=0o700)
         env[key] = str(directory)
