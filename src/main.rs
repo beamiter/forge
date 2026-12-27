@@ -2240,7 +2240,9 @@ pub fn run() -> glib::ExitCode {
                 ui::CrossBlockSearchToggleRoute::Proceed => {}
             }
 
-            if composer_owns_enter {
+            if composer_owns_enter
+                || (dialog_open && ui::block_search_copy_key(keyval, state, action))
+            {
                 return false.into();
             }
             let Some(chord) = chord else {

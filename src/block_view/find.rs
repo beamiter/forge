@@ -1063,6 +1063,32 @@ fn cross_block_match_count(regex: &regex::Regex, line: &str, whole_word: bool) -
     super::cross_block_matches::line_matches(regex, line, whole_word).count()
 }
 
+#[path = "cross_block_lines.rs"]
+mod copied_lines;
+use copied_lines::{matching_lines_text, MatchedLine};
+#[cfg(test)]
+use copied_lines::{MATCH_CHANGED, MATCH_COPY_LIMIT};
+
+fn missing_output_edges(record: BackendRecordRef<'_>) -> (bool, bool) {
+    use jterm_core::output_notice::FinishedOutputNotice;
+    match record {
+        BackendRecordRef::Block(block) => match block.output_notice.as_deref() {
+            None => (false, false),
+            Some(notice) => match FinishedOutputNotice::parse(notice) {
+                Some(FinishedOutputNotice::EarlierNotRetained) => (true, false),
+                Some(FinishedOutputNotice::TextTruncated) => (false, true),
+                Some(FinishedOutputNotice::PartlyRetained) | None => (true, true),
+            },
+        },
+        // Unified's single flag covers both a dropped head and a replay
+        // stopped by the text budget. Only interior lines are unambiguous.
+        BackendRecordRef::Metadata { snapshot, .. } => {
+            let truncated = snapshot.is_some_and(|s| s.truncated);
+            (truncated, truncated)
+        }
+    }
+}
+
 /// One result row from the built-in cross-block substring/regex scan. Carries enough
 /// context for a flat result list — block id (for jump), surface flag (so
 /// the per-block VTE search cursor goes to the right widget), the 1-based
@@ -1074,13 +1100,15 @@ pub struct CrossBlockHit {
     pub is_output: bool,
     pub line_no: usize,
     pub line_text: String,
+    /// Browsing without a text query produces no matching line.
+    pub(crate) matched_line: Option<MatchedLine>,
     pub cmd_preview: String,
     /// Outcome of the record the hit came from. Optional palette chrome —
     /// carried so the row can show which `cargo build` failed without making
     /// the user jump to each one (parity with anvil).
     pub exit_code: Option<i32>,
     pub duration_ms: Option<u64>,
-    pub cwd: Option<String>,
+    pub cwd: Option<std::sync::Arc<str>>,
     /// Zero-based index of this hit's FIRST match among all matches on this
     /// record's surface, counted in reading order.
     ///
@@ -1246,10 +1274,11 @@ fn metadata_filter_hit(
         is_output,
         line_no,
         line_text: snippet(line),
+        matched_line: None,
         cmd_preview: command_preview(command),
         exit_code: record.exit_code(),
         duration_ms: record.duration_ms(),
-        cwd: record.cwd().map(str::to_string),
+        cwd: record.cwd().map(Into::into),
         occurrence: 0,
     })
 }
@@ -1409,38 +1438,34 @@ fn pattern_search_hits_with_budget<'a>(
         }
 
         let command = record.command();
-        // Most scanned records have no hit. Do not allocate their subtitles
-        // or walk long command lines during output-only searches.
-        let cmd_preview = std::cell::LazyCell::new(|| command_preview(command));
-        let (skip_command, start_line, mut occurrence) = match resume_mid {
-            Some(CrossBlockSearchMidRecord {
-                on_output: true,
-                next_line,
-                occurrence,
-            }) => (true, next_line, occurrence),
-            Some(CrossBlockSearchMidRecord {
-                on_output: false,
-                next_line,
-                occurrence,
-            }) => (false, next_line, occurrence),
-            None => (false, 0, 0usize),
-        };
-
-        // Cmd surface — usually 1 line, but multiline commands exist.
-        // `occurrence` counts matches, not matching lines, because that is
-        // the unit VTE's search cursor advances by.
-        if !skip_command && scope.includes_command() {
-            for (ln_idx, line) in super::cross_block_matches::lines_from(command, start_line) {
-                if hits.len() >= max_hits {
-                    return (hits, None);
-                }
+        let first_hit = hits.len();
+        let exit_code = record.exit_code();
+        let duration_ms = record.duration_ms();
+        // Share the full path between matches on both surfaces. Records
+        // without a matching line never need to allocate a path.
+        let cwd = std::cell::LazyCell::new(|| record.cwd().map(std::sync::Arc::<str>::from));
+        // Search the command before the output, and skip it on an
+        // output resume to preserve the original surface occurrence.
+        let resume_output = resume_mid.as_ref().is_some_and(|m| m.on_output);
+        for is_output in [false, true] {
+            let surface = match is_output {
+                false if scope.includes_command() && !resume_output => command,
+                true if scope.includes_output() => record.output().unwrap_or(""),
+                _ => continue,
+            };
+            // The jump cursor counts matches separately on each surface.
+            let (start_line, mut occurrence) = resume_mid
+                .as_ref()
+                .filter(|m| m.on_output == is_output)
+                .map_or((0, 0), |m| (m.next_line, m.occurrence));
+            for (ln_idx, line) in super::cross_block_matches::lines_from(surface, start_line) {
                 if !must_advance && scan_budget.exhausted() {
                     return (
                         hits,
                         Some(CrossBlockSearchCursor {
                             record_index: index,
                             mid: Some(CrossBlockSearchMidRecord {
-                                on_output: false,
+                                on_output: is_output,
                                 next_line: ln_idx,
                                 occurrence,
                             }),
@@ -1452,63 +1477,27 @@ fn pattern_search_hits_with_budget<'a>(
                 if let Some((line_text, matches)) =
                     super::cross_block_matches::line_hit(re, line, options.whole_word)
                 {
-                    hits.push(CrossBlockHit {
-                        block_id: record.id(),
-                        is_output: false,
-                        line_no: ln_idx + 1,
-                        line_text,
-                        cmd_preview: cmd_preview.clone(),
-                        exit_code: record.exit_code(),
-                        duration_ms: record.duration_ms(),
-                        cwd: record.cwd().map(str::to_string),
-                        occurrence,
-                    });
-                    occurrence = occurrence.saturating_add(matches);
-                }
-            }
-        }
-
-        if hits.len() >= max_hits {
-            break;
-        }
-
-        if scope.includes_output() {
-            let output_start = if skip_command { start_line } else { 0 };
-            let mut occurrence = if skip_command { occurrence } else { 0usize };
-            let output = record.output().unwrap_or("");
-            for (ln_idx, line) in super::cross_block_matches::lines_from(output, output_start) {
-                if hits.len() >= max_hits {
-                    return (hits, None);
-                }
-                if !must_advance && scan_budget.exhausted() {
-                    return (
-                        hits,
-                        Some(CrossBlockSearchCursor {
-                            record_index: index,
-                            mid: Some(CrossBlockSearchMidRecord {
-                                on_output: true,
-                                next_line: ln_idx,
-                                occurrence,
-                            }),
-                        }),
+                    // Only matching records need a title. Reuse the first
+                    // row's preview instead of keeping a second copy here.
+                    let cmd_preview = hits.get(first_hit).map_or_else(
+                        || command_preview(command),
+                        |first| first.cmd_preview.clone(),
                     );
-                }
-                must_advance = false;
-                scan_budget.consume_bytes(line.len());
-                if let Some((line_text, matches)) =
-                    super::cross_block_matches::line_hit(re, line, options.whole_word)
-                {
                     hits.push(CrossBlockHit {
                         block_id: record.id(),
-                        is_output: true,
+                        is_output,
                         line_no: ln_idx + 1,
+                        matched_line: Some(MatchedLine::new(index, surface, line, &line_text)),
                         line_text,
-                        cmd_preview: cmd_preview.clone(),
-                        exit_code: record.exit_code(),
-                        duration_ms: record.duration_ms(),
-                        cwd: record.cwd().map(str::to_string),
+                        cmd_preview,
+                        exit_code,
+                        duration_ms,
+                        cwd: (*cwd).clone(),
                         occurrence,
                     });
+                    if hits.len() == max_hits {
+                        return (hits, None);
+                    }
                     occurrence = occurrence.saturating_add(matches);
                 }
             }
@@ -3291,6 +3280,14 @@ impl TermView {
         target.widget.grab_focus();
         scroll_widget_to_block_scroller_top(&target.widget, &self.block_scroll);
         RecordNavigationResult::Navigated
+    }
+
+    /// Resolve all selected rows against the same retained history.
+    pub(crate) fn cross_block_match_lines(
+        &self,
+        hits: &[CrossBlockHit],
+    ) -> Result<String, &'static str> {
+        matching_lines_text(&self.render_backend.records(), hits)
     }
 
     /// Snapshot-view payload for one metadata record, `None` when the record
@@ -24628,6 +24625,267 @@ tail ab";
         assert_eq!(rest_hits[0].occurrence, 0);
     }
 
+    fn metadata_record(id: u64, cmd: String, exit_code: Option<i32>) -> CompletedCommandRecord {
+        CompletedCommandRecord {
+            id,
+            cmd,
+            exit_code,
+            start_time_ms: None,
+            end_time_ms: None,
+            duration_ms: None,
+            cwd: None,
+            is_background: false,
+            completion_provenance: super::super::CompletionProvenance::ShellReported,
+            command_source: super::super::CommandTextSource::Screen,
+            start_mark_seen: true,
+        }
+    }
+
+    fn copy_hits(record: BackendRecordRef<'_>) -> Vec<super::CrossBlockHit> {
+        copy_hits_from([record])
+    }
+
+    fn copy_hits_from<'a>(
+        records: impl IntoIterator<Item = BackendRecordRef<'a>>,
+    ) -> Vec<super::CrossBlockHit> {
+        let re = regex::Regex::new("needle").unwrap();
+        let (hits, resume) = pattern_search_hits_with_budget(
+            records,
+            PatternSearchQuery {
+                re: &re,
+                options: CrossBlockSearchOptions::default(),
+                scope: CrossBlockSearchScope::All,
+                max_hits: 500,
+                filters: &BlockFilters::default(),
+                bookmarks: &BookmarkState::default(),
+            },
+            &mut FindScanBudget {
+                time_limit: Duration::MAX,
+                ..FindScanBudget::for_cross_block()
+            },
+            None,
+        );
+        assert!(resume.is_none());
+        hits
+    }
+
+    #[test]
+    fn matching_lines_copy_each_row_once_and_keep_repeated_rows_in_result_order() {
+        use super::matching_lines_text;
+        use crate::block_view::{BackendRecords, UnifiedZoneStore};
+        let mut store = UnifiedZoneStore::new();
+        let full_line = format!("\t{}needle needle  ", "界".repeat(300));
+        store
+            .records
+            .push_back(metadata_record(8, "needle".into(), Some(0)));
+        store
+            .records
+            .push_back(metadata_record(2, "other".into(), Some(1)));
+        for (id, plain) in [
+            (8, format!("ignored\r\n{full_line}\r\nneedle\r\n")),
+            (2, "needle last".into()),
+        ] {
+            store.insert_snapshot(
+                id,
+                ZoneOutputSnapshot {
+                    plain,
+                    truncated: false,
+                },
+            );
+        }
+        let store = std::cell::RefCell::new(store);
+        let hits = {
+            let records = BackendRecords::Metadata(store.borrow());
+            let hits = copy_hits_from(records.iter());
+            assert_eq!(hits.len(), 4);
+            assert_ne!(hits[1].line_text, full_line);
+            assert_eq!(
+                matching_lines_text(&records, &hits).unwrap(),
+                format!("needle\n{full_line}\nneedle\nneedle last")
+            );
+            assert!(matching_lines_text(&records, &[]).is_err());
+            let mut browse = hits.clone();
+            browse[3].matched_line = None;
+            assert!(matching_lines_text(&records, &browse).is_err());
+            hits
+        };
+        // The first three matches are still available, but the full copy
+        // cannot quietly omit the evicted snapshot or reuse its preview.
+        store.borrow_mut().remove_snapshot(2);
+        let copy = |rows: &[super::CrossBlockHit]| {
+            matching_lines_text(&BackendRecords::Metadata(store.borrow()), rows)
+        };
+        assert!(copy(&hits[..3]).is_ok());
+        assert_eq!(copy(&hits), Err(super::MATCH_CHANGED));
+        store.borrow_mut().records.rotate_left(1);
+        assert_eq!(copy(&hits[..1]), Err(super::MATCH_CHANGED));
+    }
+
+    #[test]
+    fn matching_lines_count_utf8_and_separators_before_copying_and_never_cut_a_line() {
+        use super::{matching_lines_text, MATCH_COPY_LIMIT};
+        use crate::block_view::BackendRecords;
+        let prefix = "needle界\nneedle";
+        let at_limit = format!("{prefix}{}", "x".repeat(MATCH_COPY_LIMIT - prefix.len()));
+        for (output, valid) in [
+            (at_limit.clone(), true),
+            (at_limit + "x", false),
+            ("needle\nneedle\u{202e}unsafe".to_owned(), false),
+            ("needle\nneedle\0tail".to_owned(), false),
+        ] {
+            let block: BlockData = serde_json::from_value(serde_json::json!({
+                "id": 12, "cmd": "test", "prompt": "", "output": output,
+                "estimated_height": 20, "line_count": 2
+            }))
+            .unwrap();
+            let blocks = std::cell::RefCell::new(std::collections::VecDeque::from([block]));
+            let records = BackendRecords::Blocks(blocks.borrow());
+            let hits = copy_hits_from(records.iter());
+            assert_eq!(hits.len(), 2);
+            assert!(matching_lines_text(&records, &hits[..1]).is_ok());
+            let result = matching_lines_text(&records, &hits);
+            assert_eq!(result.is_ok(), valid);
+            if valid {
+                assert_eq!(result.unwrap(), output);
+            } else if output.len() > MATCH_COPY_LIMIT {
+                assert!(matching_lines_text(&records, &hits[1..]).is_ok());
+                assert!(result.unwrap_err().contains("64 KiB"));
+            }
+        }
+    }
+
+    #[test]
+    fn match_copy_reads_the_whole_retained_line_and_verifies_hidden_text() {
+        let line = format!("\t前缀 {} {}  ", "x".repeat(512), "needle".repeat(500));
+        let mut record = metadata_record(7, format!("first\r\n{line}\r\nlast"), Some(0));
+        fn command(record: &CompletedCommandRecord) -> BackendRecordRef<'_> {
+            BackendRecordRef::Metadata {
+                record,
+                snapshot: None,
+            }
+        }
+        let hits = copy_hits(command(&record));
+        assert_eq!(hits.len(), 1, "one row even for 500 occurrences");
+        let hit = &hits[0];
+        let location = hit.matched_line.as_ref().unwrap();
+        assert_eq!(hit.line_no, 2);
+        assert!(location.clipped());
+        assert_ne!(hit.line_text, line);
+        assert_eq!(location.resolve(command(&record), hit).unwrap(), line);
+        record.cmd = record.cmd.replacen('x', "y", 1);
+        assert_eq!(copy_hits(command(&record))[0].line_text, hit.line_text);
+        assert!(location.resolve(command(&record), hit).is_err());
+        record.cmd = format!("first\r\n{line}extra");
+        assert!(location.resolve(command(&record), hit).is_err());
+        record.cmd = format!("first\r\n{line}");
+        record.command_source = super::super::CommandTextSource::ScreenAfterTruncation;
+        assert!(location.resolve(command(&record), hit).is_err());
+    }
+
+    #[test]
+    fn match_copy_refuses_a_cut_first_line_but_keeps_complete_background_lines() {
+        let mut record = metadata_record(7, "needle".into(), None);
+        record.is_background = true;
+        let snapshot = ZoneOutputSnapshot {
+            plain: "needle from a cut\r\n  needle 界\t \r\nend".into(),
+            truncated: true,
+        };
+        let output = BackendRecordRef::Metadata {
+            record: &record,
+            snapshot: Some(&snapshot),
+        };
+        let hits = copy_hits(output);
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|hit| hit.is_output));
+        let first = &hits[0];
+        assert!(first
+            .matched_line
+            .as_ref()
+            .unwrap()
+            .resolve(output, first)
+            .is_err());
+        let second = &hits[1];
+        let location = second.matched_line.as_ref().unwrap();
+        assert_eq!(location.resolve(output, second).unwrap(), "  needle 界\t ");
+        let evicted = BackendRecordRef::Metadata {
+            record: &record,
+            snapshot: None,
+        };
+        assert!(location.resolve(evicted, second).is_err());
+        let other = metadata_record(8, "needle".into(), None);
+        let rotated = BackendRecordRef::Metadata {
+            record: &other,
+            snapshot: Some(&snapshot),
+        };
+        assert!(location.resolve(rotated, second).is_err());
+        assert!(
+            super::metadata_filter_hit(output, CrossBlockSearchScope::All)
+                .unwrap()
+                .matched_line
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn match_copy_rejects_unsafe_or_oversized_lines_without_shortening_them() {
+        let at_limit = format!("needle{}", "界".repeat((super::MATCH_COPY_LIMIT - 7) / 3)) + "x";
+        assert_eq!(at_limit.len(), super::MATCH_COPY_LIMIT);
+        for (line, expected) in [
+            (at_limit.clone(), true),
+            (at_limit + "x", false),
+            ("needle\u{202e}hidden".to_string(), false),
+            ("needle\u{fff9}hidden".to_string(), false),
+            ("needle\x00suffix".to_string(), false),
+            ("needle\rhidden".to_string(), false),
+        ] {
+            let record = metadata_record(7, line, Some(0));
+            let record = BackendRecordRef::Metadata {
+                record: &record,
+                snapshot: None,
+            };
+            let hits = copy_hits(record);
+            let hit = &hits[0];
+            let copied = hit.matched_line.as_ref().unwrap().resolve(record, hit);
+            assert_eq!(copied.is_ok(), expected);
+            if let Ok(text) = copied {
+                assert_eq!(text, record.command());
+            }
+        }
+    }
+
+    #[test]
+    fn copied_output_skips_only_the_edges_that_may_be_incomplete() {
+        use jterm_core::output_notice::{
+            EARLIER_OUTPUT_NOT_RETAINED, OUTPUT_PARTLY_RETAINED, OUTPUT_TEXT_TRUNCATED,
+        };
+        for (notice, expected) in [
+            (None, [true, true, true]),
+            (Some(EARLIER_OUTPUT_NOT_RETAINED), [false, true, true]),
+            (Some(OUTPUT_TEXT_TRUNCATED), [true, true, false]),
+            (Some(OUTPUT_PARTLY_RETAINED), [false, true, false]),
+            (Some("unknown"), [false, true, false]),
+        ] {
+            let block: BlockData = serde_json::from_value(serde_json::json!({
+                "id": 8, "cmd": "check", "prompt": "", "output": "needle first\nneedle middle\nneedle end",
+                "estimated_height": 20, "line_count": 3, "output_notice": notice
+            })).unwrap();
+            let record = BackendRecordRef::Block(&block);
+            let hits = copy_hits(record);
+            assert_eq!(hits.len(), 3);
+            for (hit, valid) in hits.iter().zip(expected) {
+                assert_eq!(
+                    hit.matched_line
+                        .as_ref()
+                        .unwrap()
+                        .resolve(record, hit)
+                        .is_ok(),
+                    valid,
+                    "{notice:?}"
+                );
+            }
+        }
+    }
+
     /// After the core lift, the local alias must stay generic over forge's
     /// navigation hit plus optional palette-chrome columns.
     #[test]
@@ -24640,6 +24898,7 @@ tail ab";
             is_output: false,
             line_no: 1,
             line_text: "cargo test".into(),
+            matched_line: None,
             cmd_preview: "cargo test".into(),
             exit_code: None,
             duration_ms: None,

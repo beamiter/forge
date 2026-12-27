@@ -125,6 +125,9 @@ jobs:
           dbus-run-session -- xvfb-run -a --server-args='-screen 0 1440x1100x24 -nolisten tcp' \
             env PYTHONPATH="$core/crates/jterm_gtk_view/tests" \
             /usr/bin/python3 -B scripts/test-shared-find-native.py target/release/forge
+          dbus-run-session -- xvfb-run -a --server-args='-screen 0 1440x1100x24 -noreset -nolisten tcp' \
+            env PYTHONPATH="$core/crates/jterm_gtk_view/tests" \
+            /usr/bin/python3 -B scripts/test-search-context-native.py target/release/forge
       - name: Verify native selection between completed and running terminal surfaces
         if: ${{ !cancelled() }}
         run: |

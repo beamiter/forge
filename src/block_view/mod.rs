@@ -7111,6 +7111,11 @@ impl DoubleEndedIterator for BackendRecordIter<'_> {
 }
 
 impl BackendRecords<'_> {
+    fn get(&self, index: usize) -> Option<BackendRecordRef<'_>> {
+        // BackendRecordIter::nth seeks directly in either retained deque.
+        self.iter().nth(index)
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::Blocks(records) => records.len(),
