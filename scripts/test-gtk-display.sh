@@ -136,6 +136,7 @@ tests=(
     terminal::tests::explicit_focus_return_respects_reopened_search
     block_view::task_focus_tests::task_button_held_enter_never_submits_to_focused_terminal
     block_view::blocks::tests::folded_state_survives_virtualization_and_pane_filtering
+    block_view::developer_dock_tests::real_more_fold_restores_native_height_and_document_span
     block_view::fold_geometry_tests::fold_actions_update_visible_and_parked_geometry
     block_view::search_navigation_tests::block_output_search_unfolds_only_target
     block_view::search_navigation_tests::chat_output_search_unfolds_only_target
@@ -368,6 +369,7 @@ for test_name in "${tests[@]}"; do
         block_view::tests::delayed_clipboard_paste_restores_original_history_only_after_admission|\
         block_view::tests::deferred_live_focus_never_steals_new_pane_find_or_history_ownership|\
         block_view::cross_selection::tests::chat_selection_root_reaches_the_docked_native_composer|\
+        block_view::developer_dock_tests::real_more_fold_restores_native_height_and_document_span|\
         block_view::font_sync_tests::font_groups_stay_independent_across_native_panes_and_late_rows)
             # These fixtures inspect the native VTE command/output widgets.
             card_backend=(JTERM_SHARED_FINISHED_COMMANDS=0 JTERM_SHARED_FINISHED_OUTPUT=0)

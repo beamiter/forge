@@ -4576,7 +4576,7 @@ impl BlockBackend {
             popover.set_parent(&finished_widget);
             popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
             popover.set_has_arrow(false);
-            crate::ui::reference_shell::guard_history_popup_focus(
+            let guard_focus = crate::ui::reference_shell::guard_history_popup_focus(
                 finished_widget.upcast_ref(),
                 &popover,
             );
@@ -5377,6 +5377,9 @@ impl BlockBackend {
                 slot.borrow_mut().set(None);
                 p.unparent();
             });
+            // GTK focuses the first menu item before user show handlers run.
+            // Suppress focus scrolling before it rounds the reader's offset.
+            guard_focus();
             popover.popup();
         });
         let open_from_pointer = open_menu.clone();
