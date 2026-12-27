@@ -474,49 +474,87 @@ fn generate_window_state_id() -> String {
     }
 }
 
-fn has_extension(path: &Path, extension: &str) -> bool {
-    path.extension().and_then(|value| value.to_str()) == Some(extension)
+fn numeric_fields(value: &str, count: usize) -> bool {
+    let mut fields = value.split('-');
+    (0..count).all(|_| {
+        fields.next().is_some_and(|field| {
+            !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    }) && fields.next().is_none()
 }
 
-fn modified_time(path: &Path) -> SystemTime {
-    fs::symlink_metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .unwrap_or(UNIX_EPOCH)
+// Accept both the original pid-wallclock and current pid-start_ticks-wallclock
+// shapes. An extension alone is not enough to claim unrelated files.
+fn is_window_snapshot(path: &Path, extension: &str) -> bool {
+    path.extension().and_then(|value| value.to_str()) == Some(extension)
+        && path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.strip_prefix("window-"))
+            .is_some_and(|id| numeric_fields(id, 2) || numeric_fields(id, 3))
+}
+
+/// Visit the usable entries even when another entry has disappeared. Restore
+/// can still try them, but retention and doctor require a complete scan.
+fn visit_window_snapshots(
+    directory: &Path,
+    limit: usize,
+    accepts: impl Fn(&Path) -> bool,
+    mut visit: impl FnMut(PathBuf, fs::Metadata) -> io::Result<()>,
+) -> io::Result<()> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    // SAFETY: geteuid has no preconditions and only reads process state.
+    let uid = unsafe { nix::libc::geteuid() };
+    let mut result = Ok(());
+    for (index, entry) in entries.enumerate() {
+        if index >= limit {
+            return Err(io::Error::other(format!(
+                "window snapshot scan exceeded {limit} directory entries"
+            )));
+        }
+        if let Err(error) = entry.and_then(|entry| {
+            let path = entry.path();
+            if !accepts(&path) {
+                return Ok(());
+            }
+            // DirEntry::metadata never follows the final symlink. Match
+            // open_private_regular_file before counting a retention slot.
+            let metadata = entry.metadata()?;
+            if metadata.is_file() && metadata.nlink() == 1 && metadata.uid() == uid {
+                visit(path, metadata)?;
+            }
+            Ok(())
+        }) {
+            result = Err(error);
+        }
+    }
+    result
 }
 
 fn snapshots_with_extension(directory: &Path, extension: &str) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return Vec::new();
-    };
     let mut snapshots = Vec::new();
-    for (index, entry) in entries.enumerate() {
-        if index >= MAX_SCANNED_STATE_DIRECTORY_ENTRIES {
-            log::warn!(
-                "Stopped scanning window-state directory {} after {} entries",
-                directory.display(),
-                MAX_SCANNED_STATE_DIRECTORY_ENTRIES
-            );
-            break;
-        }
-        let Ok(entry) = entry else {
-            continue;
-        };
-        // `file_type` does not follow a final symlink. Unsafe entries never
-        // enter sorting (which would otherwise stat their targets).
-        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let path = entry.path();
-        if has_extension(&path, extension) {
-            snapshots.push(path);
-        }
+    if let Err(error) = visit_window_snapshots(
+        directory,
+        MAX_SCANNED_STATE_DIRECTORY_ENTRIES,
+        |path| is_window_snapshot(path, extension),
+        |path, metadata| {
+            snapshots.push((metadata.modified()?, path));
+            Ok(())
+        },
+    ) {
+        log::warn!(
+            "Incomplete window snapshot scan in {}: {error}",
+            directory.display()
+        );
     }
-    snapshots.sort_by(|left, right| {
-        modified_time(right)
-            .cmp(&modified_time(left))
-            .then_with(|| right.cmp(left))
-    });
-    snapshots
+    // Sample each timestamp once. A concurrent autosave must never change
+    // comparator results mid-sort or trigger O(n log n) filesystem calls.
+    snapshots.sort_unstable_by(|left, right| right.cmp(left));
+    snapshots.into_iter().map(|(_, path)| path).collect()
 }
 
 fn ready_snapshots_in(directory: &Path) -> Vec<PathBuf> {
@@ -641,70 +679,94 @@ fn claim_ready_snapshot_in(directory: &Path, active: &Path) -> Option<PathBuf> {
     None
 }
 
-fn prune_ready_snapshots_in(directory: &Path, keep: usize) {
-    for stale in ready_snapshots_in(directory).into_iter().skip(keep) {
-        if let Err(error) = fs::remove_file(&stale) {
-            log::debug!(
-                "Failed to prune old window snapshot {}: {error}",
-                stale.display()
-            );
-        }
-    }
-}
-
-/// Whether a directory entry is a snapshot [`quarantine_corrupt_snapshot`] moved
-/// aside. The suffix appends `.corrupt-<millis>-<pid>-<attempt>` after the
-/// original name, so the *final* extension starts with `corrupt-` — which also
-/// keeps such files invisible to [`snapshots_with_extension`]'s `state`/`active`
-/// scans, so a quarantined snapshot can never be restored by accident.
+/// Quarantine appends .corrupt-<millis>-<pid>-<attempt> to the original name.
 fn is_quarantined_snapshot(path: &Path) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
-        .is_some_and(|extension| extension.starts_with("corrupt-"))
+        .and_then(|value| value.strip_prefix("corrupt-"))
+        .is_some_and(|suffix| numeric_fields(suffix, 3))
 }
 
-/// Retire all but the newest `keep` quarantined snapshots. The ready-state
-/// prune above matches only the `state` extension, so without this a snapshot
-/// that corrupts on every launch would fill windows/ with `*.corrupt-*` files
-/// nothing ever deletes.
-fn prune_quarantined_snapshots_in(directory: &Path, keep: usize) {
-    let Ok(entries) = fs::read_dir(directory) else {
+fn snapshot_stamp(metadata: &fs::Metadata) -> (u64, u64, i64, i64) {
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    )
+}
+
+fn prune_unchanged_snapshot(path: &Path, stamp: (u64, u64, i64, i64)) {
+    // If another window claimed, replaced, relinked or edited this entry
+    // since enumeration, leave it to the next retention pass.
+    if !fs::symlink_metadata(path)
+        .is_ok_and(|now| now.is_file() && now.nlink() == 1 && snapshot_stamp(&now) == stamp)
+    {
         return;
-    };
+    }
+    if let Err(error) = fs::remove_file(path) {
+        log::debug!(
+            "Failed to prune old window snapshot {}: {error}",
+            path.display()
+        );
+    }
+}
+
+fn prune_window_snapshots_in(
+    directory: &Path,
+    keep_ready: usize,
+    keep_quarantined: usize,
+    scan_limit: usize,
+) {
+    let mut ready = Vec::new();
     let mut quarantined = Vec::new();
-    for (index, entry) in entries.enumerate() {
-        if index >= MAX_SCANNED_STATE_DIRECTORY_ENTRIES {
-            log::warn!(
-                "Stopped scanning quarantined window states in {} after {} entries",
-                directory.display(),
-                MAX_SCANNED_STATE_DIRECTORY_ENTRIES
-            );
-            break;
-        }
-        let Ok(entry) = entry else {
+    if let Err(error) = visit_window_snapshots(
+        directory,
+        scan_limit,
+        |path| {
+            is_window_snapshot(path, READY_STATE_EXTENSION)
+                || (is_quarantined_snapshot(path)
+                    && path.file_stem().is_some_and(|name| {
+                        is_window_snapshot(Path::new(name), ACTIVE_STATE_EXTENSION)
+                    }))
+        },
+        |path, metadata| {
+            let group = if is_quarantined_snapshot(&path) {
+                &mut quarantined
+            } else {
+                &mut ready
+            };
+            group.push((metadata.modified()?, path, snapshot_stamp(&metadata)));
+            Ok(())
+        },
+    ) {
+        log::warn!(
+            "Skipping window snapshot retention after incomplete scan in {}: {error}",
+            directory.display()
+        );
+        return;
+    }
+
+    for (mut group, keep) in [(ready, keep_ready), (quarantined, keep_quarantined)] {
+        if group.len() <= keep {
             continue;
-        };
-        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            continue;
         }
-        let path = entry.path();
-        if is_quarantined_snapshot(&path) {
-            quarantined.push(path);
+        // Only the newest set matters. Partition once with the same
+        // timestamp and path ordering used by the restore chooser.
+        group.select_nth_unstable_by(keep, |left, right| right.cmp(left));
+        for (_, path, stamp) in group.into_iter().skip(keep) {
+            prune_unchanged_snapshot(&path, stamp);
         }
     }
-    quarantined.sort_by(|left, right| {
-        modified_time(right)
-            .cmp(&modified_time(left))
-            .then_with(|| right.cmp(left))
-    });
-    for stale in quarantined.into_iter().skip(keep) {
-        if let Err(error) = fs::remove_file(&stale) {
-            log::debug!(
-                "Failed to prune quarantined snapshot {}: {error}",
-                stale.display()
-            );
-        }
-    }
+}
+
+fn prune_window_snapshots(directory: &Path) {
+    prune_window_snapshots_in(
+        directory,
+        MAX_READY_WINDOW_STATES,
+        MAX_QUARANTINED_SNAPSHOTS,
+        MAX_SCANNED_STATE_DIRECTORY_ENTRIES,
+    );
 }
 
 /// Move an unreadable snapshot aside so the fresh state the session is about to
@@ -863,18 +925,38 @@ fn prepare_active_tabs_state_path() -> io::Result<PathBuf> {
         }
         log::info!("Claimed window snapshot {}", claimed.display());
     }
-    prune_ready_snapshots_in(&paths.directory, MAX_READY_WINDOW_STATES);
-    prune_quarantined_snapshots_in(&paths.directory, MAX_QUARANTINED_SNAPSHOTS);
+    prune_window_snapshots(&paths.directory);
     Ok(paths.active.clone())
 }
 
 /// Report saved and currently active window snapshots without exposing paths.
 pub(crate) fn session_snapshot_counts() -> io::Result<(usize, usize)> {
-    let directory = &window_state_paths()?.directory;
-    Ok((
-        ready_snapshots_in(directory).len(),
-        snapshots_with_extension(directory, ACTIVE_STATE_EXTENSION).len(),
-    ))
+    session_snapshot_counts_in(
+        &window_state_paths()?.directory,
+        MAX_SCANNED_STATE_DIRECTORY_ENTRIES,
+    )
+}
+
+fn session_snapshot_counts_in(directory: &Path, limit: usize) -> io::Result<(usize, usize)> {
+    let mut ready = 0;
+    let mut active = 0;
+    visit_window_snapshots(
+        directory,
+        limit,
+        |path| {
+            is_window_snapshot(path, READY_STATE_EXTENSION)
+                || is_window_snapshot(path, ACTIVE_STATE_EXTENSION)
+        },
+        |path, _| {
+            if is_window_snapshot(&path, READY_STATE_EXTENSION) {
+                ready += 1;
+            } else {
+                active += 1;
+            }
+            Ok(())
+        },
+    )?;
+    Ok((ready, active))
 }
 
 /// Whether any pane in this tab's split tree hosts a native agent task
@@ -1817,8 +1899,7 @@ pub(crate) fn finalize_tabs_state() {
                 directory.display()
             );
         }
-        prune_ready_snapshots_in(&directory, MAX_READY_WINDOW_STATES);
-        prune_quarantined_snapshots_in(&directory, MAX_QUARANTINED_SNAPSHOTS);
+        prune_window_snapshots(&directory);
         log::info!("Published window snapshot {}", ready.display());
         Ok(())
     }) {
@@ -2657,8 +2738,85 @@ mod tests {
             )
             .unwrap();
         }
-        prune_ready_snapshots_in(&directory, 2);
+        prune_window_snapshots_in(&directory, 2, 0, MAX_SCANNED_STATE_DIRECTORY_ENTRIES);
         assert_eq!(ready_snapshots_in(&directory).len(), 2);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn window_snapshot_order_matches_retention_even_with_timestamp_ties() {
+        let directory = temporary_state_dir("snapshot-order");
+        let paths = ["window-9-1.state", "window-8-2.state", "window-1-4-3.state"]
+            .map(|name| directory.join(name));
+        for (path, seconds) in paths.iter().zip([1, 1, 2]) {
+            File::create(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                .unwrap();
+        }
+        let expected = [2, 0, 1].map(|index| paths[index].as_path());
+        assert_eq!(ready_snapshots_in(&directory), expected);
+        prune_window_snapshots_in(&directory, 2, 0, 3);
+        assert_eq!(ready_snapshots_in(&directory), expected[..2]);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn window_snapshot_incomplete_scan_skips_both_retention_groups() {
+        let directory = temporary_state_dir("incomplete-snapshot-scan");
+        let ready = directory.join("window-1-2.state");
+        let active = directory.join("window-3-4.active");
+        let backup = directory.join("window-5-6.active.corrupt-7-8-9");
+        for path in [&ready, &active, &backup] {
+            fs::write(path, "preserve").unwrap();
+        }
+        assert!(session_snapshot_counts_in(&directory, 2).is_err());
+        prune_window_snapshots_in(&directory, 0, 0, 2);
+        for path in [&ready, &active, &backup] {
+            assert_eq!(fs::read(path).unwrap(), b"preserve");
+        }
+        assert_eq!(session_snapshot_counts_in(&directory, 3).unwrap(), (1, 1));
+        prune_window_snapshots_in(&directory, 0, 0, 3);
+        assert!(active.exists());
+        assert!(!ready.exists() && !backup.exists());
+        fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(session_snapshot_counts_in(&directory, 3).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn window_snapshot_scan_leaves_unrelated_and_linked_files_alone() {
+        let directory = temporary_state_dir("snapshot-files");
+        for name in [
+            "notes.state",
+            "window-bad.active",
+            "log.corrupt-1-2-3",
+            "window-3-2.active.corrupt-custom",
+            "window-7-8.state",
+        ] {
+            fs::write(directory.join(name), "keep").unwrap();
+        }
+        let original = directory.join("window-7-8.state");
+        fs::hard_link(&original, directory.join("window-2-1.state")).unwrap();
+        std::os::unix::fs::symlink(&original, directory.join("window-5-6.active")).unwrap();
+        assert_eq!(session_snapshot_counts_in(&directory, 7).unwrap(), (0, 0));
+        assert!(ready_snapshots_in(&directory).is_empty());
+        prune_window_snapshots_in(&directory, 0, 0, 7);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 7);
+        assert!(session_snapshot_counts_in(&original, 1).is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn window_snapshot_retention_skips_a_replaced_entry() {
+        let directory = temporary_state_dir("snapshot-replacement");
+        let path = directory.join("window-1-2.state");
+        fs::write(&path, "old").unwrap();
+        let stamp = snapshot_stamp(&fs::symlink_metadata(&path).unwrap());
+        let replacement = directory.join("new");
+        fs::write(&replacement, "new").unwrap();
+        fs::rename(replacement, &path).unwrap();
+        prune_unchanged_snapshot(&path, stamp);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -3523,7 +3681,7 @@ mod tests {
         }
         fs::write(directory.join("window-9-9.state"), "ready").unwrap();
 
-        prune_quarantined_snapshots_in(&directory, 2);
+        prune_window_snapshots_in(&directory, 1, 2, MAX_SCANNED_STATE_DIRECTORY_ENTRIES);
 
         let quarantined = fs::read_dir(&directory)
             .unwrap()
