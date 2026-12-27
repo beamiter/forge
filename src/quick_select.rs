@@ -629,15 +629,23 @@ impl Iterator for RowMask {
 
 impl ExactSizeIterator for RowMask {}
 
+struct MarkEdit {
+    changed: u128,
+    // Swap with the current anchor on both undo and redo.
+    anchor: Option<usize>,
+}
+
 pub(crate) struct QuickSelect {
     items: Vec<Item>,
     seen: HashSet<Arc<str>>,
     // One bit per stable snapshot row, independent of its visible position.
     visible: u128,
     marked: u128,
+    // Only an explicit single-row check starts a range.
+    range_anchor: Option<usize>,
     // An XOR mask reverses a whole gesture in either direction. Entries
     // before the cursor have been applied. No terminal text is retained.
-    mark_history: VecDeque<u128>,
+    mark_history: VecDeque<MarkEdit>,
     mark_cursor: usize,
     remaining: usize,
     limited: bool,
@@ -651,6 +659,7 @@ impl QuickSelect {
             seen: HashSet::new(),
             visible: 0,
             marked: 0,
+            range_anchor: None,
             mark_history: VecDeque::new(),
             mark_cursor: 0,
             remaining: MAX_BYTES,
@@ -1124,6 +1133,9 @@ impl QuickSelect {
     pub fn set_marked(&mut self, id: usize, marked: bool) {
         if self.is_visible(id) && self.is_marked(id) != marked {
             self.toggle_marks(1 << id);
+            if marked {
+                self.range_anchor = Some(id);
+            }
         }
     }
 
@@ -1134,9 +1146,13 @@ impl QuickSelect {
             if self.mark_history.len() == MARK_HISTORY_LIMIT {
                 self.mark_history.pop_front();
             }
-            self.mark_history.push_back(changed);
+            self.mark_history.push_back(MarkEdit {
+                changed,
+                anchor: self.range_anchor,
+            });
             self.mark_cursor = self.mark_history.len();
             self.marked ^= changed;
+            self.range_anchor = self.range_anchor.filter(|&id| self.is_marked(id));
         }
         RowMask(changed)
     }
@@ -1154,19 +1170,43 @@ impl QuickSelect {
             return RowMask(0);
         }
         self.mark_cursor -= 1;
-        let changed = self.mark_history[self.mark_cursor];
-        self.marked ^= changed;
-        RowMask(changed)
+        self.replay_marks(self.mark_cursor)
     }
 
     pub fn redo_marks(&mut self) -> RowMask {
         if !self.can_redo_marks() {
             return RowMask(0);
         }
-        let changed = self.mark_history[self.mark_cursor];
         self.mark_cursor += 1;
-        self.marked ^= changed;
-        RowMask(changed)
+        self.replay_marks(self.mark_cursor - 1)
+    }
+
+    fn replay_marks(&mut self, index: usize) -> RowMask {
+        let edit = &mut self.mark_history[index];
+        std::mem::swap(&mut self.range_anchor, &mut edit.anchor);
+        self.marked ^= edit.changed;
+        RowMask(edit.changed)
+    }
+
+    fn range_additions(&self, target: usize) -> u128 {
+        let Some(anchor) = self.range_anchor else {
+            return 0;
+        };
+        if !self.is_visible(anchor) || !self.is_visible(target) {
+            return 0;
+        }
+        // Both ends are inclusive. Never shift by 128 at the last row.
+        let from = u128::MAX << anchor.min(target);
+        let through = u128::MAX >> (u128::BITS as usize - 1 - anchor.max(target));
+        from & through & self.visible & !self.marked
+    }
+
+    pub fn can_mark_range(&self, target: usize) -> bool {
+        self.range_additions(target) != 0
+    }
+
+    pub fn mark_range(&mut self, target: usize) -> RowMask {
+        self.toggle_marks(self.range_additions(target))
     }
 
     /// Add this filter's matches without losing marks from previous queries.
@@ -3054,6 +3094,64 @@ mod tests {
         assert_eq!(picker.copy_all(), None);
         assert_eq!(picker.copy_at(0), None);
         assert_eq!(picker.copy_json(), None);
+    }
+
+    #[test]
+    fn mark_range_uses_visible_rows_in_either_direction_as_one_undo_step() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./a.rs ./b.md ./c.rs ./d.md ./e.rs ./f.rs");
+        assert!(!picker.can_mark_range(5));
+        picker.set_marked(3, true);
+        picker.set_marked(4, true);
+        picker.filter("ext:rs");
+        assert!(picker.can_mark_range(0));
+        assert_eq!(picker.mark_range(0).collect::<Vec<_>>(), [0, 2]);
+        assert!(!picker.is_marked(1) && picker.is_marked(3));
+        assert_eq!(picker.copy_all().as_deref(), Some("./a.rs\n./c.rs\n./e.rs"));
+        assert!(!picker.can_mark_range(0));
+        assert_eq!(picker.undo_marks().collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(picker.copy_all().as_deref(), Some("./e.rs"));
+        // No hidden or invalid endpoint can consume the pending redo.
+        for target in [1, 4, usize::MAX] {
+            assert_eq!(picker.mark_range(target).count(), 0);
+        }
+        for query in ["ext:md", "line:4-", "no-match"] {
+            picker.filter(query);
+            assert!(!picker.can_mark_range(1));
+            assert_eq!(picker.mark_range(1).count(), 0);
+        }
+        picker.filter_marked();
+        assert_eq!(picker.mark_range(3).count(), 0);
+        picker.filter("");
+        assert_eq!(picker.redo_marks().collect::<Vec<_>>(), [0, 2]);
+        // The previous range did not move the anchor to row zero.
+        assert_eq!(picker.mark_range(5).collect::<Vec<_>>(), [5]);
+        assert!(!picker.is_marked(1));
+    }
+
+    #[test]
+    fn range_anchor_tracks_manual_checks_and_their_undo_across_bulk_edits() {
+        let mut picker = QuickSelect::new();
+        for id in 0..MAX_ITEMS {
+            picker.scan(&format!("./row/{id}"));
+        }
+        picker.set_marked(0, true);
+        picker.set_marked(MAX_ITEMS - 1, true);
+        picker.undo_marks();
+        assert_eq!(picker.mark_range(MAX_ITEMS - 1).count(), MAX_ITEMS - 1);
+        picker.undo_marks();
+        picker.clear_marks();
+        picker.undo_marks();
+        assert!(picker.can_mark_range(1));
+        picker.redo_marks();
+        // A bulk recheck of the old anchor cannot start a new range.
+        picker.filter("name:0");
+        picker.mark_matches();
+        picker.filter("");
+        assert!(!picker.can_mark_range(1));
+        picker.set_marked(MAX_ITEMS - 1, true);
+        assert_eq!(picker.mark_range(0).count(), MAX_ITEMS - 2);
+        assert_eq!(picker.marked_len(), MAX_ITEMS);
     }
 
     #[test]

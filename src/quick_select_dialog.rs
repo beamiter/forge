@@ -464,7 +464,7 @@ impl Results {
                 .focusable(false)
                 .focus_on_click(false)
                 .valign(gtk::Align::Center)
-                .tooltip_text("Mark for batch copy (Insert)")
+                .tooltip_text("Mark for batch copy (Insert)\nMove to another row and press Shift+F3 to mark the range")
                 .build();
             mark.update_property(&[gtk::accessible::Property::Label(&format!(
                 "Mark {}",
@@ -695,7 +695,20 @@ impl Results {
         }
     }
 
-    fn update_marks(self: &Rc<Self>, update: fn(&mut QuickSelect) -> RowMask) {
+    fn range_target(&self) -> Option<usize> {
+        self.list
+            .selected_row()
+            .filter(|row| row.is_visible())
+            .map(|row| row.index() as usize)
+    }
+
+    fn mark_range(self: &Rc<Self>) {
+        if let Some(target) = self.range_target() {
+            self.update_marks(|snapshot| snapshot.mark_range(target));
+        }
+    }
+
+    fn update_marks(self: &Rc<Self>, update: impl FnOnce(&mut QuickSelect) -> RowMask) {
         if self.input.resume_preedit() {
             return;
         }
@@ -1019,7 +1032,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     let weak_query = query.downgrade();
     let weak_filters = filters.downgrade();
     let weak_mark_menu = mark_menu.downgrade();
-    // Releasing a modifier while holding F2 or F4 must not change the action.
+    // Releasing a modifier while holding a shortcut must not change the action.
     let held = Rc::new(
         [Key::F2, Key::F3, Key::F4, Key::F5, Key::Insert].map(|key| (key, Cell::new(false))),
     );
@@ -1096,9 +1109,13 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             if !repeat {
                 results.update_marks(update);
             }
-        } else if key == Key::F3 && mods.is_empty() {
+        } else if key == Key::F3 && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
             if !repeat {
-                results.toggle_review();
+                if mods.is_empty() {
+                    results.toggle_review();
+                } else {
+                    results.mark_range();
+                }
             }
         } else if key == Key::F4 && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
             if !repeat {

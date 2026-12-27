@@ -174,6 +174,10 @@ pub(super) fn install_mark_menu(query: &gtk::Entry, results: &Rc<Results>) {
     });
     let show = action("Show marked", "F3", Results::toggle_review);
     let back = action("Back to filter", "F3", Results::toggle_review);
+    let range = action("Mark range", "Shift+F3", Results::mark_range);
+    let range_help = "Mark visible rows from the last manually checked row to the selected row";
+    range.set_tooltip_text(Some(range_help));
+    range.update_property(&[gtk::accessible::Property::Description(range_help)]);
     let undo = action("Undo marks", "F4", |results| {
         results.update_marks(QuickSelect::undo_marks)
     });
@@ -189,6 +193,11 @@ pub(super) fn install_mark_menu(query: &gtk::Entry, results: &Rc<Results>) {
                 show.set_visible(!reviewing);
                 show.set_sensitive(snapshot.marked_len() != 0 && snapshot.filter_error().is_none());
                 back.set_visible(reviewing);
+                range.set_sensitive(
+                    results
+                        .range_target()
+                        .is_some_and(|target| snapshot.can_mark_range(target)),
+                );
                 invert.set_sensitive(snapshot.len() != 0);
                 unmark.set_sensitive(snapshot.marked_len() != 0 && snapshot.batch_len() != 0);
                 undo.set_sensitive(snapshot.can_undo_marks());

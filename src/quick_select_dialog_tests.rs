@@ -302,12 +302,35 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(clear.is_visible());
     assert_eq!(all.label().as_deref(), Some("Copy marked"));
     assert!(status.text().contains("1/1 marked · Limited snapshot"));
+    press(Key::Page_Down, ModifierType::empty());
+    assert_visible(48);
+    // A repeated F3 after releasing Shift must not switch into review.
+    gesture(
+        Key::F3,
+        ModifierType::SHIFT_MASK,
+        Some(ModifierType::empty()),
+    );
+    assert!(status.text().contains("9/9 marked"));
+    assert!((40..=48).all(|id| mark(id).is_active()));
+    assert!(!mark(49).is_active());
+    assert_visible(48);
+    press(Key::F4, ModifierType::empty());
+    assert!(mark(40).is_active() && !mark(41).is_active());
+    assert!(status.text().contains("1/1 marked"));
+    open_marks();
+    assert!(mark_action("Mark range").is_sensitive());
+    mark_action("Mark range").emit_clicked();
+    back_from_marks();
+    assert!(status.text().contains("9/9 marked"));
+    assert_visible(48);
+    press(Key::F4, ModifierType::empty());
     mark(42).set_active(true);
     assert_visible(42);
     assert!(status.text().contains("2/2 marked"));
     query.set_text("source:grid");
     assert!(copy.is_sensitive());
     assert!(!all.is_sensitive() && !json.is_sensitive());
+    press(Key::F3, ModifierType::SHIFT_MASK);
     assert!(status.text().contains("0/2 marked"));
     // Review bypasses a valid filter without erasing its selection or
     // caret. A second F3 restores the same grid row and hidden-only batch.
@@ -319,6 +342,10 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(status.text().contains("Limited snapshot"));
     assert!(all.is_sensitive() && json.is_sensitive());
     assert_visible(40);
+    open_marks();
+    assert!(!mark_action("Mark range").is_sensitive());
+    press(Key::Escape, ModifierType::empty());
+    back_from_marks();
     press(Key::Down, ModifierType::empty());
     assert_visible(42);
     press(Key::F3, ModifierType::empty());
@@ -572,6 +599,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         (Key::F5, ModifierType::empty()),
         (Key::F1, ModifierType::empty()),
         (Key::F3, ModifierType::empty()),
+        (Key::F3, ModifierType::SHIFT_MASK),
         (Key::F4, ModifierType::empty()),
         (Key::F4, ModifierType::SHIFT_MASK),
         (Key::F2, ModifierType::empty()),
@@ -614,6 +642,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     open_marks();
     assert!(!mark_action("Undo marks").is_sensitive());
     assert!(!mark_action("Redo marks").is_sensitive());
+    assert!(!mark_action("Mark range").is_sensitive());
     press(Key::Escape, ModifierType::empty());
     back_from_marks();
     assert_eq!(all.label().as_deref(), Some("Copy all"));
