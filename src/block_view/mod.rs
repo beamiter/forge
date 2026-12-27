@@ -6743,6 +6743,7 @@ pub struct TermView {
     /// cursor into it, so Ctrl+F highlights all hits and Next/Prev step through
     /// them (Warp's FindWithinBlock). Tags are stripped on close via clear_find.
     find_state: Rc<RefCell<FindState>>,
+    completed_scan_clock: find::CompletedScanClock,
     /// One compiled cross-block query reused by scan slices and refreshes.
     prepared_search: RefCell<prepared_search::PreparedSearch>,
     current_cwd: Rc<RefCell<String>>,
@@ -6962,7 +6963,11 @@ struct BackendSearchSurface {
     block_index: usize,
     is_output: bool,
     is_live: bool,
-    windows: Vec<BackendSearchWindow>,
+    /// Every card has one window. Keep it inline instead of allocating a
+    /// one-element Vec for every command and output on every edit. Only
+    /// Unified can have a second window, after its native wrap boundary.
+    window: BackendSearchWindow,
+    wrapped: Option<Box<BackendSearchWindow>>,
     /// Hard-budget charge for extracting every window. For native VTE reads
     /// this is requested grid work, not merely the returned nonblank bytes.
     scanned_bytes: usize,
@@ -10804,11 +10809,12 @@ impl RenderBackend for BlockBackend {
                         block_index,
                         is_output: false,
                         is_live: false,
-                        windows: vec![BackendSearchWindow {
+                        window: BackendSearchWindow {
                             text: SearchText::Owned(command),
                             incomplete: command_incomplete,
                             initial_wrap: false,
-                        }],
+                        },
+                        wrapped: None,
                         scanned_bytes,
                         render_stamp: if native {
                             block.render_stamp()
@@ -10843,9 +10849,7 @@ impl RenderBackend for BlockBackend {
                     surfaces
                         .last_mut()
                         .expect("the command surface was just appended")
-                        .windows
-                        .last_mut()
-                        .expect("a command search window exists")
+                        .window
                         .incomplete = has_more;
                     return BackendSearchBatch {
                         surfaces,
@@ -10874,14 +10878,15 @@ impl RenderBackend for BlockBackend {
                             block_index,
                             is_output: true,
                             is_live: false,
-                            windows: vec![BackendSearchWindow {
+                            window: BackendSearchWindow {
                                 text: match filtered.as_ref() {
                                     Some(text) => SearchText::Owned(text.clone()),
                                     None => SearchText::Output(document.clone()),
                                 },
                                 incomplete: false,
                                 initial_wrap: false,
-                            }],
+                            },
+                            wrapped: None,
                             scanned_bytes,
                             presentation: output_surface,
                             render_stamp: block.render_stamp(),
@@ -10912,11 +10917,12 @@ impl RenderBackend for BlockBackend {
                     block_index,
                     is_output: true,
                     is_live: false,
-                    windows: vec![BackendSearchWindow {
+                    window: BackendSearchWindow {
                         text: SearchText::Owned(strip_ansi(raw_prefix)),
                         incomplete: output_incomplete,
                         initial_wrap: false,
-                    }],
+                    },
+                    wrapped: None,
                     scanned_bytes: raw_prefix.len(),
                     presentation: output_surface,
                     render_stamp: block.render_stamp(),
@@ -10941,9 +10947,7 @@ impl RenderBackend for BlockBackend {
                 surfaces
                     .last_mut()
                     .expect("the output surface was just appended")
-                    .windows
-                    .last_mut()
-                    .expect("an output search window exists")
+                    .window
                     .incomplete = true;
                 return BackendSearchBatch {
                     surfaces,
@@ -12630,7 +12634,7 @@ impl RenderBackend for UnifiedBackend {
                         .as_ref()
                         .map_or(0, |capture| capture.text.len());
                 let scanned_bytes = scanned_work.max(retained_bytes);
-                let mut windows = vec![BackendSearchWindow {
+                let window = BackendSearchWindow {
                     text: SearchText::Owned(captured_windows.viewport_to_tail.text),
                     // If this window wins, older matches remain deliberately
                     // uncounted while either extraction is partial. When the complete
@@ -12641,21 +12645,22 @@ impl RenderBackend for UnifiedBackend {
                             || captured_windows.viewport_to_tail.incomplete
                             || has_older_history),
                     initial_wrap: false,
-                }];
-                if let Some(history) = captured_windows.oldest_history {
-                    windows.push(BackendSearchWindow {
+                };
+                let wrapped = captured_windows.oldest_history.map(|history| {
+                    Box::new(BackendSearchWindow {
                         text: SearchText::Owned(history.text),
                         incomplete: incomplete && (deadline_limited || history.incomplete),
                         initial_wrap: true,
-                    });
-                }
+                    })
+                });
                 BackendSearchBatch {
                     surfaces: vec![BackendSearchSurface {
                         block_id: 0,
                         block_index: 0,
                         is_output: true,
                         is_live: true,
-                        windows,
+                        window,
+                        wrapped,
                         scanned_bytes,
                         presentation: TerminalTextSurface::Native(legacy.vte.clone()),
                         // Unified has one persistent surface with no per-record
@@ -19758,6 +19763,7 @@ impl TermView {
             bookmarks: block_bookmarks,
             toggle_bookmark,
             find_state,
+            completed_scan_clock: Default::default(),
             prepared_search: RefCell::new(prepared_search::PreparedSearch::default()),
             current_cwd: current_cwd.clone(),
             reported_directory_uri,

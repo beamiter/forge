@@ -1165,6 +1165,11 @@ mod tests {
                 .selection_bounds()
                 .map(|(start, end)| (start.offset(), end.offset()))
         };
+        // Selection, stale index, and clipboard assertions require a
+        // complete pass over this small, fixed group of finished cards.
+        view.completed_scan_clock
+            .fixture
+            .set(super::super::find::FixtureClock::Frozen);
         view.assert_document_hits(r"nee(?:dle)", true, 2);
         assert_eq!(selection(), Some((5, 11)));
         assert!(matches!(view.find_next(), FindNavigationResult::Progress(p) if p.current == 2));
@@ -1246,10 +1251,7 @@ mod tests {
                 let surface = &batch.surfaces[1];
                 assert!(surface.is_output);
                 assert_eq!(surface.scanned_bytes, archive.archive.text.len());
-                assert_eq!(
-                    surface.windows[0].text.as_ptr(),
-                    archive.archive.text.as_ptr()
-                );
+                assert_eq!(surface.window.text.as_ptr(), archive.archive.text.as_ptr());
             };
             assert_shared();
             assert_eq!(
@@ -1335,7 +1337,7 @@ mod tests {
             assert!(has_color(&capture.start_iter()), "filter retains color");
             let filtered = snapshot("echo needle needle".len() + "findbody marker".len());
             assert_eq!(filtered.surfaces.len(), 2);
-            assert_eq!(&*filtered.surfaces[1].windows[0].text, "findbody marker");
+            assert_eq!(&*filtered.surfaces[1].window.text, "findbody marker");
             assert!(view.finished_blocks.borrow()[0]
                 .full_output
                 .borrow()

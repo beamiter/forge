@@ -1,4 +1,5 @@
 //! Native incremental find must reveal its output without taking the find entry's focus.
+use super::find::FixtureClock;
 use super::*;
 use gtk4 as gtk;
 use std::time::{Duration, Instant};
@@ -473,6 +474,11 @@ fn progress(current: usize, total: usize) -> find::FindProgress {
 
 fn navigation_reveals_exact_occurrence(mode: crate::config::TerminalMode) {
     let fixture = Fixture::new(mode);
+    fixture
+        .view
+        .completed_scan_clock
+        .fixture
+        .set(FixtureClock::Frozen);
     assert_eq!(
         fixture.search("needle-C", false),
         find::FindSearchResult::Matches(progress(1, 1))
@@ -536,6 +542,11 @@ fn navigation_reveals_exact_occurrence(mode: crate::config::TerminalMode) {
 
 fn filtered_single_hit_reopens(mode: crate::config::TerminalMode) {
     let fixture = Fixture::new(mode);
+    fixture
+        .view
+        .completed_scan_clock
+        .fixture
+        .set(FixtureClock::Frozen);
     let card = fixture.view.finished_blocks.borrow()[1].clone();
     (card.toggle_filter)();
     let filter = find_search_entry(card.widget().upcast_ref()).expect("per-card output filter");
@@ -682,6 +693,14 @@ fn resized_reveal_preserves_last_filtered_occurrence(mode: crate::config::Termin
 #[ignore = "requires an isolated GTK process and display"]
 fn navigation_recovers_both_edges_after_a_slow_native_selection() {
     let fixture = Fixture::new(crate::config::TerminalMode::Block);
+    let clock = &fixture.view.completed_scan_clock.fixture;
+    assert_eq!(clock.get(), FixtureClock::Wall);
+    clock.set(FixtureClock::AfterSurfaces(0));
+    assert_eq!(
+        fixture.view.find_in_blocks("needle", false),
+        find::FindSearchResult::ScanLimit
+    );
+    assert!(fixture.view.find_state.borrow().surfaces.is_empty());
     for (forward, current, block) in [(true, 2, 2), (false, 5, 3)] {
         fixture.view.clear_find();
         fixture.collapse_all();
@@ -694,21 +713,27 @@ fn navigation_recovers_both_edges_after_a_slow_native_selection() {
         assert!(terminal.has_selection());
         let delayed = Rc::new(Cell::new(false));
         let once = delayed.clone();
+        clock.set(FixtureClock::Frozen);
+        let on_selection = clock.clone();
         let handler = terminal.connect_selection_changed(move |terminal| {
             if !terminal.has_selection() && !once.replace(true) {
-                // Interrupt the real pass after it counts the first command.
-                // Leave the next key's fresh scan at the production budget.
-                std::thread::sleep(
-                    jterm_core::cross_block_search::FIND_OVERLAY_SCAN_TIME_LIMIT
-                        + Duration::from_millis(1),
-                );
+                // Expire immediately on the selection signal. Painting a
+                // completed count must not consume another card's time.
+                on_selection.set(FixtureClock::AfterSurfaces(0));
             }
         });
-        let first = fixture.view.find_in_blocks("needle", false);
+        let painted = fixture.view.find_in_blocks("needle", false);
         terminal.disconnect(handler);
         assert!(delayed.get());
+        assert_eq!(painted, find::FindSearchResult::Matches(progress(1, 5)));
+
+        // An interruption during counting still exposes a capped result.
+        // A fresh navigation pass must extend the confirmed prefix.
+        clock.set(FixtureClock::AfterSurfaces(1));
+        let first = fixture.view.find_in_blocks("needle", false);
         assert!(matches!(first, find::FindSearchResult::Matches(p)
             if p.current == 1 && p.total == 1 && p.capped && p.scan_limited));
+        clock.set(FixtureClock::Frozen);
         fixture.step(forward, current, 5, block, true, "needle");
     }
 }

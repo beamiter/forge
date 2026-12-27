@@ -82,6 +82,36 @@ fn valid_search_pattern(pattern: &str, case_sensitive: bool) -> bool {
         .is_ok()
 }
 
+/// Completed-card scans normally use the overlay budget directly. Only a
+/// fixed GTK fixture may supply a per-pane deterministic deadline. This
+/// leaves the byte cap, live terminal and palette budgets untouched.
+#[derive(Default)]
+pub(super) struct CompletedScanClock {
+    #[cfg(test)]
+    pub(super) fixture: Rc<Cell<FixtureClock>>,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FixtureClock {
+    #[default]
+    Wall,
+    Frozen,
+    AfterSurfaces(usize),
+}
+
+impl CompletedScanClock {
+    fn expired(&self, budget: &FindScanBudget, _counted: usize) -> bool {
+        #[cfg(test)]
+        match self.fixture.get() {
+            FixtureClock::Frozen => return false,
+            FixtureClock::AfterSurfaces(limit) => return _counted >= limit,
+            FixtureClock::Wall => {}
+        }
+        budget.time_exhausted()
+    }
+}
+
 /// One searchable VTE surface. VTE owns the exact match positions and paints
 /// every occurrence; Forge needs only the number of occurrences on each
 /// surface to navigate across block boundaries.
@@ -688,14 +718,14 @@ fn bounded_match_count(
     }
 }
 
-fn plan_matching_windows(
+fn plan_matching_windows<'a>(
     regex: &regex::Regex,
-    windows: &[BackendSearchWindow],
+    windows: impl IntoIterator<Item = &'a BackendSearchWindow> + Clone,
     remaining: usize,
 ) -> Option<WindowMatchPlan> {
-    let exact_domain = windows.iter().all(|window| !window.incomplete);
+    let exact_domain = windows.clone().into_iter().all(|window| !window.incomplete);
     if !exact_domain {
-        return windows.iter().find_map(|window| {
+        return windows.into_iter().find_map(|window| {
             let found = bounded_match_count(regex, &window.text, remaining);
             (found.count > 0).then_some(WindowMatchPlan {
                 count: found.count,
@@ -1727,18 +1757,9 @@ impl TermView {
         self.find_in_blocks_at(query, use_regex, false, None)
     }
 
-    /// Shared document fixtures can be descheduled during the four-millisecond
-    /// scan. Only retry that specific interruption, keeping data limits, stale
-    /// indexes, unexpected counts and missing hits observable.
     #[cfg(all(test, forge_shared_terminal))]
     pub(super) fn assert_document_hits(&self, query: &str, regex: bool, expected: usize) {
-        let mut result = self.find_in_blocks(query, regex);
-        for _ in 0..2 {
-            if result != FindSearchResult::ScanLimit || !self.find_state.borrow().deadline_stopped {
-                break;
-            }
-            result = self.find_in_blocks(query, regex);
-        }
+        let result = self.find_in_blocks(query, regex);
         assert!(
             matches!(result, FindSearchResult::Matches(p) if p.total == expected),
             "expected {expected} matches for {query:?}, got {result:?}"
@@ -1818,7 +1839,7 @@ impl TermView {
         let mut deadline_stopped = false;
         let completed_batch = if searches_blocks {
             let mut deadline_exhausted = || {
-                deadline_stopped = scan_budget.time_exhausted();
+                deadline_stopped = self.completed_scan_clock.expired(&scan_budget, 0);
                 deadline_stopped
             };
             self.render_backend
@@ -1845,19 +1866,22 @@ impl TermView {
         let completed_incomplete = completed_batch.incomplete;
         #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
         let native_fallback = completed_batch.native_fallback;
+        let completed_count = completed_batch.surfaces.len();
         let mut completed = completed_batch.surfaces.into_iter();
         while let Some(backend_surface) = completed.next() {
             scan_budget.consume_bytes(backend_surface.scanned_bytes);
             let remaining = FIND_MATCH_LIMIT.saturating_sub(total);
             let mut spans = Vec::new();
             let selected = if backend_surface.presentation.is_native() {
-                plan_matching_windows(&re, &backend_surface.windows, remaining)
+                let windows = std::iter::once(&backend_surface.window)
+                    .chain(backend_surface.wrapped.as_deref());
+                plan_matching_windows(&re, windows, remaining)
             } else {
-                let [window] = backend_surface.windows.as_slice() else {
+                if backend_surface.wrapped.is_some() {
                     scan_limited = true;
                     break;
-                };
-                plan_document_matches(&re, window, remaining, &mut spans)
+                }
+                plan_document_matches(&re, &backend_surface.window, remaining, &mut spans)
             };
             if let Some(plan) = selected {
                 #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
@@ -1869,12 +1893,12 @@ impl TermView {
                 }
                 #[cfg(forge_shared_terminal)]
                 if let Some(document) = backend_surface.presentation.document() {
-                    let window = backend_surface
-                        .windows
-                        .into_iter()
-                        .next()
-                        .expect("a document has one search window");
-                    pending_highlights.push((surfaces.len(), document.clone(), window.text, spans));
+                    pending_highlights.push((
+                        surfaces.len(),
+                        document.clone(),
+                        backend_surface.window.text,
+                        spans,
+                    ));
                 }
                 surfaces.push(FindSurface {
                     block_id: backend_surface.block_id,
@@ -1904,7 +1928,11 @@ impl TermView {
                 }
             }
             // A deadline between surfaces cannot truncate one already counted.
-            if completed.len() > 0 && scan_budget.time_exhausted() {
+            if completed.len() > 0
+                && self
+                    .completed_scan_clock
+                    .expired(&scan_budget, completed_count - completed.len())
+            {
                 deadline_stopped = true;
                 scan_limited = true;
                 break;
@@ -4325,6 +4353,27 @@ tail ab";
         assert_eq!(utf8_prefix("ab界cd", 4), "ab");
         assert_eq!(utf8_prefix("ab界cd", 5), "ab界");
         assert_eq!(utf8_prefix("ab界cd", usize::MAX), "ab界cd");
+    }
+
+    #[test]
+    fn completed_scan_deadlines_preserve_the_real_clock_and_byte_limit() {
+        use super::{CompletedScanClock, FixtureClock};
+        let clock = CompletedScanClock::default();
+        let mut budget = FindScanBudget::new();
+        assert_eq!(clock.fixture.get(), FixtureClock::Wall);
+        assert_eq!(budget.time_limit, Duration::from_millis(4));
+        // Backdate instead of sleeping or racing the scheduler.
+        budget.started -= budget.time_limit;
+        assert!(clock.expired(&budget, 0));
+        clock.fixture.set(FixtureClock::AfterSurfaces(1));
+        assert!(!clock.expired(&budget, 0));
+        assert!(clock.expired(&budget, 1));
+        clock.fixture.set(FixtureClock::Frozen);
+        assert!(!clock.expired(&budget, 1));
+        budget.consume_bytes(FIND_OVERLAY_SCAN_BYTE_LIMIT);
+        assert_eq!(budget.remaining_bytes(), 0);
+        assert!(budget.take_prefix("x").incomplete);
+        assert!(CompletedScanClock::default().expired(&budget, 0));
     }
 
     #[test]
