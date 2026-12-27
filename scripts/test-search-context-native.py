@@ -17,16 +17,18 @@ fixture = runtime['fixture']
 SHELL = r'''#!/usr/bin/python3
 from pathlib import Path
 prompt = '\x1b]133;A\x07context> \x1b]133;B\x07'
+print(prompt, end='', flush=True)
 for i in range(1, 4):
-    cmd = input(prompt)
+    cmd = input()
     print(f'\x1b]133;C;id=run-{i};cmdline_url={cmd}\x07start-{i}')
     print(f'before-{i}')
     print(f'probe-value-{i}')
     print(f'after-{i}')
     print(f'end-{i}')
-    print(f'\x1b]133;D;0;id=run-{i}\x07', end='', flush=True)
+    # Flush the next prompt boundary before the driver can type again.
+    print(f'\x1b]133;D;0;id=run-{i}\x07{prompt}', end='', flush=True)
     Path(__file__).with_name('completed').write_text(str(i))
-Path(__file__).with_name('receipt').write_text(input(prompt))
+Path(__file__).with_name('receipt').write_text(input())
 input()
 '''
 
