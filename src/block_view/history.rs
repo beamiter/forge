@@ -2704,8 +2704,7 @@ impl TermView {
                 .collect();
             *self.visible_indices.borrow_mut() = shifted;
         }
-        self.update_viewport();
-        self.update_block_visibility();
+        self.refresh_rebuilt_blocks();
         if !self.user_scrolled_up.get() {
             self.reveal_live_input();
         }
@@ -2772,7 +2771,7 @@ mod tests {
         }
     }
 
-    fn sample_block(id: u64, command: &str) -> BlockData {
+    pub(super) fn sample_block(id: u64, command: &str) -> BlockData {
         BlockData {
             id,
             prompt: "prompt".to_string(),
@@ -2798,7 +2797,7 @@ mod tests {
         }
     }
 
-    fn wait_for_history_worker(view: &Rc<super::TermView>) {
+    pub(super) fn wait_for_disk_queue() {
         let (sent, received) = std::sync::mpsc::channel();
         crate::persistence::enqueue(
             crate::persistence::PersistenceKey::unique_for_path(
@@ -2813,6 +2812,10 @@ mod tests {
         )
         .unwrap();
         received.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    fn wait_for_history_worker(view: &Rc<super::TermView>) {
+        wait_for_disk_queue();
         let context = gtk4::glib::MainContext::default();
         for _ in 0..20 {
             while context.pending() {
@@ -2841,6 +2844,77 @@ mod tests {
         .unwrap();
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         release_tx
+    }
+
+    #[cfg(all(target_os = "linux", forge_shared_terminal))]
+    #[test]
+    #[ignore = "requires an isolated GTK display and a shared PTY"]
+    fn pending_restore_respects_the_current_filter_and_card_heights() {
+        use super::super::{BlockFilterKind, SLOW_BLOCK_THRESHOLD_MS};
+        use crate::config::{Config, TerminalMode};
+
+        jterm_core::child_env::capture_inherited_environment().unwrap();
+        gtk4::init().unwrap();
+        let mut failure = sample_block(1, "failed");
+        failure.exit_code = Some(1);
+        failure.duration_ms = Some(SLOW_BLOCK_THRESHOLD_MS - 1);
+        let mut slow = sample_block(2, "slow");
+        slow.duration_ms = Some(SLOW_BLOCK_THRESHOLD_MS);
+        let mut interrupted = sample_block(3, "interrupted");
+        interrupted.exit_code = Some(130);
+        let blocks = [failure, slow, interrupted];
+        for (kind, visible) in [
+            (BlockFilterKind::Failed, Some(0)),
+            (BlockFilterKind::Slow, Some(1)),
+            (BlockFilterKind::Bookmarked, None),
+        ] {
+            let directory = TestDir::new("filtered-load");
+            let base = directory.path().join("history.bin");
+            let path = block_history_path(&base, "filtered-load");
+            let mut config = Config::safe_defaults();
+            config.block_history_path = Some(base.to_string_lossy().into_owned());
+            write_history_snapshot(&path, &blocks, config.block_history_compress, None).unwrap();
+            let view = Rc::new(
+                super::TermView::new_with_spawner(
+                    &config,
+                    &TerminalMode::Block,
+                    &["cat".into()],
+                    None,
+                    Some("filtered-load"),
+                    &[],
+                    crate::pty::OwnedPty::spawn_shared,
+                )
+                .unwrap(),
+            );
+            let window = mount_native_history_view(&view);
+            let release = hold_history_worker(&path);
+            view.start_history_load();
+            assert!(view.apply_block_filter(kind).is_none());
+            release.send(()).unwrap();
+            wait_for_history_worker(&view);
+            assert_eq!(view.finished_blocks.borrow().len(), blocks.len());
+            for (index, card) in view.finished_blocks.borrow().iter().enumerate() {
+                let kept = Some(index) == visible;
+                assert_eq!(!card.is_filtered_out(), kept, "{kind:?} row {index}");
+                assert_eq!(view.block_data.borrow()[index].estimated_height > 0, kept);
+            }
+            view.clear_block_filter();
+            assert!(view
+                .finished_blocks
+                .borrow()
+                .iter()
+                .all(|card| !card.is_filtered_out()));
+            assert!(view
+                .block_data
+                .borrow()
+                .iter()
+                .all(|data| data.estimated_height > 0));
+            close_native_history_view(window, view);
+            wait_for_disk_queue();
+            assert!(crate::persistence::drain_failures().is_empty());
+            let saved = read_history_snapshot(&path, config.block_history_compress, 10).unwrap();
+            assert_eq!(saved.blocks.len(), blocks.len());
+        }
     }
 
     fn retry_failure_from_inert_block_pane(reload_first: bool, clear_retry: bool) {
@@ -3073,10 +3147,18 @@ mod tests {
     }
 
     pub(super) fn mount_native_history_view(view: &Rc<super::TermView>) -> gtk4::Window {
+        mount_history_window(view, 480, 240)
+    }
+
+    pub(super) fn mount_history_window(
+        view: &Rc<super::TermView>,
+        width: i32,
+        height: i32,
+    ) -> gtk4::Window {
         use gtk4::prelude::*;
         let window = gtk4::Window::builder()
-            .default_width(480)
-            .default_height(240)
+            .default_width(width)
+            .default_height(height)
             .child(&view.widget())
             .build();
         window.present();

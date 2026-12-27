@@ -20396,11 +20396,8 @@ impl TermView {
             .shared_active()
             .map_or(colors, |terminal| terminal.output_colors());
         apply_dynamic_colors_to_finished(finished, colors);
-        // A card rebuilt into a narrowed stream is tested once, here, rather
-        // than by rescanning the document on the next visibility pass.
-        if let Some(kind) = self.block_filter.get() {
-            finished.set_filtered_out(!self.block_matches_filter(kind, finished.id));
-        }
+        // A batch is filtered only after its records and cards are in
+        // document order. Until then the backend cannot see restored IDs.
         finished.connect_actions(
             &self.verified_submission,
             &self.config,
@@ -21737,13 +21734,7 @@ impl TermView {
 
         self.visible_indices.borrow_mut().clear();
         self.block_document_index.borrow_mut().require_full_sweep();
-        if let Some(kind) = self.block_filter.get() {
-            let _ = self.apply_block_filter(kind);
-        } else {
-            self.update_viewport();
-            self.update_block_visibility();
-            self.block_list.queue_allocate();
-        }
+        self.refresh_rebuilt_blocks();
         if let Err(err) = self.save_history() {
             log::warn!("save restored deleted blocks: {err}");
         }
@@ -21969,13 +21960,7 @@ impl TermView {
             );
         }
 
-        if let Some(kind) = self.block_filter.get() {
-            let _ = self.apply_block_filter(kind);
-        } else {
-            self.update_viewport();
-            self.update_block_visibility();
-            self.block_list.queue_allocate();
-        }
+        self.refresh_rebuilt_blocks();
         if !self.user_scrolled_up.get() {
             self.reveal_live_input();
         }
@@ -21985,14 +21970,16 @@ impl TermView {
         UndoClearResult::Restored(restored_len)
     }
 
-    /// Whether a card belongs in the stream under `kind`.
-    fn block_matches_filter(&self, kind: BlockFilterKind, block_id: u64) -> bool {
-        match kind {
-            BlockFilterKind::Bookmarked => self.bookmarks.borrow().contains(block_id),
-            BlockFilterKind::Failed => self.get_failed_blocks().contains(&block_id),
-            BlockFilterKind::Slow => self
-                .get_slow_blocks(SLOW_BLOCK_THRESHOLD_MS)
-                .contains(&block_id),
+    /// Filter the completed batch once, including both restored and live
+    /// records. A running full-screen program can prevent changing the filter,
+    /// but a filter chosen before it started still applies to late history.
+    fn refresh_rebuilt_blocks(&self) {
+        if let Some(kind) = self.block_filter.get() {
+            self.filter_block_stream(kind);
+        } else {
+            self.update_viewport();
+            self.update_block_visibility();
+            self.block_list.queue_allocate();
         }
     }
 
@@ -22007,6 +21994,12 @@ impl TermView {
         if self.fullscreen.get() || !self.render_backend.supports_block_mutation() {
             return None;
         }
+        self.block_filter.set(Some(kind));
+        let (shown, total) = self.filter_block_stream(kind);
+        (total > 0).then_some((shown, total))
+    }
+
+    fn filter_block_stream(&self, kind: BlockFilterKind) -> (usize, usize) {
         let matching: std::collections::HashSet<u64> = match kind {
             BlockFilterKind::Bookmarked => self.bookmarks.borrow().iter().copied().collect(),
             BlockFilterKind::Failed => self.get_failed_blocks().into_iter().collect(),
@@ -22015,13 +22008,12 @@ impl TermView {
                 .into_iter()
                 .collect(),
         };
-        self.block_filter.set(Some(kind));
         let (shown, total) = self.apply_filter_visibility(|id| matching.contains(&id));
         // A selection left on a hidden card would give the keyboard an invisible
         // active edge, exactly what the alt-screen guards exist to prevent.
         self.drop_selection_outside_filter();
         self.refresh_filtered_layout();
-        (total > 0).then_some((shown, total))
+        (shown, total)
     }
 
     /// Show the whole stream again.
