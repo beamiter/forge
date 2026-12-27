@@ -65,6 +65,7 @@ enum FilterError {
     Unavailable,
     Type,
     Source,
+    Scheme,
     Host,
     Port,
     Phrase,
@@ -817,7 +818,8 @@ impl QuickSelect {
         // Each term narrows the current set, including exclusions. Parse all
         // labels before complementing a group so a typo can never widen a copy.
         let mut allowed = ALL_KINDS;
-        let mut origins = Origin::Grid as u8 | Origin::History as u8;
+        let mut origins = Origin::Grid as u16 | Origin::History as u16;
+        let mut schemes = ALL_SCHEMES;
         let mut words = Vec::new();
         let mut phrases = Vec::new();
         let mut hosts = Vec::new();
@@ -851,6 +853,14 @@ impl QuickSelect {
                 words.push(token);
                 continue;
             };
+            if matches!(field, "scheme" | "协议") {
+                let Some(mask) = label_mask(list, exclude, scheme_bit) else {
+                    self.error = Some(FilterError::Scheme);
+                    return;
+                };
+                schemes &= mask;
+                continue;
+            }
             if matches!(field, "host" | "主机") {
                 // Validate the original host before Unicode folding can turn
                 // a non-ASCII label (e.g. K) into an ASCII one. Folding can
@@ -958,7 +968,7 @@ impl QuickSelect {
             };
             allowed &= mask;
         }
-        if allowed == 0 || origins == 0 {
+        if allowed == 0 || origins == 0 || schemes == 0 {
             return;
         }
         words.sort_unstable();
@@ -974,11 +984,21 @@ impl QuickSelect {
             || !directories.is_empty();
         self.visible
             .extend(self.items.iter_mut().enumerate().filter_map(|(id, item)| {
-                if origins & item.origin as u8 == 0
+                if origins & item.origin as u16 == 0
                     || (allowed != ALL_KINDS
                         && kind_bit(item.kind).is_none_or(|bit| allowed & bit == 0))
                 {
                     return None;
+                }
+                if schemes != ALL_SCHEMES {
+                    let bit = if item.kind == "URL" {
+                        scheme_bit(item.value.split_once("://")?.0)?
+                    } else {
+                        NON_URL
+                    };
+                    if schemes & bit == 0 {
+                        return None;
+                    }
                 }
                 if !hosts.is_empty() || !ports.is_empty() {
                     // Validate the original authority before any Unicode case folding.
@@ -1086,6 +1106,7 @@ impl QuickSelect {
             FilterError::Filename => Some("Invalid filename"),
             FilterError::Type => Some("Invalid type"),
             FilterError::Source => Some("Invalid source"),
+            FilterError::Scheme => Some("Invalid scheme"),
             FilterError::Host => Some("Invalid host"),
             FilterError::Port => Some("Invalid port"),
             FilterError::Phrase => Some("Invalid phrase"),
@@ -1106,6 +1127,7 @@ impl QuickSelect {
             }
             FilterError::Type => Some("Try type:path,url or -类型：地址、哈希"),
             FilterError::Source => Some("Try source:grid, source:history or -来源：历史"),
+            FilterError::Scheme => Some("Try scheme:https,wss or -协议：ssh、git+ssh"),
             FilterError::Host => Some("Try host:example.org,::1 or -主机：*.example.org"),
             FilterError::Port => Some("Try port:443,8000-8099 or -端口：22 · Range 0–65535"),
             FilterError::Extension => Some("Try ext:rs,md or -后缀：tar.gz"),
@@ -1170,7 +1192,7 @@ impl QuickSelect {
 
 // Validate the full list before applying an exclusion. A typo in the
 // last label must never expose other values to a bulk copy.
-fn label_mask(list: &str, exclude: bool, bit: impl Fn(&str) -> Option<u8>) -> Option<u8> {
+fn label_mask(list: &str, exclude: bool, bit: impl Fn(&str) -> Option<u16>) -> Option<u16> {
     let mut group = 0;
     for label in list.split([',', '，', '、']) {
         group |= bit(label)?;
@@ -1178,17 +1200,32 @@ fn label_mask(list: &str, exclude: bool, bit: impl Fn(&str) -> Option<u8>) -> Op
     Some(if exclude { !group } else { group })
 }
 
-fn origin_bit(label: &str) -> Option<u8> {
+fn origin_bit(label: &str) -> Option<u16> {
     match label {
-        "grid" | "screen" | "屏幕" | "网格" => Some(Origin::Grid as u8),
-        "history" | "历史" => Some(Origin::History as u8),
+        "grid" | "screen" | "屏幕" | "网格" => Some(Origin::Grid as u16),
+        "history" | "历史" => Some(Origin::History as u16),
         _ => None,
     }
 }
 
-const ALL_KINDS: u8 = 0b11111;
+// Share the scanner's exact allowlist. A separate bit lets exclusions
+// preserve paths, addresses and identifiers that have no URL scheme.
+const URL_SCHEMES: &[&str] = &[
+    "https", "http", "ws", "wss", "ssh", "git", "git+ssh", "ftp", "sftp", "file",
+];
+const NON_URL: u16 = 1 << URL_SCHEMES.len();
+const ALL_SCHEMES: u16 = NON_URL | (NON_URL - 1);
 
-fn kind_bit(label: &str) -> Option<u8> {
+fn scheme_bit(label: &str) -> Option<u16> {
+    URL_SCHEMES
+        .iter()
+        .position(|scheme| label.eq_ignore_ascii_case(scheme))
+        .map(|index| 1 << index)
+}
+
+const ALL_KINDS: u16 = 0b11111;
+
+fn kind_bit(label: &str) -> Option<u16> {
     match label {
         "Path" | "path" | "路径" => Some(1),
         "URL" | "url" | "网址" | "链接" => Some(2),
@@ -1599,11 +1636,7 @@ fn classify(value: &str) -> Option<&'static str> {
         return (!rest.is_empty()
             && !value.contains(' ')
             && (!rest.starts_with('/') || scheme.eq_ignore_ascii_case("file"))
-            && [
-                "https", "http", "ws", "wss", "ssh", "git", "git+ssh", "ftp", "sftp", "file",
-            ]
-            .iter()
-            .any(|s| scheme.eq_ignore_ascii_case(s)))
+            && scheme_bit(scheme).is_some())
         .then_some("URL");
     }
     if let Some(kind) = identifier(value) {
@@ -1644,6 +1677,125 @@ fn classify(value: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheme_filters_match_only_the_leading_scheme_of_scanned_urls() {
+        let values = [
+            "HTTPS://Api.Example.org:443/src/Main.rs#L7C2",
+            "wss://chat.example.org:443/socket",
+            "ssh://https@host/https?next=https://api.example.org:443/",
+            "Git+SSH://git@example.org/project",
+            "http://host/scheme:https#wss://other",
+            "file:///tmp/说明.md",
+            "127.0.0.1:443",
+            "./https/cache",
+            "sandbox:/mnt/data/https.md",
+            "https://old.example.org/index",
+        ];
+        let mut picker = QuickSelect::new();
+        picker.scan(&values[..9].join(" "));
+        picker.scan_archive(values[9], std::iter::empty());
+        assert_eq!(picker.copy_all(), Some(values.join("\n")));
+        for (query, indices) in [
+            ("ScHeMe:hTtPs,WSS", &[0, 1, 9][..]),
+            ("协议：https、ssh", &[0, 2, 9]),
+            ("scheme:ssh，git+ssh -协议：SSH", &[3]),
+            ("scheme:https,ssh scheme:ssh,http", &[2]),
+            ("scheme:wss scheme:ws", &[]),
+            ("scheme:file ext:md", &[5]),
+            ("type:address scheme:https", &[]),
+            ("-scheme:https,wss", &[2, 3, 4, 5, 6, 7, 8]),
+            ("type:url -scheme:https,wss", &[2, 3, 4, 5]),
+            ("scheme:https host:*.example.org port:443 col:2", &[0]),
+            ("来源：历史 协议：HTTPS", &[9]),
+            ("「scheme:https」", &[4]),
+        ] {
+            picker.filter(query);
+            assert_eq!(picker.filter_error(), None, "{query}");
+            let hits: Vec<_> = indices.iter().map(|&i| values[i]).collect();
+            assert_eq!(
+                picker.copy_all(),
+                (!hits.is_empty()).then(|| hits.join("\n")),
+                "{query}"
+            );
+            assert_eq!(
+                picker.copy_json(),
+                (!hits.is_empty()).then(|| serde_json::to_string(&hits).unwrap()),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn all_supported_schemes_are_distinct_and_never_bypass_endpoint_validation() {
+        let mut picker = QuickSelect::new();
+        for scheme in URL_SCHEMES {
+            picker.scan(&format!("{scheme}://host/path"));
+        }
+        picker.scan("unknown://host/path https:///broken ./file.rs");
+        for scheme in URL_SCHEMES {
+            picker.filter(&format!("scheme:{scheme}"));
+            assert_eq!(picker.copy_all(), Some(format!("{scheme}://host/path")));
+        }
+        picker.filter(&format!("-scheme:{}", URL_SCHEMES.join(",")));
+        assert_eq!(picker.copy_all().as_deref(), Some("./file.rs"));
+        let mut picker = QuickSelect::new();
+        picker.scan(concat!(
+            "https://bad..example.org:443/ https://example.org:99999/ ",
+            "https://a@b@example.org:443/ http://example.org:443/ ",
+            "https://example.org/ https://example.org:443/"
+        ));
+        picker.filter("scheme:https host:example.org port:443");
+        assert_eq!(
+            picker.copy_all().as_deref(),
+            Some("https://example.org:443/")
+        );
+    }
+
+    #[test]
+    fn invalid_scheme_lists_block_every_copy_route_and_preserve_hidden_marks() {
+        let mut picker = QuickSelect::new();
+        picker.scan("https://example.org/ ./file.rs");
+        picker.scan_archive("SFTP://Old.Example.org/file.rs", std::iter::empty());
+        picker.set_marked(2, true);
+        for invalid in [
+            "",
+            ",http",
+            "ssh,",
+            "http、，wss",
+            "https://",
+            "http:",
+            "git++ssh",
+            "https*",
+            "htps",
+            "mailto",
+            "sandbox",
+            "ſsh",
+            "ＦＴＰ",
+            "https/path",
+        ] {
+            for prefix in ["scheme:", "-协议：", "type:path -scheme:http,"] {
+                let query = format!("{prefix}{invalid}");
+                picker.filter(&query);
+                assert_eq!(picker.filter_error(), Some("Invalid scheme"), "{query}");
+                assert!(picker.filter_hint().unwrap().contains("scheme:"));
+                assert_eq!(picker.copy_row(0), None);
+                assert_eq!(picker.copy_at(0), None);
+                assert_eq!(picker.copy_json(), None);
+                assert_eq!(picker.copy_all(), None);
+            }
+        }
+        picker.filter("scheme:https");
+        assert_eq!(picker.copy_at(0).as_deref(), Some("https://example.org/"));
+        assert_eq!(picker.batch_len(), 0);
+        assert_eq!(picker.copy_all(), None);
+        picker.filter("scheme:https,sftp");
+        assert_eq!(picker.batch_len(), 1);
+        assert_eq!(
+            picker.copy_json().as_deref(),
+            Some(r#"["SFTP://Old.Example.org/file.rs"]"#)
+        );
+    }
 
     #[test]
     fn host_filters_use_only_the_authority_and_copy_the_whole_value() {

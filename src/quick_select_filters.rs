@@ -5,6 +5,7 @@ use crate::find_input::FindInput;
 const EXAMPLES: &[(&str, &str)] = &[
     ("Type", "type:path"),
     ("Source", "source:history"),
+    ("Scheme", "scheme:https"),
     ("Host", "host:example.org"),
     ("Port", "port:443"),
     ("Directory", "dir:src"),

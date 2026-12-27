@@ -1054,6 +1054,8 @@ os.write(1, b'Compiler diagnostics\r\n'
             b'https://Api.Example.org:443/health\r\n'
             b'https://api.example.org:443/intermediate\r\n'
             b'https://api.example.org:443/ready\r\n'
+            b'wss://api.example.org:443/stream\r\n'
+            b'http://api.example.org:443/plain\r\n'
             b'https://api.example.org:8443/other\r\n'
             b'https://api.example.org/implicit\r\n'
             b'https://other.test:443/?next=api.example.org\r\n'
@@ -1092,7 +1094,7 @@ os.read(0, 1)
         xdotool('keydown', 'Return', 'sleep', '1.3', 'keyup', 'Return')
         wait_for('example appended to the original filter', lambda:
                  accessible_text(focused(field)) == 'source:grid type:path')
-        replacement = 'url host:api.example.org port:443'
+        replacement = 'url scheme:https host:api.example.org port:443'
         type_query(replacement)
         wait_for('typing replaces just the selected value', lambda:
                  accessible_text(focused(field)) == 'source:grid type:' + replacement)
@@ -1110,7 +1112,7 @@ os.read(0, 1)
             if [value for value, _ in visible] == [ready, middle, health]:
                 return dict(visible)
 
-        rows = wait_for('only the three URLs with the exact host and explicit port', choices)
+        rows = wait_for('only the three HTTPS URLs with the exact host and explicit port', choices)
 
         def marked():
             return [value for value, node in rows.items()
