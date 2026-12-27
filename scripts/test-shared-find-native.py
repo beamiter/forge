@@ -1052,8 +1052,12 @@ os.write(1, b'Compiler diagnostics\r\n'
             b'./src/ui-old/d.rs:7:2\r\n'
             b'\x1b[8m./src/ui/hidden.rs:7:2\x1b[0m\r\n'
             b'https://Api.Example.org:443/health\r\n'
-            b'https://other.test/?next=api.example.org\r\n'
-            b'https://api.example.org@other.test/path\r\n'
+            b'https://api.example.org:443/intermediate\r\n'
+            b'https://api.example.org:443/ready\r\n'
+            b'https://api.example.org:8443/other\r\n'
+            b'https://api.example.org/implicit\r\n'
+            b'https://other.test:443/?next=api.example.org\r\n'
+            b'https://api.example.org@other.test:443/path\r\n'
             b'picker-ready\r\n')
 Path(__file__).with_name('receipt').write_bytes(os.read(0, 1) + os.read(0, 1))
 os.read(0, 1)
@@ -1088,19 +1092,50 @@ os.read(0, 1)
         xdotool('keydown', 'Return', 'sleep', '1.3', 'keyup', 'Return')
         wait_for('example appended to the original filter', lambda:
                  accessible_text(focused(field)) == 'source:grid type:path')
-        type_query('url host:api.example.org')
+        replacement = 'url host:api.example.org port:443'
+        type_query(replacement)
         wait_for('typing replaces just the selected value', lambda:
-                 accessible_text(focused(field)) == 'source:grid type:url host:api.example.org')
+                 accessible_text(focused(field)) == 'source:grid type:' + replacement)
+
+        ready = 'https://api.example.org:443/ready'
+        middle = 'https://api.example.org:443/intermediate'
+        health = 'https://Api.Example.org:443/health'
+
+        def choices():
+            visible = [(node.get_name().removeprefix('Mark '), node)
+                       for node in application_nodes(process.pid)
+                       if node.get_role() == Atspi.Role.CHECK_BOX
+                       and node.get_state_set().contains(Atspi.StateType.SHOWING)
+                       and node.get_name().startswith('Mark ')]
+            if [value for value, _ in visible] == [ready, middle, health]:
+                return dict(visible)
+
+        rows = wait_for('only the three URLs with the exact host and explicit port', choices)
+
+        def marked():
+            return [value for value, node in rows.items()
+                    if node.get_state_set().contains(Atspi.StateType.CHECKED)]
+
+        assert not marked()
+        xdotool('key', '--clearmodifiers', 'Insert')
+        wait_for('Insert marks just the first result', lambda: marked() == [ready])
+        bounds = rows[health].get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+        # GTK may omit the dialog's inner padding from the AT-SPI origin.
+        # Aim inside the lower-right quadrant of the checkbox.
+        xdotool('mousemove', '--window', window_for(process.pid),
+                str(bounds.x + bounds.width * 3 // 4), str(bounds.y + bounds.height * 3 // 4), 'click', '1')
+        wait_for('mouse marks the third result without the middle one', lambda: marked() == [ready, health])
+        wait_for('batch copy targets the marked rows', lambda: first_named(process.pid, 'Copy marked'))
         xdotool('key', '--clearmodifiers', 'shift+Return')
-        wait_for('focus after copying the filtered host', lambda: focused('Shared terminal screen'))
+        wait_for('focus after copying marked URLs', lambda: focused('Shared terminal screen'))
         copied = subprocess.check_output(['xclip', '-selection', 'clipboard', '-out'], timeout=3)
-        assert json.loads(copied) == ['https://Api.Example.org:443/health'], copied
+        assert json.loads(copied) == [ready, health], copied
         receipt = root / 'receipt'
         xdotool('key', '--clearmodifiers', 'k', 'Return')
         wait_for('the shell receives a fresh Return after copying',
                  lambda: receipt.exists() and receipt.stat().st_size == 2)
         assert receipt.read_bytes() == b'k\r'
-    print('Forge native Quick Select copies visible matching positions without typing into the PTY.')
+    print('Forge native Quick Select copies locations and marked URLs without typing into the PTY.')
 
 
 def run_workspace_find_reveals_original_terminal(binary, root):
