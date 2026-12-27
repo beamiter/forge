@@ -1865,10 +1865,19 @@ impl FileTreeModel {
     }
 
     fn selected_entries_snapshot(&self) -> Vec<FileEntry> {
-        self.selected_entries()
-            .into_iter()
-            .map(|(_, entry)| entry)
-            .collect()
+        let selected = self.selection.selection();
+        let Some((iter, first)) = gtk4::BitsetIter::init_first(&selected) else {
+            return Vec::new();
+        };
+        let mut entries = Vec::with_capacity(selected.size() as usize);
+        for position in std::iter::once(first).chain(iter) {
+            if let Some((_, entry)) = self.row_entry(position) {
+                if entry.is_item() {
+                    entries.push(entry);
+                }
+            }
+        }
+        entries
     }
 
     fn reconcile_selection(&self, selected_before: &[FileEntry], preferred: Option<&[PathBuf]>) {
@@ -2235,40 +2244,41 @@ impl FileTreeModel {
         Some((row, entry))
     }
 
-    /// The selected entries in flat-model order, with their positions in the
-    /// selection's current model.
-    fn selected_entries(&self) -> Vec<(u32, FileEntry)> {
-        let bitset = self.selection.selection();
-        let mut positions = Vec::new();
-        if let Some((iter, first)) = gtk4::BitsetIter::init_first(&bitset) {
-            positions.push(first);
-            positions.extend(iter);
-        }
-        positions
-            .into_iter()
-            .filter_map(|position| {
-                self.row_entry(position)
-                    .filter(|(_, entry)| entry.is_item())
-                    .map(|(_, entry)| (position, entry))
-            })
-            .collect()
-    }
-
-    /// The position of `path` in the selection's current model, if visible.
-    fn flat_position_of(&self, path: &Path) -> Option<u32> {
-        let model = self.selection.model()?;
-        for index in 0..model.n_items() {
-            let Some(row) = model
+    /// Filtering preserves tree order. Search the original row positions
+    /// without copying paths, and reject detached rows even if the position
+    /// has since been reused.
+    fn flat_position_of(&self, target: &TreeListRow) -> Option<u32> {
+        let position = target.position();
+        let mut start = 0;
+        let mut end = self.filter_model.n_items();
+        while start < end {
+            let index = start + (end - start) / 2;
+            let row = self
+                .filter_model
                 .item(index)
-                .and_then(|item| item.downcast::<TreeListRow>().ok())
-            else {
-                continue;
-            };
-            if entry_from_row(&row).is_some_and(|entry| entry.is_item() && entry.path == path) {
-                return Some(index);
+                .and_downcast::<TreeListRow>()?;
+            match row.position().cmp(&position) {
+                std::cmp::Ordering::Less => start = index + 1,
+                std::cmp::Ordering::Greater => end = index,
+                std::cmp::Ordering::Equal => return (row == *target).then_some(index),
             }
         }
         None
+    }
+
+    fn menu_targets(
+        &self,
+        target: Option<(TreeListRow, FileEntry)>,
+    ) -> (Arc<[FileEntry]>, Option<u32>) {
+        let target = target.and_then(|(row, entry)| {
+            self.flat_position_of(&row)
+                .map(|position| (position, entry))
+        });
+        resolve_menu_target(
+            target,
+            |position| self.selection.is_selected(position),
+            || self.selected_entries_snapshot(),
+        )
     }
 
     /// Filter the loaded tree without changing its expansion or starting scans.
@@ -2523,76 +2533,73 @@ fn invalidate_removed_subtrees_parts(
 
 /// Replace a store's contents with the minimal set of removals/insertions so
 /// surviving rows keep their `TreeListRow` identity — and with it their
-/// expansion state and cached child models. Both the old and new contents
-/// are sorted by the same comparator, so after vanished paths are removed
-/// the survivors already stand at their final positions and newcomers slot
-/// in at their sorted index. A path whose name/type changed is deliberately
-/// replaced so a directory that became a symlink cannot retain expandable
-/// state. This is what lets a mutation refresh exactly one directory without
-/// collapsing unrelated expansion anywhere in the tree.
+/// expansion state and cached child models. Local and remote scans both use
+/// `remote_fs::sort_entries` before display sanitization. Thus surviving
+/// paths have the same sequence of sort keys (directory first, then lowercase
+/// name). Ties can arrive in a different order and keep their old row order.
+/// Replace a row when its name or type changes so a directory that became
+/// a symlink cannot retain expandable state.
 fn update_store_in_place(store: &gio::ListStore, entries: Vec<FileEntry>) -> StoreReconcileDelta {
-    clear_directory_status(store);
     let mut delta = StoreReconcileDelta::default();
-    let store_entry = |index: u32| -> Option<FileEntry> {
-        store
-            .item(index)
-            .and_then(|item| item.downcast::<glib::BoxedAnyObject>().ok())
-            .and_then(|boxed| {
-                boxed
-                    .try_borrow::<FileEntry>()
-                    .ok()
-                    .map(|entry| (*entry).clone())
-            })
-    };
-    let new_entries: std::collections::HashMap<&Path, (&str, bool)> = entries
+    let positions: HashMap<&Path, usize> = entries
         .iter()
-        .filter(|entry| entry.is_item())
-        .map(|entry| (entry.path.as_path(), (entry.name.as_str(), entry.is_dir)))
+        .enumerate()
+        .filter(|(_, entry)| entry.is_item())
+        .map(|(position, entry)| (entry.path.as_path(), position))
         .collect();
-
-    // Remove vanished rows back-to-front so earlier indices stay valid.
-    let mut index = store.n_items();
-    while index > 0 {
-        index -= 1;
-        let old_entry = store_entry(index);
-        let keep = old_entry.as_ref().is_some_and(|entry| {
-            new_entries
-                .get(entry.path.as_path())
-                .is_some_and(|(name, is_dir)| *name == entry.name && *is_dir == entry.is_dir)
-        });
-        if !keep {
-            if let Some(entry) = old_entry.filter(|entry| entry.is_item() && entry.is_dir) {
-                delta.removed_directories.push(entry.path);
+    let mut retained = vec![false; entries.len()];
+    // Count gaps between surviving rows before notifying GTK. No row
+    // borrows may span a splice, which can call the filter synchronously.
+    let mut gaps = Vec::new();
+    let mut removed = 0;
+    for index in (0..store.n_items()).rev() {
+        let boxed = store.item(index).and_downcast::<glib::BoxedAnyObject>();
+        if let Some(old) = boxed
+            .as_ref()
+            .and_then(|row| row.try_borrow::<FileEntry>().ok())
+        {
+            if !old.is_item() {
+                // Remove transient status with its neighbours, but don't
+                // count it as a deleted file or invalidate its directory.
+                removed += 1;
+                continue;
             }
-            store.remove(index);
-            delta.removed_rows += 1;
+            if let Some(&position) = positions.get(old.path.as_path()) {
+                let new = &entries[position];
+                if !retained[position] && old.name == new.name && old.is_dir == new.is_dir {
+                    retained[position] = true;
+                    gaps.push(std::mem::take(&mut removed));
+                    continue;
+                }
+            }
+            if old.is_dir {
+                delta.removed_directories.push(old.path.clone());
+            }
         }
+        removed += 1;
+        delta.removed_rows += 1;
     }
+    gaps.push(removed);
 
-    let survivors: std::collections::HashSet<PathBuf> = (0..store.n_items())
-        .filter_map(store_entry)
-        .map(|entry| entry.path)
-        .collect();
-    // Group adjacent additions so GTK can update the tree once per run while
-    // keeping existing rows, their selections, and expanded subtrees alive.
-    let mut insertion_at = 0;
+    // Publish each changed gap once, including a replacement of the entire
+    // listing. Skip the unchanged row separating it from the next gap.
+    let mut incoming = entries.into_iter().enumerate();
+    let mut position = 0;
     let mut pending = Vec::new();
-    for (position, entry) in entries.into_iter().enumerate() {
-        if survivors.contains(&entry.path) {
-            if !pending.is_empty() {
-                store.splice(insertion_at, 0, &pending);
-                pending.clear();
+    for removed in gaps.into_iter().rev() {
+        for (index, entry) in incoming.by_ref() {
+            if retained[index] {
+                break;
             }
-            continue;
+            pending.push(glib::BoxedAnyObject::new(entry));
         }
-        if pending.is_empty() {
-            insertion_at = position as u32;
+        if removed != 0 || !pending.is_empty() {
+            store.splice(position, removed, &pending);
+            delta.inserted_rows += pending.len();
+            position += pending.len() as u32;
+            pending.clear();
         }
-        pending.push(glib::BoxedAnyObject::new(entry));
-        delta.inserted_rows += 1;
-    }
-    if !pending.is_empty() {
-        store.splice(insertion_at, 0, &pending);
+        position += 1;
     }
     delta
 }
@@ -2728,23 +2735,13 @@ fn reapply_filter_parts(
 /// position to collapse to, if any.
 fn resolve_menu_target(
     target: Option<(u32, FileEntry)>,
-    selected: &[(u32, FileEntry)],
-) -> (Vec<FileEntry>, Option<u32>) {
+    is_selected: impl FnOnce(u32) -> bool,
+    snapshot: impl FnOnce() -> Vec<FileEntry>,
+) -> (Arc<[FileEntry]>, Option<u32>) {
     match target {
-        None => (Vec::new(), None),
-        Some((position, entry)) => {
-            if selected
-                .iter()
-                .any(|(selected_pos, _)| *selected_pos == position)
-            {
-                (
-                    selected.iter().map(|(_, entry)| entry.clone()).collect(),
-                    None,
-                )
-            } else {
-                (vec![entry], Some(position))
-            }
-        }
+        None => (Arc::default(), None),
+        Some((position, _)) if is_selected(position) => (snapshot().into(), None),
+        Some((position, entry)) => (Arc::from([entry]), Some(position)),
     }
 }
 
@@ -4952,13 +4949,13 @@ impl UiState {
         // GTK build, so direct connect_clicked closures are used.
         let location = self.file_tree_location.borrow().clone();
         let context_generation = self.file_tree_model.generation.get();
-        let selected = self.file_tree_model.selected_entries();
-        let target_with_pos = target.clone().and_then(|(_, entry)| {
-            self.file_tree_model
-                .flat_position_of(&entry.path)
-                .map(|position| (position, entry))
-        });
-        let (entries, collapse_to) = resolve_menu_target(target_with_pos, &selected);
+        let target_dir = directory_action_target(
+            &self.file_tree_root.borrow(),
+            target.as_ref().map(|(_, entry)| entry),
+        );
+        // All actions share the same immutable snapshot, including the
+        // delete confirmation and its eventual worker.
+        let (entries, collapse_to) = self.file_tree_model.menu_targets(target);
         if let Some(position) = collapse_to {
             // Right-clicked a row outside the selection: the selection
             // collapses to that row before any action runs.
@@ -4967,17 +4964,22 @@ impl UiState {
         }
         let has_target = !entries.is_empty();
         let multi = entries.len() > 1;
-        let target_dir = directory_action_target(
-            &self.file_tree_root.borrow(),
-            target.as_ref().map(|(_, entry)| entry),
-        );
-
         let popover = gtk4::Popover::new();
         popover.add_css_class("forge-popup");
         popover.add_css_class("terminal-context-menu");
         popover.set_parent(file_tree);
         popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         popover.set_has_arrow(false);
+        popover.connect_closed(|popover| {
+            // GTK restores focus after emitting "closed". Detaching here
+            // would leave the window holding a hidden button and its snapshot.
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || {
+                if popover.parent().is_some() {
+                    popover.unparent();
+                }
+            });
+        });
 
         let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         vbox.add_css_class("menu");
@@ -4990,18 +4992,24 @@ impl UiState {
                 child.set_halign(gtk4::Align::Start);
             }
             btn.add_css_class("flat");
+            // Dismiss before dispatching the action. A strong capture here
+            // would retain every button and its snapshot after dismissal.
+            let menu = popover.downgrade();
+            btn.connect_clicked(move |_| {
+                if let Some(menu) = menu.upgrade() {
+                    menu.popdown();
+                }
+            });
             btn
         };
 
-        if let [entry] = entries.as_slice() {
+        if let [entry] = entries.as_ref() {
             if !entry.is_dir {
                 let item = make_item("Preview file");
-                let popover = popover.clone();
                 let ui = self.clone();
                 let expected_location = location.clone();
                 let entry = entry.clone();
                 item.connect_clicked(move |_| {
-                    popover.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5047,11 +5055,9 @@ impl UiState {
                 .filter(|entry| !multi && entry.is_dir);
             item.set_sensitive(folder.is_some());
             if let Some(folder) = folder {
-                let popover_c = popover.clone();
                 let ui = self.clone();
                 let expected_location = location.clone();
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5072,13 +5078,11 @@ impl UiState {
             // Creation dialogs name one entry; under multi-selection they
             // would be ambiguous about which rows they relate to.
             item.set_sensitive(!multi);
-            let popover_c = popover.clone();
             let ui = self.clone();
             let dir = target_dir.clone();
             let expected_location = location.clone();
             let expected_entries = entries.clone();
             item.connect_clicked(move |_| {
-                popover_c.popdown();
                 if !ui.require_current_file_tree_entries(
                     context_generation,
                     &expected_location,
@@ -5095,12 +5099,10 @@ impl UiState {
             let item = make_item("Rename");
             item.set_sensitive(has_target && !multi);
             if let Some(entry) = entries.first().cloned().filter(|_| !multi) {
-                let popover_c = popover.clone();
                 let ui = self.clone();
                 let expected_location = location.clone();
                 let expected_entry = entry.clone();
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5132,12 +5134,10 @@ impl UiState {
             let item = make_item(&delete_label);
             item.set_sensitive(has_target);
             if has_target {
-                let popover_c = popover.clone();
                 let ui = self.clone();
                 let entries = entries.clone();
                 let expected_location = location.clone();
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5155,13 +5155,11 @@ impl UiState {
             let item = make_item(label);
             item.set_sensitive(has_target);
             if has_target {
-                let popover_c = popover.clone();
                 let ui = self.clone();
                 let location = location.clone();
                 let entries = entries.clone();
                 let expected_location = location.clone();
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5196,12 +5194,10 @@ impl UiState {
             let item = make_item("Copy Path");
             item.set_sensitive(has_target);
             if has_target {
-                let popover_c = popover.clone();
                 let ui = self.clone();
                 let entries = entries.clone();
                 let expected_location = location.clone();
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5210,7 +5206,7 @@ impl UiState {
                         return;
                     }
                     let mut texts = Vec::with_capacity(entries.len());
-                    for entry in &entries {
+                    for entry in entries.iter() {
                         match copy_path_payload(&entry.path) {
                             Some(text) => texts.push(text),
                             None => {
@@ -5231,7 +5227,7 @@ impl UiState {
         {
             // Cross-location paste is a streaming transfer: label it so the
             // direction is visible before committing to it.
-            let clipboard = self.file_tree_clipboard.borrow().clone();
+            let clipboard = self.file_tree_clipboard.borrow();
             let transfer_hosts = self.config.borrow().remote_hosts.clone();
             let label = match clipboard.as_ref().and_then(|clip| {
                 remote_fs::transfer_plan_with_hosts(&clip.loc, &location, &transfer_hosts)
@@ -5241,33 +5237,29 @@ impl UiState {
                 Some(remote_fs::TransferPlan::Relay) => "Paste (via local relay)",
                 None => "Paste",
             };
+            let empty = clipboard.is_none();
+            let paste_intent = clipboard
+                .as_ref()
+                .filter(|clip| {
+                    !clip.items.is_empty()
+                        && clip
+                            .items
+                            .iter()
+                            .all(|item| item.path.file_name().is_some())
+                })
+                .map(|clip| clip.intent_id);
+            drop(clipboard);
             let item = make_item(label);
-            let pasteable = clipboard.as_ref().is_some_and(|clip| {
-                !clip.items.is_empty()
-                    && clip
-                        .items
-                        .iter()
-                        .all(|item| item.path.file_name().is_some())
-            });
-            item.set_sensitive(pasteable);
-            if clipboard.is_none() {
+            item.set_sensitive(paste_intent.is_some());
+            if empty {
                 item.set_tooltip_text(Some("Copy or cut an item first"));
             }
-            if let Some(clip) = clipboard.filter(|clip| {
-                !clip.items.is_empty()
-                    && clip
-                        .items
-                        .iter()
-                        .all(|item| item.path.file_name().is_some())
-            }) {
-                let popover_c = popover.clone();
+            if let Some(expected_clipboard_intent) = paste_intent {
                 let ui = self.clone();
                 let dir = target_dir.clone();
                 let expected_location = location.clone();
                 let expected_entries = entries.clone();
-                let expected_clipboard_intent = clip.intent_id;
                 item.connect_clicked(move |_| {
-                    popover_c.popdown();
                     if !ui.require_current_file_tree_entries(
                         context_generation,
                         &expected_location,
@@ -5298,13 +5290,11 @@ impl UiState {
 
         {
             let item = make_item("Refresh");
-            let popover_c = popover.clone();
             let ui = self.clone();
             let expected_location = location;
             let dir = target_dir;
             let expected_entries = entries;
             item.connect_clicked(move |_| {
-                popover_c.popdown();
                 if !ui.require_current_file_tree_entries(
                     context_generation,
                     &expected_location,
@@ -5512,7 +5502,7 @@ impl UiState {
     /// carries the count, the body up to five names. One worker job deletes
     /// the items in order, continuing past per-item errors, then every
     /// affected parent refreshes in place.
-    fn confirm_file_tree_delete(&self, entries: Vec<FileEntry>) {
+    fn confirm_file_tree_delete(&self, entries: Arc<[FileEntry]>) {
         if entries.is_empty() {
             return;
         }
@@ -5537,15 +5527,13 @@ impl UiState {
             ) {
                 return;
             }
-            // The response closure is Fn: clone the entry list into the
-            // one-shot worker.
             let entries = entries.clone();
             let location = ui.file_tree_location.borrow().clone();
             let overlay = ui.file_tree_execution_overlay.borrow().clone();
             let hosts = ui.config.borrow().remote_hosts.clone();
             let total = entries.len();
             let mut affected: Vec<PathBuf> = Vec::new();
-            for entry in &entries {
+            for entry in entries.iter() {
                 if let Some(parent) = entry.path.parent() {
                     let parent = parent.to_path_buf();
                     if !affected.contains(&parent) {
@@ -5562,7 +5550,7 @@ impl UiState {
                 None,
                 affected,
                 move || {
-                    for entry in &entries {
+                    for entry in entries.iter() {
                         if let Err(error) =
                             remote_fs::delete_with_overlay(&location, &hosts, &overlay, &entry.path)
                         {
@@ -6850,17 +6838,62 @@ mod tests {
         toolbar.set_content(Some(&content));
         dialog.set_child(Some(&toolbar));
         dialog.present(Some(&parent));
-        let pump = || {
-            let context = glib::MainContext::default();
-            for _ in 0..60 {
-                while context.pending() {
-                    context.iteration(false);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        };
-        pump();
         let last = last.unwrap();
+        let viewport = content
+            .last_child()
+            .unwrap()
+            .downcast::<gtk4::ScrolledWindow>()
+            .unwrap();
+        let adjustment = viewport.vadjustment();
+        // Focus, scrolling and the resulting allocation can land in separate
+        // frames. Observe two paints without forcing focus or scroll changes.
+        let clock = parent.frame_clock().expect("presented Files window");
+        let paints = Rc::new(Cell::new(0));
+        let seen = paints.clone();
+        let signal = clock.connect_after_paint(move |_| seen.set(seen.get() + 1));
+        let wait_for = |phase: &str, ready: &dyn Fn() -> bool| {
+            let context = glib::MainContext::default();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut previous = paints.get();
+            let mut settled = false;
+            parent.queue_draw();
+            while Instant::now() < deadline {
+                if !context.iteration(false) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                if paints.get() == previous {
+                    continue;
+                }
+                previous = paints.get();
+                let ready = ready();
+                if settled && ready {
+                    return;
+                }
+                settled = ready;
+                parent.queue_draw();
+            }
+            panic!(
+                "waiting for {phase}, paints={previous} focused={} last={:?} viewport={:?} scroll={} page={} upper={}",
+                last.is_focus(),
+                last.compute_bounds(&parent),
+                viewport.compute_bounds(&parent),
+                adjustment.value(),
+                adjustment.page_size(),
+                adjustment.upper()
+            );
+        };
+        let revealed = || {
+            last.is_focus()
+                && adjustment.value() > 0.0
+                && last.compute_bounds(&viewport).is_some_and(|bounds| {
+                    bounds.y() >= 0.0 && bounds.y() + bounds.height() <= viewport.height() as f32
+                })
+        };
+        wait_for("initial layout", &|| {
+            last.is_mapped()
+                && adjustment.page_size() > 0.0
+                && adjustment.upper() > adjustment.page_size()
+        });
         let open_bounds = open.compute_bounds(&parent).unwrap();
         let last_bounds = last.compute_bounds(&parent).unwrap();
         eprintln!(
@@ -6892,28 +6925,23 @@ mod tests {
             );
         }
         assert!(last.grab_focus());
-        pump();
+        wait_for("focused ancestor", &revealed);
         let bounds = last.compute_bounds(&parent).unwrap();
         assert!(
             bounds.y() >= 0.0 && bounds.y() + bounds.height() <= parent.height() as f32,
             "focusing the final ancestor must reveal it"
         );
-        let viewport = content
-            .last_child()
-            .unwrap()
-            .downcast::<gtk4::ScrolledWindow>()
-            .unwrap();
         let viewport_bounds = viewport.compute_bounds(&parent).unwrap();
         assert!(
             bounds.y() >= viewport_bounds.y()
                 && bounds.y() + bounds.height() <= viewport_bounds.y() + viewport_bounds.height(),
             "focused ancestor must be fully inside the scrolling viewport"
         );
-        let adjustment = viewport.vadjustment();
         assert!(adjustment.value() > 0.0);
         capture("FORGE_PATH_SCROLL_FOCUS_SCREENSHOT");
         adjustment.set_value(0.0);
-        pump();
+        // Observe the next paints regardless of the adjustment's value.
+        wait_for("manual scroll", &|| true);
         assert!(
             adjustment.value().abs() < 0.5,
             "idle layout must not undo a manual scroll away from the focused ancestor"
@@ -6924,7 +6952,9 @@ mod tests {
         error.set_visible(true);
         adjustment.set_value(adjustment.upper() - adjustment.page_size());
         assert!(entry.grab_focus());
-        pump();
+        wait_for("validation error", &|| {
+            error.is_mapped() && error.height() > 0
+        });
         let content_bounds = content.compute_bounds(&parent).unwrap();
         for widget in [entry.upcast_ref::<gtk4::Widget>(), error.upcast_ref()] {
             let bounds = widget.compute_bounds(&parent).unwrap();
@@ -6937,7 +6967,8 @@ mod tests {
         capture("FORGE_PATH_SCROLL_ERROR_SCREENSHOT");
         open.grab_focus();
         assert!(last.grab_focus());
-        pump();
+        wait_for("refocused ancestor", &revealed);
+        clock.disconnect(signal);
         assert!(
             adjustment.value() > 0.0,
             "explicit focus reveals the ancestor again"
@@ -7779,6 +7810,43 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn in_place_update_keeps_survivors_stable_across_reordered_sort_ties() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let entry = |bytes: &[u8], is_dir| {
+            let path = Path::new(std::ffi::OsStr::from_bytes(bytes));
+            FileEntry {
+                path: path.to_path_buf(),
+                name: path.to_string_lossy().into_owned(),
+                is_dir,
+                status: None,
+            }
+        };
+        let upper = entry(b"A", true);
+        let lower = entry(b"a", true);
+        let first = entry(b"file-\xfe", false);
+        let second = entry(b"file-\xff", false);
+        assert_eq!(first.name, second.name);
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        append_entries(
+            &store,
+            vec![upper.clone(), lower.clone(), first.clone(), second.clone()],
+        );
+        let original = [0, 1, 2, 3].map(|i| store.item(i).unwrap());
+
+        // Both tied pairs arrived reversed, with a new file between groups.
+        let delta = update_store_in_place(
+            &store,
+            vec![lower, upper, entry(b"b", false), second, first],
+        );
+        assert_eq!(delta.inserted_rows, 1);
+        assert_eq!(delta.removed_rows, 0);
+        assert_eq!([0, 1, 3, 4].map(|i| store.item(i).unwrap()), original);
+        assert_eq!(store_entry_for_test(&store, 2).path, Path::new("b"));
+    }
+
+    #[test]
     fn in_place_update_handles_empty_and_full_replacement() {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         update_store_in_place(&store, Vec::new());
@@ -7805,6 +7873,65 @@ mod tests {
         assert_eq!(
             store_paths(&store),
             vec![PathBuf::from("/p/dir"), PathBuf::from("/p/file")]
+        );
+
+        changes.borrow_mut().clear();
+        let listing = || {
+            (0..MAX_DIRECTORY_ENTRIES)
+                .map(|i| test_entry(&format!("/p/{i:04}"), false))
+                .collect()
+        };
+        let delta = update_store_in_place(&store, listing());
+        let count = MAX_DIRECTORY_ENTRIES as u32;
+        assert_eq!(*changes.borrow(), [(0, 2, count)]);
+        assert_eq!(delta.removed_directories, [PathBuf::from("/p/dir")]);
+        assert_eq!(delta.removed_rows, 2);
+        assert_eq!(delta.inserted_rows, MAX_DIRECTORY_ENTRIES);
+
+        changes.borrow_mut().clear();
+        assert_eq!(
+            update_store_in_place(&store, listing()),
+            StoreReconcileDelta::default()
+        );
+        assert!(changes.borrow().is_empty());
+        let delta = update_store_in_place(&store, Vec::new());
+        assert_eq!(*changes.borrow(), [(0, count, 0)]);
+        assert_eq!(delta.removed_rows, MAX_DIRECTORY_ENTRIES);
+        assert_eq!(store.n_items(), 0);
+    }
+
+    #[test]
+    fn in_place_update_splices_only_changed_ranges_around_survivors() {
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let entries = |names: &str| {
+            names
+                .split_whitespace()
+                .map(|name| test_entry(name, true))
+                .collect()
+        };
+        append_entries(&store, entries("a b c d e f g h"));
+        set_directory_status(&store, Path::new("root"), DirectoryRowStatus::Loading);
+        let c = store.item(2).unwrap();
+        let g = store.item(6).unwrap();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        store.connect_items_changed({
+            let changes = changes.clone();
+            move |_, position, removed, added| changes.borrow_mut().push((position, removed, added))
+        });
+
+        let delta = update_store_in_place(&store, entries("bb c dd ee g"));
+        assert_eq!(*changes.borrow(), [(0, 2, 1), (2, 3, 2), (5, 2, 0)]);
+        assert_eq!(store.item(1).unwrap(), c);
+        assert_eq!(store.item(4).unwrap(), g);
+        assert_eq!(
+            store_paths(&store),
+            ["bb", "c", "dd", "ee", "g"].map(PathBuf::from)
+        );
+        assert_eq!(delta.removed_rows, 6, "status is not a deleted item");
+        assert_eq!(delta.inserted_rows, 3);
+        assert_eq!(
+            delta.removed_directories,
+            ["h", "f", "e", "d", "b", "a"].map(PathBuf::from)
         );
     }
 
@@ -8327,10 +8454,12 @@ mod tests {
         let a = test_entry("/p/a", false);
         let b = test_entry("/p/b", true);
         let c = test_entry("/p/c", false);
-        let selected = vec![(0_u32, a.clone()), (2_u32, c.clone())];
+        let selected = |position| matches!(position, 0 | 2);
+        let unexpected_snapshot = || panic!("unrelated selections must not be read");
 
         // Right-click on a selected row: the whole selection is the target.
-        let (entries, collapse) = resolve_menu_target(Some((2, c.clone())), &selected);
+        let (entries, collapse) =
+            resolve_menu_target(Some((2, c.clone())), selected, || vec![a, c]);
         assert_eq!(
             entries
                 .iter()
@@ -8342,7 +8471,8 @@ mod tests {
 
         // Right-click outside the selection: just that row, and the caller
         // collapses the selection to it.
-        let (entries, collapse) = resolve_menu_target(Some((1, b.clone())), &selected);
+        let (entries, collapse) =
+            resolve_menu_target(Some((1, b.clone())), selected, unexpected_snapshot);
         assert_eq!(
             entries
                 .iter()
@@ -8353,12 +8483,12 @@ mod tests {
         assert_eq!(collapse, Some(1));
 
         // Empty space: no row targets, nothing to collapse.
-        let (entries, collapse) = resolve_menu_target(None, &selected);
+        let (entries, collapse) = resolve_menu_target(None, selected, unexpected_snapshot);
         assert!(entries.is_empty());
         assert_eq!(collapse, None);
 
         // Nothing selected: the clicked row alone, collapsed to.
-        let (entries, collapse) = resolve_menu_target(Some((1, b)), &[]);
+        let (entries, collapse) = resolve_menu_target(Some((1, b)), |_| false, unexpected_snapshot);
         assert_eq!(entries.len(), 1);
         assert_eq!(collapse, Some(1));
     }
@@ -8534,6 +8664,17 @@ mod tests {
         ));
         assert_eq!(model.filter_model.n_items(), 2, "show the root status row");
         assert_eq!(changes.get(), 2, "status rows cannot change the path set");
+        let hidden = model.tree_model.row(1).unwrap();
+        assert_eq!(model.flat_position_of(&hidden), None);
+        let target = model.row_entry(0).unwrap();
+        assert_eq!(target.0.position(), 2);
+        assert_eq!(model.flat_position_of(&target.0), Some(0));
+        assert!(model.selection.select_all());
+        let (snapshot, collapse) = model.menu_targets(Some(target));
+        assert_eq!(collapse, None);
+        assert_eq!(snapshot.len(), 1, "skip the selected status row");
+        assert_eq!(snapshot[0].path, Path::new("/r/future-match.txt"));
+        model.selection.unselect_all();
         clear_directory_status(&model.root_store);
         model.reapply_filter();
         assert_eq!(model.filter_model.n_items(), 1);
@@ -8580,6 +8721,10 @@ mod tests {
         model.reconcile_selection(&selected, Some(&preferred));
         assert_eq!(model.selection.selection().size(), 1);
         assert!(model.selection.is_selected(1), "use the filtered position");
+        let (outside, collapse) = model.menu_targets(model.row_entry(0));
+        assert_eq!(collapse, Some(0));
+        assert_eq!(outside[0].path, Path::new("/r/match.txt"));
+        assert_eq!(snapshot[0].path, Path::new("/r/future-match.txt"));
     }
 
     #[test]
@@ -8680,6 +8825,23 @@ mod tests {
             &targets[..1],
             materialized_rows(&model)
         ));
+
+        // Refresh both sides of the still-expanded public subtree.
+        let expanded = model.row(1).unwrap();
+        let child = model.row(2).unwrap();
+        assert!(expanded.is_expanded());
+        update_store_in_place(
+            &root,
+            vec![
+                filter_test_entry("/fixture/a", true),
+                filter_test_entry("/fixture/public", true),
+                filter_test_entry("/fixture/z", true),
+            ],
+        );
+        assert_eq!(model.row(1).unwrap(), expanded);
+        assert!(expanded.is_expanded());
+        assert_eq!(model.row(2).unwrap(), child);
+        assert_eq!(shown.n_items(), 0, "the root status was cleared");
     }
 
     #[test]

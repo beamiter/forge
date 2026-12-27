@@ -1188,9 +1188,6 @@ pub(super) fn output_visual_row_count_with_plain(
 ) -> i64 {
     #[cfg(test)]
     OUTPUT_VISUAL_ROW_COUNT_CALLS.with(|calls| calls.set(calls.get().saturating_add(1)));
-    use unicode_width::UnicodeWidthChar;
-
-    let cols = cols.max(1) as usize;
     // Count what the terminal leaves on screen, not the byte stream used to
     // produce it. Programs such as apt repeatedly repaint a progress row with
     // CR + EL and wrap ordinary text in SGR/OSC sequences. Counting those
@@ -1212,7 +1209,17 @@ pub(super) fn output_visual_row_count_with_plain(
         rendered = strip_ansi(text);
         rendered.as_str()
     };
-    let text = output_display_text(text);
+    plain_visual_row_count(output_display_text(text), cols)
+}
+
+/// A command's leading and trailing newlines are part of the snapshot.
+/// Output alone strips its framing lines before measuring. Shrinking a
+/// command to the output estimate during allocation can evict its first
+/// row once VTE has retired the temporary scrollback.
+pub(super) fn plain_visual_row_count(text: &str, cols: i64) -> i64 {
+    use unicode_width::UnicodeWidthChar;
+
+    let cols = cols.max(1) as usize;
     if text.is_empty() {
         return 1;
     }
@@ -1273,6 +1280,16 @@ pub(super) fn output_visual_row_count_with_plain(
         })
         .sum::<i64>()
         .max(1)
+}
+
+/// Keep pre-map and allocation requests under the same grid limit as refits.
+#[cfg(any(test, forge_legacy_renderer))]
+pub(super) fn command_grid_size(display: &str, cols: i64) -> (i64, i64) {
+    // Measure at the width VTE will receive, even for oversized old records.
+    let cols = cols.clamp(1, MAX_FINISHED_VTE_COLUMNS);
+    let (cols, rows, _) =
+        bounded_finished_vte_geometry(cols, plain_visual_row_count(display, cols), 0);
+    (cols, rows)
 }
 
 fn cached_output_visual_row_count(
@@ -1797,7 +1814,7 @@ pub(crate) fn estimated_finished_block_height_for_rows(
     let command_rows = if command.trim().is_empty() {
         0
     } else {
-        output_visual_row_count(command, cols).max(1)
+        plain_visual_row_count(command, cols)
     };
     let fallback_cap = (config.finished_block_viewport_rows as i64).max(3);
     let visible_output_rows = if output_rows == 0 {
@@ -3067,12 +3084,16 @@ impl FinishedBlock {
         });
         #[cfg(any(test, forge_legacy_renderer))]
         let command_render_cols = Rc::new(Cell::new(0_i64));
+        // Map and refit measure the same bounded text before highlighting.
+        #[cfg(any(test, forge_legacy_renderer))]
+        let display_cmd = Rc::new(display_cmd);
         // Defer feeds until the widget is realized so VTE uses the requested
         // grid. Mapping can still precede GTK's first pixel allocation.
         // One-shot: re-mapping during scroll must not re-feed.
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(command_vte) = &command_vte {
             let cmd_bytes_for_map = cmd_bytes.clone();
+            let cmd_for_map = display_cmd.clone();
             let cols_for_map = cols.max(1);
             let cmd_rows_for_map = cmd_rows.max(1);
             let command_render_cols = command_render_cols.clone();
@@ -3089,11 +3110,11 @@ impl FinishedBlock {
                     w.column_count().clamp(1, cols_for_map)
                 } else {
                     effective_render_cols(w, cols_for_map)
-                };
+                }
+                .min(MAX_FINISHED_VTE_COLUMNS);
                 command_render_cols.set(eff_cols);
-                let requested_cmd_rows = if eff_cols < cols_for_map {
-                    output_visual_row_count(&String::from_utf8_lossy(&cmd_bytes_for_map), eff_cols)
-                        .max(cmd_rows_for_map)
+                let requested_cmd_rows = if chat || eff_cols < cols_for_map {
+                    plain_visual_row_count(&cmd_for_map, eff_cols).max(cmd_rows_for_map)
                 } else {
                     cmd_rows_for_map
                 };
@@ -3481,7 +3502,7 @@ impl FinishedBlock {
             let expand_btn_for_refit = expand_btn.downgrade();
             let jump_btn_for_refit = jump_bottom_btn.downgrade();
             let cols_for_refit = cols.max(1);
-            let cmd_for_refit = cmd.to_string();
+            let cmd_for_refit = display_cmd;
             let stamp_for_refit = render_stamp.clone();
             let generation_for_refit = displayed_generation.clone();
             let visual_rows_cache_for_refit = visual_rows_cache.clone();
@@ -3507,13 +3528,13 @@ impl FinishedBlock {
                     .as_ref()
                     .and_then(glib::WeakRef::upgrade)
                     .filter(|vte| vte.has_css_class("chat-command-terminal") && vte.is_mapped());
-                let command_cols = chat_command
-                    .as_ref()
-                    .map(|vte| effective_render_cols(vte, cols_for_refit));
+                let command_cols = chat_command.as_ref().map(|vte| {
+                    effective_render_cols(vte, cols_for_refit.min(MAX_FINISHED_VTE_COLUMNS))
+                });
                 let command_changed =
                     command_cols.is_some_and(|cols| command_render_cols.get() != cols);
                 if let (Some(vte), Some(cols)) = (&chat_command, command_cols) {
-                    let rows = output_visual_row_count(&cmd_for_refit, cols).max(cmd_rows);
+                    let rows = plain_visual_row_count(&cmd_for_refit, cols).max(cmd_rows);
                     let (cols, rows, scrollback) = bounded_finished_vte_geometry(cols, rows, 64);
                     if command_changed {
                         command_render_cols.set(cols);
@@ -3600,7 +3621,7 @@ impl FinishedBlock {
                 let command_rows = if is_background {
                     0
                 } else {
-                    output_visual_row_count(&cmd_for_refit, command_cols.unwrap_or(eff_cols)).max(1)
+                    plain_visual_row_count(&cmd_for_refit, command_cols.unwrap_or(eff_cols))
                 };
                 if developer {
                     return Some(super::developer_block::estimated_height(
@@ -4522,7 +4543,11 @@ impl FinishedBlock {
             if let Some(chevron) = terminal.prev_sibling() {
                 chevron.set_visible(false);
             }
-            super::command_row::fit(&command, terminal, self.cols, &self.cmd_text);
+            let display = jterm_core::review_input::safe_multiline_display(
+                &self.cmd_text,
+                jterm_core::review_input::MAX_REVIEW_INPUT_BYTES,
+            );
+            super::command_row::fit(&command, terminal, self.cols, display);
         }
         let icon = crate::ui::reference_shell::vector_icon(
             jterm_core::reference_icons::Icon::Terminal,
@@ -4778,9 +4803,13 @@ impl FinishedBlock {
         if let Some(terminal) = &self.command_vte {
             terminal.add_css_class("chat-command-terminal");
             terminal.set_hexpand(false);
-            let cols = super::chat::command_columns(&self.cmd_text, terminal.column_count());
-            super::command_row::fit(&command, terminal, cols, &self.cmd_text);
-            let rows = output_visual_row_count(&self.cmd_text, cols).max(1);
+            let display = jterm_core::review_input::safe_multiline_display(
+                &self.cmd_text,
+                jterm_core::review_input::MAX_REVIEW_INPUT_BYTES,
+            );
+            let cols = super::chat::command_columns(&display, terminal.column_count());
+            let (cols, rows) = command_grid_size(&display, cols);
+            super::command_row::fit(&command, terminal, cols, display);
             terminal.set_size(cols, rows);
         }
         #[cfg(any(test, forge_legacy_renderer))]
@@ -8096,11 +8125,10 @@ mod tests {
         );
         let calls = super::OUTPUT_VISUAL_ROW_COUNT_CALLS.with(Cell::get);
 
-        // The command line is still measured (it is short); the transcript is
-        // not. Before this change the same construction walked the output once
-        // more inside the height estimate.
-        assert!(
-            calls <= 1,
+        // Command layout measures plain text separately. Every call counted
+        // here would be an extra walk over the precomputed output.
+        assert_eq!(
+            calls, 0,
             "constructing a precomputed card walked the transcript {calls} times"
         );
     }
@@ -9072,6 +9100,33 @@ mod tests {
         assert_eq!(super::clamp_render_cols(46, 310, 0), 46);
         // VTE's grid never drops below two columns.
         assert_eq!(super::clamp_render_cols(46, 5, 10), 2);
+    }
+
+    #[test]
+    fn command_grid_preserves_edge_breaks_in_addition_to_soft_wraps() {
+        for (command, cols, rows) in [
+            ("pwd", 4, 1),
+            ("pwd\n", 4, 2),
+            ("pwd\r\n", 4, 2),
+            ("\npwd\n", 4, 3),
+            ("abcd\n", 4, 2),
+            ("abcde\n", 4, 3),
+            ("\nabcde\n\n", 4, 5),
+            ("界界界\n", 4, 3),
+            ("a\tb\n", 4, 2),
+        ] {
+            assert_eq!(
+                super::plain_visual_row_count(command, cols),
+                rows,
+                "{command:?}"
+            );
+            assert_eq!(super::command_grid_size(command, cols), (cols, rows));
+        }
+        let large = "\n".repeat(1024);
+        assert_eq!(super::command_grid_size(&large, 4096), (4096, 256));
+        assert_eq!(super::command_grid_size(&"x".repeat(4097), 8192), (4096, 2));
+        assert_eq!(super::output_visual_row_count("\npwd\n", 4), 1);
+        assert_eq!(super::output_visual_row_count("abcde\n", 4), 2);
     }
 
     #[test]

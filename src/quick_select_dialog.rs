@@ -1058,6 +1058,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         &results,
         copy_paths.clone(),
         copy_files(QuickSelect::copy_directories),
+        copy_files(QuickSelect::copy_file_names),
     );
     list.connect_row_activated({
         let snapshot = snapshot.clone();

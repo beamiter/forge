@@ -408,6 +408,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(!mark_action("Keep visible marks").is_sensitive());
     assert!(!mark_action("Copy paths").is_sensitive());
     assert!(!mark_action("Copy directories").is_sensitive());
+    assert!(!mark_action("Copy file names").is_sensitive());
     mark_action("Show marked").emit_clicked();
     back_from_marks();
     assert_visible(40);
@@ -418,6 +419,12 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         .tooltip_text()
         .unwrap()
         .contains("1 unique parent directory from visible marks"));
+    let names = mark_action("Copy file names");
+    assert!(names.is_sensitive());
+    assert!(names
+        .tooltip_text()
+        .unwrap()
+        .contains("2 unique file names from visible marks"));
     press(Key::Escape, ModifierType::empty());
     back_from_marks();
     press(Key::Insert, ModifierType::empty());
@@ -487,6 +494,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     open_marks();
     let unmark = mark_action("Unmark matches");
     assert!(unmark.is_sensitive());
+    assert!(!mark_action("Copy file names").is_sensitive());
     unmark.emit_clicked();
     back_from_marks();
     assert!(status.text().contains("0/2 marked"));
@@ -816,12 +824,14 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             && gtk::prelude::RootExt::focus(&window).is_some_and(|w| w.is_ancestor(&owner))
     });
 
-    // Both projections share the real clipboard submission and dismissal path.
+    // All projections share the real clipboard submission and dismissal path.
     let paths = "./one.rs\n./two.rs\nsrc/three.rs";
     for (action, filter, expected) in [
         (None, "", paths),
         (Some("Copy paths"), "", paths),
         (Some("Copy directories"), "", ".\nsrc"),
+        (Some("Copy file names"), "", "one.rs\ntwo.rs\nthree.rs"),
+        (Some("Copy file names"), "parent:src", "three.rs"),
         (Some("Copy paths"), "parent:src", "src/three.rs"),
         (Some("Copy directories"), "tree:.", "."),
     ] {
@@ -881,6 +891,15 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 .tooltip_text()
                 .unwrap()
                 .contains(directory_count));
+            let name_count = match filter {
+                "parent:src" => "1 unique file name from matches",
+                "tree:." => "2 unique file names from matches",
+                _ => "3 unique file names from matches",
+            };
+            assert!(menu_item(&popup, "Copy file names")
+                .tooltip_text()
+                .unwrap()
+                .contains(name_count));
             button.emit_clicked();
         } else {
             press(

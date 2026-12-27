@@ -446,11 +446,14 @@ forge --safe-mode
 
 在 Forge 中按 `Ctrl+Shift+P`，搜索“已保存窗口”或 `Saved windows`。按保存时间或编号选择快照，
 点击 **Inspect** 检查标签、窗格和对话状态。有多个标签时，可在 **Start on** 中指定打开后先显示哪个标签。
+如果快照中有分屏，展开 **Start on** 即可对比各标签的分屏缩略图。选中一项后，左侧预览随之更新。
+示意图保留分屏方向和嵌套关系，尺寸按窗格数分配。
 标题栏的 **Copy window ID** 可复制完整编号。刷新会保留仍然可用的编号，并要求重新检查。
 点击 **Open in New Window** 在独立窗口恢复。其他标签和当前工作区都会保留。
 
 在命令行中，先用 `forge --list-windows` 查看编号、保存时间和大小。
 用 `forge --inspect-window ID` 检查可恢复的标签、窗格数与对话状态。检查保留原快照，输出不含目录、命令或对话正文。
+文本输出用 `columns` 表示左右分屏，`rows` 表示上下分屏。例如 `columns(pane, rows(pane, pane))` 表示左侧一个窗格，右侧上下各一个。
 确认后运行 `forge --restore-window ID`。若该快照已被另一个进程领取，Forge 会报告失败并保留其余快照。
 例如，要在恢复后先显示检查结果中的第 2 个标签，运行 `forge --restore-window ID --restore-tab 2`。
 指定的标签不存在时，Forge 会保留快照并退出。
@@ -462,6 +465,7 @@ forge --help
 forge --list-windows --json # 按保存时间列出可选择的窗口快照
 forge --list-windows --ids  # 仅输出编号，每行一个，最近保存的排在前面
 forge --inspect-window ID --json # 用上一步的编号只读检查一个窗口
+forge --inspect-window ID --json --layouts # 额外返回每个标签的匿名分屏结构
 forge --doctor --json       # 同时报告 ready / active 会话快照数量
 forge --check-config --json
 forge --config-path
@@ -683,6 +687,9 @@ Static 模式只限制动画，仍支持用户明确开启的文字提醒。
 选择 **Copy directories** 可逐行复制这批路径的父目录，按首次出现的顺序去重。
 例如 `src/main.rs:8` 和 `src/lib.rs#L42` 只会复制一次 `src`。
 没有写明父目录的文件名和网址会被跳过。没有可复制的目录时，菜单项变灰，剪贴板保持原样。
+
+选择 **Copy file names** 可只复制文件名。例如 `src/main.rs:8` 和 `tests/main.rs#L42` 会合并为一行 `main.rs`。
+拼写和大小写保持不变，网址、根目录和以分隔符结尾的路径会被跳过。
 
 按 `F3` 或在下拉菜单中选择 **Show marked**，就能按快照顺序查看并复制所有勾选项，包括被筛选隐藏的项目。
 再次按 `F3` 或选择 **Back to filter** 可返回原筛选和选中行。

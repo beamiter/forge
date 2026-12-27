@@ -71,6 +71,12 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
     window.add_css_class("forge-window");
     let short = cards[0].command_vte_for_test();
     let short_cols = short.column_count();
+    assert_eq!(short.row_count(), 1);
+    assert_eq!(
+        cards[2].command_vte_for_test().row_count(),
+        2,
+        "the command grid must include the trailing break before map"
+    );
     let mapped_cols = Rc::new(Cell::new(0));
     short.connect_map({
         let mapped_cols = mapped_cols.clone();
@@ -158,7 +164,7 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
         wait_for("complete command feeds after refit", &|| {
             cards.iter().zip(commands).all(|(card, (_, command))| {
                 let vte = card.command_vte_for_test();
-                let rows = super::blocks::output_visual_row_count(command, vte.column_count());
+                let rows = super::blocks::plain_visual_row_count(command, vte.column_count());
                 i64::from(vte.height()) >= rows * vte.char_height()
                     && vte
                         .text_format(vte4::Format::Text)
@@ -208,7 +214,7 @@ fn chat_bubbles_keep_alignment_through_resize_and_font_changes() {
                 normalize(rendered.as_str()).contains(&expected),
                 "the complete command must survive wrapping at {width}px: {rendered:?}"
             );
-            let rows = super::blocks::output_visual_row_count(
+            let rows = super::blocks::plain_visual_row_count(
                 commands[i].1,
                 card.command_vte_for_test().column_count(),
             );

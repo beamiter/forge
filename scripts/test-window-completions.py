@@ -43,6 +43,10 @@ def test_cases(shell):
     yield "forge --list-windows --ids --js", "--json", False, False
     yield "forge --list-windows --ids", "--ids", True, False
     yield "forge --list-windows --json --ids", "--ids", False, False
+    yield "forge --inspect-window 17-21 --json --lay", "--layouts", True, False
+    yield "forge --json --inspect-window=17-21 --lay", "--layouts", True, False
+    yield "forge --inspect-window 17-21 --lay", "--layouts", False, False
+    yield "forge --list-windows --json --lay", "--layouts", False, False
 
 
 def interactive(shell, cases, env, work, root):

@@ -20,6 +20,7 @@ complete -c forge -l safe-mode -d 'Use isolated VTE defaults without persistence
 complete -c forge -l list-windows -d 'List saved windows by ID'
 complete -c forge -l ids -n 'not contains -- --json (commandline -opc)' -d 'Print one saved window ID per line with --list-windows'
 complete -c forge -l inspect-window -x -k -a '(__forge_window_ids)' -d 'Inspect saved tabs and panes without restoring'
+complete -c forge -l layouts -n 'contains -- --json (commandline -opc); and string match -qr "^--inspect-window(=|\$)" -- (commandline -opc)' -d 'Include anonymous pane trees in JSON'
 complete -c forge -l restore-window -x -k -a '(__forge_window_ids)' -d 'Restore a saved window by ID'
 complete -c forge -l restore-tab -x -d 'Start on a tab of the restored window (1-based)'
 complete -c forge -l doctor -d 'Run headless environment diagnostics'

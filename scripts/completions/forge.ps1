@@ -57,6 +57,7 @@ Register-ArgumentCompleter -Native -CommandName forge -ScriptBlock {
                 '-e', '--execute', '--mode', '--no-restore', '--safe-mode', '--ide', '--terminal',
                 '--list-windows', '--inspect-window', '--restore-window', '--restore-tab', '--doctor', '--check-config'
                 if ($words -cnotcontains '--json' -and $words -cnotcontains '--ids') { '--ids', '--json' }
+                if (!$child -and $words -ccontains '--json' -and ($words -cmatch '^--inspect-window(=|$)')) { '--layouts' }
                 '--restore-config-backup', '--config-path', '--init-config',
                 '--print-default-config', '--shell-integration',
                 '--generate-completion', '--completion'

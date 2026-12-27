@@ -38,6 +38,7 @@ forge --list-windows --ids
 forge --list-windows --json
 forge --inspect-window ID
 forge --inspect-window ID --json
+forge --inspect-window ID --json --layouts
 forge --doctor
 forge --doctor --json
 forge --config-path
@@ -372,6 +373,11 @@ reducer、不新增落盘字段；repo 无法验证或身份切换中时使用�
 检查不会领取快照，改选或刷新后需重新检查。
 
 如果有多个可恢复的标签，**Start on** 会列出标签编号和各自的窗格数。保留 **Saved selection** 可沿用原来的选中位置。
+如果任一标签包含分屏，展开 **Start on** 即可同时比较各标签的布局。缩略图旁列出标签编号和窗格数。
+如果快照记录了选中位置，**Saved selection** 旁也会显示对应编号。按 `Esc` 收起列表可保留当前选择。
+左侧示意图显示起始标签的布局，选中其他标签后会随之更新。
+示意图显示左右、上下和嵌套关系。每个窗格占用的面积相同，实际恢复时沿用快照中的分隔位置。
+旧快照若有多个标签且没记录选中位置，请在 **Start on** 中指定一个标签查看。
 选定其他标签只会改变初始焦点。点 **Open in New Window** 后，Forge 会在新进程中恢复所有可用标签，当前工作区保持打开。
 如果打开前发现快照已被其他进程领取或被同编号文件替换，对话框会保持打开并提示你重新检查。
 安全模式下此功能不可用。
@@ -379,6 +385,17 @@ reducer、不新增落盘字段；repo 无法验证或身份切换中时使用�
 
 在命令行中，先运行 `forge --list-windows`，按 UTC 保存时间找到对应的 **Window ID**。
 可先用 `forge --inspect-window ID` 查看可恢复的标签数、每个标签的窗格数、选中的标签编号和对话数据状态。
+多窗格标签的文本输出还显示分屏排列。`columns(pane, rows(pane, pane))` 表示左侧单窗格、右侧上下分屏。
+`--json` 保留原有字段，`panes_per_tab` 仍只列出数量。需要读取结构时，运行
+`forge --inspect-window ID --json --layouts`。新增的 `window.layouts` 与 `panes_per_tab` 一一对应。
+每个窗格用 `"pane"` 表示，`columns` 的两个元素从左到右，`rows` 的两个元素从上到下。
+例如一个单窗格标签和一个嵌套分屏标签会得到以下数组。
+
+```json
+["pane", {"columns": ["pane", {"rows": ["pane", "pane"]}]}]
+```
+
+两种 JSON 格式都会跳过无效标签并重新计算选中编号。`--layouts` 仅用于 `--inspect-window ID --json`。
 检查不会领取或改写快照，也不会显示标签名、目录、命令或对话正文。
 确认后把该编号完整传给 `forge --restore-window ID`，例如 `forge --restore-window 1234-5678-9000`。
 
@@ -463,6 +480,11 @@ Forge 会以非零状态退出，其余快照仍可正常领取。直接运行 `
 目录按原始拼写和首次出现的顺序去重，不展开相对路径，也不访问文件系统。
 裸文件名、根目录本身、以路径分隔符结尾的条目和网址会被跳过。
 有勾选时只处理可见的勾选项，按 `F3` 可查看并复制全部勾选项的父目录。
+
+在菜单中选择 **Copy file names**，可以把不同目录中的同名文件合并为一行。
+例如 `src/main.rs:8:2`、`tests/main.rs#L10` 和 `C:\lib\Main.rs` 会依次复制 `main.rs` 和 `Main.rs`。
+该操作只处理当前批次，跳过网址、根目录、末尾的 `.` 或 `..` 以及以路径分隔符结尾的条目。
+没有可用文件名时菜单项会变灰。此操作仅分析终端文本，不检查磁盘上的文件类型。
 
 要按路径所在目录缩小范围，按 `F1` 选择 **Parent directory** 或 **Directory tree**。下表列出了四个路径的匹配结果。
 

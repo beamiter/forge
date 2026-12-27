@@ -1459,6 +1459,9 @@ fn pattern_search_hits_with_budget<'a>(
                 .as_ref()
                 .filter(|m| m.on_output == is_output)
                 .map_or((0, 0), |m| (m.next_line, m.occurrence));
+            let mut output_search = is_output.then(|| {
+                super::cross_block_matches::OutputSearch::new(surface, re, options.whole_word)
+            });
             for (ln_idx, line) in super::cross_block_matches::lines_from(surface, start_line) {
                 if !must_advance && scan_budget.exhausted() {
                     return (
@@ -1473,11 +1476,20 @@ fn pattern_search_hits_with_budget<'a>(
                         }),
                     );
                 }
+                // A resumed search may owe a single line after its deadline.
+                // Never let a literal probe read ahead in that case.
+                let probe_bytes = if must_advance {
+                    0
+                } else {
+                    scan_budget.remaining_bytes()
+                };
                 must_advance = false;
                 scan_budget.consume_bytes(line.len());
-                if let Some((line_text, matches)) =
-                    super::cross_block_matches::line_hit(re, line, options.whole_word)
-                {
+                let hit = match &mut output_search {
+                    Some(search) => search.hit(line, probe_bytes),
+                    None => super::cross_block_matches::line_hit(re, line, options.whole_word),
+                };
+                if let Some((line_text, matches)) = hit {
                     // Only matching records need a title. Reuse the first
                     // row's preview instead of keeping a second copy here.
                     let cmd_preview = hits.get(first_hit).map_or_else(

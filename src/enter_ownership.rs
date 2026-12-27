@@ -81,6 +81,9 @@ impl Presses {
     fn claim_pressed(&mut self) {
         self.owned.extend(self.pressed.iter().copied());
     }
+    fn claimed_release_pending(&self) -> bool {
+        self.pending.keys().any(|key| self.owned.contains(key))
+    }
     fn claim(&mut self) {
         self.claim_pressed();
         // GTK may omit keys pressed outside the window when focus returns.
@@ -174,6 +177,11 @@ pub(crate) fn claim_pressed() {
     PRESSES.with(|state| state.borrow_mut().claim_pressed());
 }
 
+/// True only while a real release of an owned Enter awaits idle settlement.
+pub(crate) fn claimed_release_pending() -> bool {
+    PRESSES.with(|state| state.borrow().claimed_release_pending())
+}
+
 pub(crate) fn claim_held() {
     PRESSES.with(|state| state.borrow_mut().claim());
 }
@@ -250,6 +258,25 @@ pub(crate) fn watch_window(window: &impl IsA<gtk::Window>) {
 mod tests {
     use super::*;
     #[test]
+    fn menu_dismissal_can_wait_for_a_claimed_release_without_releasing_held_keys() {
+        let mut state = Presses::default();
+        let main = KeyId::Hardware(36);
+        let keypad = KeyId::Hardware(104);
+        assert!(!state.press(main, EnterKind::Main));
+        assert!(!state.press(keypad, EnterKind::Keypad));
+        // GtkButton can emit clicked while dispatching KeyRelease.
+        let release = state.release(main, Some(EnterKind::Main)).unwrap();
+        assert!(!state.claimed_release_pending());
+        state.claim_pressed();
+        assert!(state.claimed_release_pending());
+        state.settle_release(release);
+        assert!(!state.claimed_release_pending());
+        state.blur();
+        assert!(!state.press(main, EnterKind::Main));
+        assert!(state.press(keypad, EnterKind::Keypad));
+    }
+
+    #[test]
     fn clipboard_confirmation_only_owns_observed_keys() {
         let mut state = Presses::default();
         state.claim_pressed();
@@ -282,10 +309,12 @@ mod tests {
         state.claim();
         let release = state.release(key, Some(EnterKind::Main)).unwrap();
         state.blur();
+        assert!(!state.claimed_release_pending());
         state.settle_release(release);
         assert!(state.press(key, EnterKind::Main));
         let release = state.release(key, Some(EnterKind::Main)).unwrap();
         state.press(key, EnterKind::Main);
+        assert!(!state.claimed_release_pending());
         state.settle_release(release);
         assert!(state.owned.contains(&key));
         let release = state.release(key, Some(EnterKind::Main)).unwrap();

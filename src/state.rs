@@ -1928,14 +1928,72 @@ fn window_revision(id: &SavedWindowId, metadata: &fs::Metadata) -> String {
     )
 }
 
-/// An allowlist of counts and states. Do not serialize the layout or the
-/// conversation itself, even when a snapshot is only partially readable.
+/// Geometry only. Leaves never carry terminal data, and absolute divider
+/// positions have no useful scale without the old window's allocation.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PaneShape {
+    Pane,
+    Columns(Box<[Self; 2]>),
+    Rows(Box<[Self; 2]>),
+}
+
+impl PaneShape {
+    /// Only called after the restore parser and per-tab leaf bound have
+    /// validated the tree. A binary tree with 16 leaves has depth at most 15.
+    fn from_validated(layout: &PaneLayout) -> Self {
+        match layout {
+            PaneLayout::Leaf { .. } => Self::Pane,
+            PaneLayout::Split {
+                orientation,
+                start,
+                end,
+                ..
+            } => {
+                let children = Box::new([Self::from_validated(start), Self::from_validated(end)]);
+                if *orientation == 'h' {
+                    Self::Columns(children)
+                } else {
+                    Self::Rows(children)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        match self {
+            Self::Pane => 1,
+            Self::Columns(pair) | Self::Rows(pair) => pair[0].count() + pair[1].count(),
+        }
+    }
+}
+
+impl std::fmt::Display for PaneShape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pane => f.write_str("pane"),
+            Self::Columns(pair) => write!(f, "columns({}, {})", pair[0], pair[1]),
+            Self::Rows(pair) => write!(f, "rows({}, {})", pair[0], pair[1]),
+        }
+    }
+}
+
+// Preserve the existing machine-readable interface, including the per-tab
+// counts. Derive them from the same shapes that drive the visual preview.
+fn serialize_pane_counts<S: serde::Serializer>(
+    tabs: &[PaneShape],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(tabs.iter().map(PaneShape::count))
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct WindowInspection {
     #[serde(skip)]
     pub(crate) revision: String,
     pub(crate) restorable: bool,
-    pub(crate) panes_per_tab: Vec<usize>,
+    #[serde(rename = "panes_per_tab", serialize_with = "serialize_pane_counts")]
+    pub(crate) tabs: Vec<PaneShape>,
     pub(crate) selected_tab: Option<u32>,
     pub(crate) omitted_layouts: bool,
     pub(crate) conversation: &'static str,
@@ -1957,12 +2015,13 @@ fn inspect_saved_window_in(directory: &Path, id: &SavedWindowId) -> io::Result<W
     if snapshot_stamp(&before) != snapshot_stamp(&after) || before.len() != after.len() {
         return Err(io::Error::other("window changed during inspection"));
     }
-    let panes_per_tab = decoded
+    let tabs = decoded
         .layout
         .tabs
         .iter()
         .map(|(_, layout)| {
             pane_layout_leaf_count_bounded(layout, MAX_RESTORED_PANES_PER_TAB)
+                .map(|_| PaneShape::from_validated(layout))
                 .ok_or_else(|| io::Error::other("invalid saved tab layout"))
         })
         .collect::<io::Result<Vec<_>>>()?;
@@ -1972,9 +2031,9 @@ fn inspect_saved_window_in(directory: &Path, id: &SavedWindowId) -> io::Result<W
         selected_tab: decoded
             .layout
             .current_page
-            .filter(|_| !panes_per_tab.is_empty())
+            .filter(|_| !tabs.is_empty())
             .map(|page| page + 1),
-        panes_per_tab,
+        tabs,
         omitted_layouts: decoded.layout.omitted_layouts,
         conversation: match decoded.conversation {
             AiConversationLine::Absent => "absent",
@@ -3017,6 +3076,8 @@ mod tests {
         fs::set_permissions(&source, fs::Permissions::from_mode(0o640)).unwrap();
         let before = snapshot_stamp(&fs::metadata(&source).unwrap());
         let report = inspect_saved_window_in(&dir, &id).unwrap();
+        assert_eq!(report.tabs[0].to_string(), "pane");
+        assert_eq!(report.tabs[1].to_string(), "columns(pane, pane)");
         assert_eq!(
             serde_json::to_value(&report).unwrap(),
             serde_json::json!({
@@ -3044,7 +3105,7 @@ mod tests {
         fs::write(&source, original).unwrap();
         let report = inspect_saved_window_in(&dir, &id).unwrap();
         let review = Some(OsStr::new(&report.revision));
-        assert_eq!(report.panes_per_tab, [1, 1]);
+        assert_eq!(report.tabs, [PaneShape::Pane, PaneShape::Pane]);
         assert!(report.omitted_layouts);
         for n in [3, u32::MAX] {
             let result = claim_selected_window(&paths, &id, NonZeroU32::new(n), review);
@@ -3099,7 +3160,7 @@ mod tests {
             let report = inspect_saved_window_in(&dir, &id).unwrap();
             assert_eq!(report.conversation, state);
             assert_eq!(report.restorable, restorable);
-            assert!(report.panes_per_tab.is_empty());
+            assert!(report.tabs.is_empty());
             assert_eq!(report.selected_tab, None);
             assert!(!serde_json::to_string(&report).unwrap().contains("private"));
         }
