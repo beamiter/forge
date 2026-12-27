@@ -3,7 +3,7 @@ use super::*;
 use std::time::{Duration, Instant};
 
 #[track_caller]
-fn wait_for(description: &str, ready: impl Fn() -> bool) {
+pub(super) fn wait_for(description: &str, ready: impl Fn() -> bool) {
     let context = gtk::glib::MainContext::default();
     let until = Instant::now() + Duration::from_secs(5);
     while !ready() {
@@ -14,7 +14,7 @@ fn wait_for(description: &str, ready: impl Fn() -> bool) {
     }
 }
 
-fn descendants(root: &gtk::Widget, widgets: &mut Vec<gtk::Widget>) {
+pub(super) fn descendants(root: &gtk::Widget, widgets: &mut Vec<gtk::Widget>) {
     widgets.push(root.clone());
     let mut child = root.first_child();
     while let Some(widget) = child {

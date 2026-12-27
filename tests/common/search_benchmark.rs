@@ -4,7 +4,6 @@ use gtk::{glib, prelude::*};
 use gtk4 as gtk;
 use std::{
     cell::Cell,
-    env, fs,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -23,32 +22,18 @@ fn pump_until(condition: impl Fn() -> bool) {
     }
 }
 
-fn p95(samples: &[u64]) -> u64 {
-    let mut sorted = samples.to_vec();
-    sorted.sort_unstable();
-    sorted[(sorted.len() * 95).div_ceil(100) - 1]
-}
+#[path = "gtk_benchmark.rs"]
+mod metrics;
+use metrics::{p95, report};
 
 #[test]
 fn nearest_rank_includes_the_38th_of_40_samples() {
     assert_eq!(p95(&(1..=40).rev().collect::<Vec<_>>()), 38);
 }
 
-fn budget(name: &str, default: u64) -> u64 {
-    env::var_os(name).map_or(default, |value| {
-        value
-            .to_str()
-            .and_then(|s| s.parse().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or_else(|| panic!("{name} must be a positive integer"))
-    })
-}
-
 #[gtk::test]
 #[ignore = "run make benchmark-search on Linux with Xvfb"]
 fn mapped_find_navigation() {
-    let max_frame = budget("FORGE_FIND_P95_US", 100_000);
-    let max_rss = budget("FORGE_FIND_RSS_KIB", 262_144);
     let view = gtk::TextView::builder()
         .editable(false)
         .monospace(true)
@@ -121,36 +106,13 @@ fn mapped_find_navigation() {
     settings.set_gtk_enable_animations(animations);
     window.close();
 
-    let peak_kib: u64 = fs::read_to_string("/proc/self/status")
-        .unwrap()
-        .lines()
-        .find_map(|s| s.strip_prefix("VmHWM:"))
-        .unwrap()
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    let frame_p95 = p95(&frame_us);
-    let report = serde_json::json!({
-        "scenario": "gtk-find-navigation-v1", "lines": 10000,
-        "gtk": [gtk::major_version(), gtk::minor_version(), gtk::micro_version()],
-        "backend": view.display().type_().name(),
-        "renderer": env::var("GSK_RENDERER").ok(), "arch": env::consts::ARCH,
-        "selection_us": selection_us, "selection_p95_us": p95(&selection_us),
-        "after_paint_us": frame_us, "after_paint_p95_us": frame_p95,
-        "peak_rss_kib": peak_kib, "limits": {"after_paint_p95_us": max_frame, "peak_rss_kib": max_rss}
-    });
-    println!("{report}");
-    if let Some(path) = env::var_os("FORGE_FIND_REPORT") {
-        fs::write(path, format!("{report}\n")).expect("write Find benchmark JSON");
-    }
-    assert!(
-        peak_kib <= max_rss,
-        "peak RSS {peak_kib} KiB exceeded {max_rss} KiB"
-    );
-    assert!(
-        frame_p95 <= max_frame,
-        "after-paint p95 {frame_p95} us exceeded {max_frame} us"
+    report(
+        "FORGE_FIND",
+        &view.display(),
+        &frame_us,
+        serde_json::json!({
+            "scenario": "gtk-find-navigation-v1", "lines": 10000,
+            "selection_us": selection_us, "selection_p95_us": p95(&selection_us)
+        }),
     );
 }

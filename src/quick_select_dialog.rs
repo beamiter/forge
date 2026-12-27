@@ -899,3 +899,7 @@ fn alternate_wraps_require_identical_painted_text_and_geometry() {
 #[cfg(test)]
 #[path = "quick_select_dialog_tests.rs"]
 mod interaction_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/common/quick_select_benchmark.rs"]
+mod benchmark;
