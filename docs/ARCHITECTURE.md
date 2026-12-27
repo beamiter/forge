@@ -94,6 +94,18 @@ IDs to insertion points and merges the deleted ranges in one pass. It counts
 only restored cards that survive the count and byte limits. If none would
 survive, both the current history and the undo entry remain intact.
 
+A Clear toast keeps a weak reference to the identity of a single Clear.
+Retry preserves that identity. Empty clears leave the slot alone. A later
+removal invalidates the old toast even if the same card IDs were removed
+again. The command palette always acts on the current slot.
+
+The history writer checks the reader's field limits before serialization.
+It stages complete length-prefixed frames in memory up to 64 KiB and spills
+larger batches to an unlinked file in the same directory. Encoded and decoded
+lengths identify the newest complete suffix within both byte limits. The
+writer copies that range into the atomic replacement file, treating a short
+copy as a failed save.
+
 Block-history load failures retain their small failure outcome after GTK consumption and after the last pre-apply save lease, so explicit Retry still chooses reload. Successful loaded documents release their reservations as before; explicit Clear discards failed state. Explicit retry saves carry a fresh-diagnostic request through same-key coalescing and generation checks, while normal autosaves remain deduplicated. Retry-triggered load failures use the persistent history surface.
 
 Unified zone-history persistence binds save authority to the exact path that was restored. Missing, valid-empty, and restored documents permit ordinary writes; unobserved paths, unsupported versions, damaged documents, read failures, and incomplete restores do not. A bounded suffix returned after shedding records or output is distinguished from a genuinely empty document, so closing that pane cannot erase its unreplayed source bytes. A failed restore remains fail-closed through empty shutdown and later writes, even after an external repair, until real replay/reopen occurs. Version detection precedes decoding today's zone schema. A bounded sequence visitor validates every record while retaining at most the newest 64 in a fixed-capacity queue, without trusting size hints or allocating the complete record array. Snapshot-byte compaction runs after count eviction so output is not discarded prematurely; any eviction keeps the restore incomplete and the source file protected. A persistent native pane notice explains preservation and recovery; it does not delete, repair, or reinterpret the file.

@@ -6,6 +6,13 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Open the arrow beside **Mark all matches** in Quick Select to invert or
+  unmark matching rows while preserving hidden marks.
+- Keep each Clear notification's Undo button tied to that particular Clear.
+  A stale button leaves newer deletions available to the command palette.
+- Stage small Block history saves in memory and copy larger batches in one
+  contiguous range. Reject fields that the reader could not reopen before
+  replacing the previous history file.
 - Invert marks on matching Quick Select rows with Ctrl+Shift+F2. Hidden marks stay unchanged.
 - Move deleted cards into Undo without copying their output. Count only cards
   that fit back into history and keep Undo available if none fit.
