@@ -2436,6 +2436,7 @@ fn prune_retired_bookmarks(bookmarks: &mut BookmarkState, retired_ids: &[u64]) -
 /// UI state owned by the last nonempty Clear, kept in the shared removal slot.
 #[derive(Default)]
 struct ClearedBlocksStash {
+    identity: Rc<()>,
     blocks: Vec<BlockData>,
     bookmarks: HashSet<u64>,
     selected_ids: HashSet<u64>,
@@ -2443,10 +2444,30 @@ struct ClearedBlocksStash {
     anchor_id: Option<u64>,
 }
 
+/// A toast can outlive its removal. Keep only the identity of that Clear,
+/// never its cards, and reject replacements even if the block IDs repeat.
+#[derive(Clone)]
+pub(crate) struct ClearUndoToken(Weak<()>);
+
+impl ClearUndoToken {
+    fn matches(&self, removed: Option<&RemovedBlocks>) -> bool {
+        matches!(removed, Some(RemovedBlocks::Cleared(stash))
+            if self.0.ptr_eq(&Rc::downgrade(&stash.identity)))
+    }
+
+    pub(crate) fn restore(&self, view: &TermView) -> UndoClearResult {
+        if !self.matches(view.removed_blocks.borrow().as_ref()) {
+            return UndoClearResult::Expired;
+        }
+        view.undo_clear_blocks_result()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UndoClearResult {
     Restored(usize),
     Empty,
+    Expired,
     Fullscreen,
     AtCapacity,
 }
@@ -21648,9 +21669,13 @@ impl TermView {
     /// here. Clearing the *surface* is the shell's own `clear`, not this
     /// action. Returning 0 without touching anything lets the caller say so.
     pub fn clear_blocks(&self) -> usize {
+        self.clear_blocks_with_undo().0
+    }
+
+    pub(crate) fn clear_blocks_with_undo(&self) -> (usize, ClearUndoToken) {
         if !self.render_backend.supports_block_mutation() {
             log::debug!("render backend has no mutable Block document to clear");
-            return 0;
+            return (0, ClearUndoToken(Weak::new()));
         }
         // Retire the cross-card drag before widgets leave the document. This
         // also releases held PTY output before we snapshot the removal.
@@ -21683,7 +21708,10 @@ impl TermView {
             self.failure_marker_redraw.as_ref(),
             |blocks| blocks.drain(..).collect(),
         );
+        let identity = Rc::new(());
+        let token = ClearUndoToken(Rc::downgrade(&identity));
         let cleared_count = self.stash_removed_blocks(RemovedBlocks::Cleared(ClearedBlocksStash {
+            identity,
             blocks: cleared,
             bookmarks: self.bookmarks.borrow().iter().copied().collect(),
             selected_ids: self.selected_block_ids.borrow().clone(),
@@ -21711,7 +21739,7 @@ impl TermView {
         if let Err(err) = self.save_history() {
             log::warn!("save cleared block history: {err}");
         }
-        cleared_count
+        (cleared_count, token)
     }
 
     /// History arriving after a deletion belongs before even the oldest live card.
@@ -21887,6 +21915,7 @@ impl TermView {
             Err(result) => return result,
         };
         let ClearedBlocksStash {
+            identity: _,
             blocks: mut restored,
             bookmarks,
             selected_ids,
@@ -26074,26 +26103,23 @@ mod tests {
         if !view.bookmarks.borrow().contains(bookmarked_id) {
             view.bookmarks.borrow_mut().toggle(bookmarked_id);
         }
-        assert_eq!(view.clear_blocks(), 3);
+        let (count, undo) = view.clear_blocks_with_undo();
+        assert_eq!(count, 3);
         assert_eq!(
             view.clear_blocks(),
             0,
             "empty Clear preserves the undo level"
         );
         view.fullscreen.set(true);
-        assert_eq!(
-            view.undo_clear_blocks_result(),
-            super::UndoClearResult::Fullscreen
-        );
+        assert_eq!(undo.restore(&view), super::UndoClearResult::Fullscreen);
         view.fullscreen.set(false);
         let limit = view.config.borrow().max_visible_blocks;
         view.config.borrow_mut().max_visible_blocks = 0;
-        assert_eq!(
-            view.undo_clear_blocks_result(),
-            super::UndoClearResult::AtCapacity
-        );
+        assert_eq!(undo.restore(&view), super::UndoClearResult::AtCapacity);
         view.config.borrow_mut().max_visible_blocks = limit;
-        assert_eq!(view.undo_clear_blocks(), 3);
+        let retry = undo.clone();
+        assert_eq!(retry.restore(&view), super::UndoClearResult::Restored(3));
+        assert_eq!(undo.restore(&view), super::UndoClearResult::Expired);
         assert_eq!(*view.selected_block_ids.borrow(), selected_before_clear);
         assert_eq!(view.selected_block_id.get(), active_before_clear);
         assert_eq!(view.selection_anchor_id.get(), anchor_before_clear);
@@ -26154,6 +26180,8 @@ mod tests {
         assert_eq!(view.block_scroll.vadjustment().value(), reading_position);
         // Eviction/unmount while reading must not hold or focus old history.
         assert_eq!(view.clear_blocks(), 4);
+        assert_eq!(retry.restore(&view), super::UndoClearResult::Expired);
+        assert_eq!(view.removed_blocks.borrow().as_ref().unwrap().len(), 4);
         inspectors()[0].close();
         settle();
         assert!(
@@ -29455,6 +29483,7 @@ mod tests {
             RemovedBlocks::replace_if_nonempty(
                 &mut slot,
                 RemovedBlocks::Cleared(ClearedBlocksStash {
+                    identity: Rc::new(()),
                     blocks: vec![block],
                     bookmarks: HashSet::from([11]),
                     selected_ids: HashSet::from([11]),
@@ -29498,11 +29527,22 @@ mod tests {
 
     #[test]
     fn delete_undo_still_replaces_clear_and_restores_at_clear_capacity() {
-        use super::{ClearedBlocksStash, RemovedBlocks, UndoClearResult};
-        let mut slot = Some(RemovedBlocks::Cleared(ClearedBlocksStash {
+        use super::{ClearUndoToken, ClearedBlocksStash, RemovedBlocks, UndoClearResult};
+        let clear = || ClearedBlocksStash {
             blocks: vec![block_with_height(10)],
             ..ClearedBlocksStash::default()
-        }));
+        };
+        let initial = clear();
+        let first = ClearUndoToken(Rc::downgrade(&initial.identity));
+        let mut slot = Some(RemovedBlocks::Cleared(initial));
+        assert!(first.matches(slot.as_ref()));
+        // Undo and clear the same cards again. IDs and counts are identical.
+        let _restored = RemovedBlocks::take_for_restore(&mut slot, false, 1).unwrap();
+        let replacement = clear();
+        let second = ClearUndoToken(Rc::downgrade(&replacement.identity));
+        RemovedBlocks::replace_if_nonempty(&mut slot, RemovedBlocks::Cleared(replacement));
+        assert!(!first.matches(slot.as_ref()));
+        assert!(second.matches(slot.as_ref()));
         assert_eq!(
             RemovedBlocks::replace_if_nonempty(
                 &mut slot,
@@ -29513,6 +29553,7 @@ mod tests {
             ),
             1
         );
+        assert!(!second.matches(slot.as_ref()));
         assert!(matches!(
             RemovedBlocks::take_for_restore(&mut slot, true, 0),
             Err(UndoClearResult::Fullscreen)

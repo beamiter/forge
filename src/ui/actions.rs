@@ -11,7 +11,9 @@ use vte4::Terminal;
 use vte4::TerminalExt;
 
 use super::*;
-use crate::block_view::{RecordNavigationResult, SessionExportFormat, TermView, UndoClearResult};
+use crate::block_view::{
+    ClearUndoToken, RecordNavigationResult, SessionExportFormat, TermView, UndoClearResult,
+};
 use crate::keybindings::{Action, Direction};
 
 const MIN_AI_PANEL_WIDTH: i32 = 240;
@@ -32,6 +34,7 @@ fn undo_clear_message(result: UndoClearResult) -> String {
             format!("Restored {count} removed block{plural}.")
         }
         UndoClearResult::Empty => "No removed blocks to restore.".to_string(),
+        UndoClearResult::Expired => "This clear can no longer be undone.".to_string(),
         UndoClearResult::Fullscreen => {
             "Exit the full-screen app before restoring removed blocks.".to_string()
         }
@@ -107,7 +110,8 @@ fn record_navigation_toast(result: RecordNavigationResult) -> Option<&'static st
 /// timeout. Both callbacks retain only weak references to their pane/window.
 fn show_clear_undo_toast(
     overlay: &adw::ToastOverlay,
-    term_view: std::rc::Weak<TermView>,
+    owner: gtk4::glib::WeakRef<gtk4::Widget>,
+    token: ClearUndoToken,
     message: &str,
 ) {
     let toast = adw::Toast::new(message);
@@ -116,13 +120,17 @@ fn show_clear_undo_toast(
     let overlay = overlay.downgrade();
     let retry_overlay = overlay.clone();
     toast.connect_button_clicked(move |_| {
-        let result = term_view.upgrade().map_or(UndoClearResult::Empty, |view| {
-            view.undo_clear_blocks_result()
-        });
+        // A search callback may retain a closed TermView. Resolve the pane
+        // through its root so detaching the leaf also retires the toast.
+        let result = owner
+            .upgrade()
+            .and_then(|root| PaneLeaf::from_widget(&root))
+            .and_then(|leaf| leaf.block_view())
+            .map_or(UndoClearResult::Expired, |view| token.restore(&view));
         let message = undo_clear_message(result);
         if let Some(overlay) = retry_overlay.upgrade() {
             if undo_clear_is_retryable(result) {
-                show_clear_undo_toast(&overlay, term_view.clone(), &message);
+                show_clear_undo_toast(&overlay, owner.clone(), token.clone(), &message);
             } else {
                 overlay.add_toast(adw::Toast::new(&message));
             }
@@ -652,11 +660,12 @@ impl UiState {
             Action::ClearBlocks => {
                 log::info!("Clear finished blocks");
                 if let Some(term_view) = self.current_term_view() {
-                    let count = term_view.clear_blocks();
+                    let (count, token) = term_view.clear_blocks_with_undo();
                     if let Some(message) = cleared_blocks_message(count) {
                         show_clear_undo_toast(
                             &self.toast_overlay,
-                            Rc::downgrade(&term_view),
+                            term_view.widget().downgrade(),
+                            token,
                             &message,
                         );
                     } else if !term_view.supports_block_mutation() {
@@ -1297,6 +1306,10 @@ mod tests {
             "No removed blocks to restore."
         );
         assert_eq!(
+            undo_clear_message(UndoClearResult::Expired),
+            "This clear can no longer be undone."
+        );
+        assert_eq!(
             undo_clear_message(UndoClearResult::Fullscreen),
             "Exit the full-screen app before restoring removed blocks."
         );
@@ -1315,6 +1328,7 @@ mod tests {
         assert!(undo_clear_is_retryable(UndoClearResult::Fullscreen));
         assert!(undo_clear_is_retryable(UndoClearResult::AtCapacity));
         assert!(!undo_clear_is_retryable(UndoClearResult::Empty));
+        assert!(!undo_clear_is_retryable(UndoClearResult::Expired));
         assert!(!undo_clear_is_retryable(UndoClearResult::Restored(1)));
     }
 }
