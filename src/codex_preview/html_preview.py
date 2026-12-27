@@ -110,6 +110,7 @@ class LiveReload:
         self.glib = glib
         self.enabled = False
         self.page = None
+        self.loaded = False
         self.previous = set()
         self.files = set()
         self.overflow = False
@@ -118,11 +119,17 @@ class LiveReload:
 
     def reset(self, page=None):
         self.stop()
-        # During a rebuild the old file may vanish before its replacement is
-        # ready. Keep only the names from this document's last load, never its
-        # timers, monitors or bytes. Navigation starts with an empty set.
+        # A missing HTML file cannot request any subresources. Preserve the
+        # last successful load's bounded names across failed or interrupted
+        # reloads, so CSS/JS restored after the HTML can still be re-watched.
         page = page.partition("#")[0] if page else None
-        self.previous = self.files if page and self.page == page else set()
+        if not page or page != self.page:
+            self.previous = set()
+        elif self.loaded or not self.previous:
+            # If even the first load was interrupted, its successful reads
+            # are still eligible. Missing paths alone cannot enter this set.
+            self.previous = self.files
+        self.loaded = False
         self.page = page
         self.files = set()
         self.overflow = False
@@ -523,6 +530,7 @@ def preview(path):
         elif event == WebKit2.LoadEvent.FINISHED:
             resource = view.get_main_resource()
             response = resource and resource.get_response()
+            live.loaded = bool(response and response.get_status_code() == 200)
             if response and response.get_status_code() == 404:
                 # Keep the last good position until this document is restored.
                 if not live.monitors:

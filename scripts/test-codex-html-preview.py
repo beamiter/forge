@@ -156,8 +156,8 @@ class HtmlPreview(unittest.TestCase):
         self.assertIsNone(live.pending)
         warn.assert_called_once()
 
-        # A reload while the file is missing should keep its watch, but an
-        # unserved path or a stale event must never trigger a reload.
+        # Even an interrupted first load should keep a previously served
+        # file eligible. Unserved paths and stale events stay ignored.
         live.reset("index.html#chapter")
         old.cancel.assert_called_once()
         gio.File.new_for_path.return_value.monitor_file.return_value = Mock()
@@ -176,6 +176,42 @@ class HtmlPreview(unittest.TestCase):
         self.assertFalse(live.monitors)
         refresh.assert_not_called()
 
+    def test_missing_page_preserves_only_the_last_successful_dependencies(self):
+        live = viewer.LiveReload(self.root, Mock(), Mock(), Mock(), Mock())
+        live.enable(True)
+        page, style = Path("index.html"), Path("theme.css")
+        (self.root / page).write_text("before")
+        (self.root / style).write_text("body {}")
+        live.reset("index.html")
+        live.read(page)
+        live.loaded = True
+        live.read(style)  # A dependency requested after load completion.
+        (self.root / page).unlink()
+        (self.root / style).unlink()
+        for _ in range(2):
+            live.reset("index.html#chapter")
+            with self.assertRaises(FileNotFoundError):
+                live.read(page)
+            self.assertEqual(set(live.monitors), {page})
+
+        (self.root / page).write_text("after")
+        live.reset("index.html")
+        live.read(page)
+        for missing in [style, Path("never-served.js")]:
+            with self.assertRaises(FileNotFoundError):
+                live.read(missing)
+        self.assertEqual(set(live.monitors), {page, style})
+        live.loaded = True
+
+        # A successful page version that drops the stylesheet retires it.
+        live.reset("index.html")
+        live.read(page)
+        live.loaded = True
+        live.reset("index.html")
+        with self.assertRaises(FileNotFoundError):
+            live.read(style)
+        self.assertFalse(live.monitors)
+
     def test_recovery_never_watches_a_symlink_replacement(self):
         live = viewer.LiveReload(self.root, Mock(), Mock(), Mock(), Mock())
         live.enable(True)
@@ -184,6 +220,7 @@ class HtmlPreview(unittest.TestCase):
         css.write_bytes(b"before")
         live.reset("index.html")
         live.read(name)
+        live.loaded = True
         css.unlink()
         css.symlink_to(self.page)
         live.reset("index.html")
@@ -397,17 +434,27 @@ class HtmlPreview(unittest.TestCase):
                     response = view.get_main_resource().get_response()
                     if response and response.get_status_code() == 404:
                         seen.append("missing page")
+                        # A staged rebuild may restore the page first and
+                        # publish its old assets only after the next load.
+                        css.unlink()
                         self.page.write_text(source)
-                elif len(seen) == 4 and title == "rgb(7, 8, 9)/900":
-                    seen.append("new page")
-                if len(seen) == 5 or time.monotonic() >= deadline:
+                elif len(seen) == 4 and title == "rgb(0, 0, 0)/900":
+                    seen.append("page before style")
+                    temp = css.with_suffix(".tmp")
+                    temp.write_text("body { color: rgb(7, 8, 9) }")
+                    temp.replace(css)
+                elif len(seen) == 5 and title == "rgb(7, 8, 9)/900":
+                    seen.append("complete")
+                if len(seen) == 6 or time.monotonic() >= deadline:
                     window.destroy()
                     return False
             return True
 
         GLib.timeout_add(100, check_page)
         self.assertTrue(viewer.preview(self.page))
-        self.assertEqual(seen, ["initial", "missing style", "new style", "missing page", "new page"])
+        self.assertEqual(seen, [
+            "initial", "missing style", "new style", "missing page", "page before style", "complete",
+        ])
 
     @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
     def test_live_updates_keep_scroll_and_follow_atomic_saves(self):
