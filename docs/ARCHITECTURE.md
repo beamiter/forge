@@ -103,7 +103,11 @@ Window-state parsing records whether complete layouts were omitted without chang
 The **Saved windows** dialog uses the same inventory and inspection routines
 as the CLI. Both run off the GTK thread. Only a restorable, inspected ID
 enables opening. Reloading the inventory or changing selection clears the
-review and resets the optional starting tab. Opening runs the current
+review and resets the optional starting tab. A refresh follows the selected
+ID across changes in sort order. The clipboard action copies only that ID.
+Before launching, the dialog checks the selected file's metadata on a
+worker so a missing or replaced snapshot can be handled in place.
+Opening runs the current
 executable with `--restore-window`, a validated ID and optionally
 `--restore-tab N`. The child consumes a private record of the file identity,
 change time and size before capturing the environment for PTY children.
@@ -312,7 +316,10 @@ filter or query. The VTE search path counts from the top of the card and
 restores its previous scroll position on a failed jump.
 
 Quick Select parses locations against the lowercased search key and caches
-parent directory components only when a directory filter needs them. Plain
+parent directory components only when a directory filter needs them.
+`dir:` matches consecutive components. The path-only `parent:` and `tree:`
+filters cache the full explicit parent separately, preserving drive roots,
+UNC shares and relative components. Neither consults the filesystem. Plain
 text and JSON copies preserve each original value. **Copy paths** parses
 the original spelling of path rows to keep UTF-8 byte offsets valid. It strips
 validated source locations, then deduplicates exact paths in snapshot order.

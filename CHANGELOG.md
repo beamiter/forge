@@ -6,6 +6,15 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Filter Quick Select by an exact parent directory with `parent:src`, or
+  include its descendants with `tree:src`. Both support exclusions.
+- Keep the selected window ID across refreshes and copy it from the Saved
+  windows header. If the snapshot has changed, inspect it again in place.
+- Restore large file selections in one pass over the visible rows after
+  a directory refresh.
+- Keep the initial command width in the VTE Chat renderer and respect the
+  measured minimum height when command text wraps.
+
 - Start on a specific tab when restoring a window. Pick **Start on** after
   inspection or add `--restore-tab N` to `--restore-window ID`. All available
   tabs reopen. The picker rejects snapshots replaced after inspection.

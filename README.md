@@ -446,6 +446,7 @@ forge --safe-mode
 
 在 Forge 中按 `Ctrl+Shift+P`，搜索“已保存窗口”或 `Saved windows`。按保存时间或编号选择快照，
 点击 **Inspect** 检查标签、窗格和对话状态。有多个标签时，可在 **Start on** 中指定打开后先显示哪个标签。
+标题栏的 **Copy window ID** 可复制完整编号。刷新会保留仍然可用的编号，并要求重新检查。
 点击 **Open in New Window** 在独立窗口恢复。其他标签和当前工作区都会保留。
 
 在命令行中，先用 `forge --list-windows` 查看编号、保存时间和大小。
@@ -764,7 +765,11 @@ Rust 文件位置，同时排除覆盖第 15 行的结果。行号须为正整�
 用 `dir:src/ui` 按完整、连续的目录名筛选。它能找到 `./src/ui/main.rs`，会跳过
 `./src-old/ui/main.rs`、同名文件和网址中的主机名或查询参数。支持 Windows 路径和
 带空格的目录，例如 `目录：“My Project/src”`。用 `-dir:target` 排除构建目录。
-目录条件不能以斜杠开头，也不能包含空目录段、`*` 或 `?`。
+`dir:` 条件不能以斜杠开头，也不能包含空目录段、`*` 或 `?`。
+
+用 `parent:src` 只看直接位于 `src` 的文件，`tree:src` 则包含其子目录。
+用 `tree:src -parent:src` 只看子目录。两种条件都匹配完整父路径，
+会区分 `src`、`./src` 和 `/src`，也可写作 `父目录：src` 和 `目录树：src`。
 
 用 `dir:src line:8 col:2` 找到 `src/lib.rs:8:2`。列号也可写作 `column:2` 或
 `列号：2、5-8`，只匹配明确标注列号的位置。用 `-col:2` 可排除第 2 列。
