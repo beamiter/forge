@@ -527,6 +527,10 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         gtk::EntryIconPosition::Primary,
         Some("system-search-symbolic"),
     );
+    query.set_icon_tooltip_text(
+        gtk::EntryIconPosition::Primary,
+        Some("Combine filters, for example:\nsource:history type:path -dir:target\ndir:src/ui name:*.rs line:7-20 col:3"),
+    );
     query.set_icon_from_icon_name(
         gtk::EntryIconPosition::Secondary,
         Some("view-refresh-symbolic"),

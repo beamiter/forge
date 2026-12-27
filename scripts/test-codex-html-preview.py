@@ -22,6 +22,15 @@ sys.dont_write_bytecode = True
 spec.loader.exec_module(viewer)
 
 
+def preview_windows(gtk, webkit):
+    for window in gtk.Window.list_toplevels():
+        layout = window.get_child()
+        if isinstance(layout, gtk.Box):
+            for child in layout.get_children():
+                if isinstance(child, webkit.WebView):
+                    yield window, child
+
+
 class HtmlPreview(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -131,6 +140,184 @@ class HtmlPreview(unittest.TestCase):
         self.assertFalse(live.files)
         self.assertFalse(live.monitors)
 
+    def test_recovery_requires_a_previous_read_on_the_same_page(self):
+        gio, glib, refresh, warn = Mock(), Mock(), Mock(), Mock()
+        live = viewer.LiveReload(self.root, refresh, warn, gio, glib)
+        live.enable(True)
+        name = Path("theme.css")
+        css = self.root / name
+        css.write_bytes(b"before")
+        live.reset("index.html")
+        self.assertEqual(live.read(name), b"before")
+        old = live.monitors[name]
+        css.unlink()
+        events = gio.FileMonitorEvent
+        live.changed(old, None, None, events.DELETED, name)
+        self.assertIsNone(live.pending)
+        warn.assert_called_once()
+
+        # A reload while the file is missing should keep its watch, but an
+        # unserved path or a stale event must never trigger a reload.
+        live.reset("index.html#chapter")
+        old.cancel.assert_called_once()
+        gio.File.new_for_path.return_value.monitor_file.return_value = Mock()
+        for missing in [name, Path("unknown.css")]:
+            with self.assertRaises(FileNotFoundError):
+                live.read(missing)
+        self.assertEqual(set(live.monitors), {name})
+        live.changed(old, None, None, events.CREATED, name)
+        self.assertIsNone(live.pending)
+        live.changed(live.monitors[name], None, None, events.CREATED, name)
+        self.assertIsNotNone(live.pending)
+        live.reset("other.html")
+        self.assertIsNone(live.pending)
+        with self.assertRaises(FileNotFoundError):
+            live.read(name)
+        self.assertFalse(live.monitors)
+        refresh.assert_not_called()
+
+    def test_recovery_never_watches_a_symlink_replacement(self):
+        live = viewer.LiveReload(self.root, Mock(), Mock(), Mock(), Mock())
+        live.enable(True)
+        name = Path("theme.css")
+        css = self.root / name
+        css.write_bytes(b"before")
+        live.reset("index.html")
+        live.read(name)
+        css.unlink()
+        css.symlink_to(self.page)
+        live.reset("index.html")
+        with self.assertRaises(OSError):
+            live.read(name)
+        self.assertFalse(live.monitors)
+
+    @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
+    def test_find_shortcuts_focus_navigation_and_live_recount(self):
+        from gi.repository import GLib
+
+        source = (
+            '<!doctype html><title>top</title><body>章节 A'
+            '<div style="height:3000px"></div>章节 b'
+            '<script>addEventListener("scroll", () => document.title = scrollY > 500 ? "end" : "top")</script>'
+        )
+        self.page.write_text(source)
+        (self.root / "next.html").write_text("<title>next</title>")
+        deadline = time.monotonic() + 20
+        errors = []
+        stage = 0
+        status = None
+
+        def check_page():
+            nonlocal stage, status
+            from gi.repository import Gdk, Gtk, WebKit2
+
+            for window, view in preview_windows(Gtk, WebKit2):
+                def key(symbol, modifiers=0):
+                    event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+                    event.keyval, event.state = symbol, modifiers
+                    self.assertTrue(window.emit("key-press-event", event))
+
+                try:
+                    title = view.get_title()
+                    count = status.get_text() if status else ""
+                    self.assertLess(time.monotonic(), deadline, (stage, title, count))
+                    if stage == 0 and title == "top" and not view.is_loading():
+                        key(Gdk.KEY_f, Gdk.ModifierType.CONTROL_MASK)
+                        entry = window.get_focus()
+                        self.assertIsInstance(entry, Gtk.SearchEntry)
+                        status = next(w for w in entry.get_parent().get_children() if isinstance(w, Gtk.Label))
+                        entry.set_text("absent")
+                    elif stage == 1 and count == "No matches":
+                        window.get_focus().set_text("章节")
+                    elif stage == 2 and count == "2 matches":
+                        key(Gdk.KEY_F3)
+                    elif stage == 3 and title == "end":
+                        self.assertEqual(count, "2 matches")
+                        key(Gdk.KEY_F3, Gdk.ModifierType.SHIFT_MASK)
+                    elif stage == 4 and title == "top":
+                        key(Gdk.KEY_F3)
+                    elif stage == 5 and title == "end":
+                        self.page.write_text(source + " 章节 c")
+                    elif stage == 6 and title == "end" and count == "3 matches":
+                        key(Gdk.KEY_Escape)
+                        self.assertIs(window.get_focus(), view)
+                        key(Gdk.KEY_F3)
+                        self.assertEqual(window.get_focus().get_text(), "章节")
+                    elif stage == 7 and count == "3 matches":
+                        view.load_uri(viewer.ORIGIN + "next.html")
+                    elif stage == 8 and title == "next":
+                        key(Gdk.KEY_f, Gdk.ModifierType.CONTROL_MASK)
+                        self.assertEqual(window.get_focus().get_text(), "")
+                        key(Gdk.KEY_Escape)
+                        key(Gdk.KEY_Escape)
+                        return False
+                    else:
+                        return True
+                    stage += 1
+                except Exception as exc:
+                    errors.append(exc)
+                    window.destroy()
+                    return False
+            return True
+
+        GLib.timeout_add(80, check_page)
+        self.assertTrue(viewer.preview(self.page))
+        if errors:
+            raise errors[0]
+        self.assertEqual(stage, 8)
+
+    @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
+    def test_live_recovers_after_reloading_without_a_stylesheet_or_page(self):
+        from gi.repository import GLib
+
+        css = self.root / "theme.css"
+        css.write_text("body { color: rgb(1, 2, 3) }")
+        source = (
+            '<!doctype html><style>body { color: black }</style>'
+            '<link rel="stylesheet" href="theme.css?v=1">'
+            '<body style="height:4000px"><script>'
+            'history.scrollRestoration = "manual";'
+            'const color = getComputedStyle(document.body).color;'
+            'if (color === "rgb(1, 2, 3)") scrollTo(0, 900);'
+            'setTimeout(() => document.title = color + "/" + scrollY, 450);'
+            '</script></body>'
+        )
+        self.page.write_text(source)
+        deadline = time.monotonic() + 20
+        seen = []
+
+        def check_page():
+            from gi.repository import Gtk, WebKit2
+
+            for window, view in preview_windows(Gtk, WebKit2):
+                title = view.get_title()
+                if not seen and title == "rgb(1, 2, 3)/900":
+                    seen.append("initial")
+                    css.unlink()
+                    self.page.write_text(source)
+                elif len(seen) == 1 and title == "rgb(0, 0, 0)/900":
+                    seen.append("missing style")
+                    css.write_text("body { color: rgb(4, 5, 6) }")
+                elif len(seen) == 2 and title == "rgb(4, 5, 6)/900":
+                    seen.append("new style")
+                    self.page.unlink()
+                    css.write_text("body { color: rgb(7, 8, 9) }")
+                elif len(seen) == 3 and not view.is_loading():
+                    response = view.get_main_resource().get_response()
+                    if response and response.get_status_code() == 404:
+                        seen.append("missing page")
+                        self.page.write_text(source)
+                elif len(seen) == 4 and title == "rgb(7, 8, 9)/900":
+                    seen.append("new page")
+                if len(seen) == 5 or time.monotonic() >= deadline:
+                    window.destroy()
+                    return False
+            return True
+
+        GLib.timeout_add(100, check_page)
+        self.assertTrue(viewer.preview(self.page))
+        self.assertEqual(seen, ["initial", "missing style", "new style", "missing page", "new page"])
+
     @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
     def test_live_updates_keep_scroll_and_follow_atomic_saves(self):
         from gi.repository import GLib
@@ -153,10 +340,7 @@ class HtmlPreview(unittest.TestCase):
             nonlocal saved
             from gi.repository import Gtk, WebKit2
 
-            for window in Gtk.Window.list_toplevels():
-                view = window.get_child()
-                if not isinstance(view, WebKit2.WebView):
-                    continue
+            for window, view in preview_windows(Gtk, WebKit2):
                 title = view.get_title()
                 if title and title.startswith("rgb(") and title not in titles:
                     titles.append(title)
@@ -210,10 +394,7 @@ class HtmlPreview(unittest.TestCase):
             nonlocal paused
             from gi.repository import Gtk, WebKit2
 
-            for window in Gtk.Window.list_toplevels():
-                view = window.get_child()
-                if not isinstance(view, WebKit2.WebView):
-                    continue
+            for window, view in preview_windows(Gtk, WebKit2):
                 title = view.get_title()
                 if title and title[:1].isdigit() and title not in titles:
                     titles.append(title)
@@ -256,13 +437,11 @@ class HtmlPreview(unittest.TestCase):
         def check_page():
             from gi.repository import Gtk, WebKit2
 
-            for window in Gtk.Window.list_toplevels():
-                view = window.get_child()
-                if isinstance(view, WebKit2.WebView):
-                    titles.append(view.get_title())
-                    if titles[-1] == expected or time.monotonic() >= deadline:
-                        window.destroy()
-                        return False
+            for window, view in preview_windows(Gtk, WebKit2):
+                titles.append(view.get_title())
+                if titles[-1] == expected or time.monotonic() >= deadline:
+                    window.destroy()
+                    return False
             if time.monotonic() >= deadline:
                 Gtk.main_quit()
                 return False

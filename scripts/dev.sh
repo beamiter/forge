@@ -107,10 +107,13 @@ case "${CMD}" in
             python3 tools/check-process-bundle.py
             python3 scripts/check-shared-core-pin.py
             python3 scripts/test-shared-core-pin.py
+            python3 scripts/test-codex-html-preview.py
             cargo fmt --all -- --check
             cargo check --all-targets --features shared-terminal --locked
             cargo test --tests --features shared-terminal --locked --no-fail-fast
             python3 tools/vte-oracle/run.py test --lib --features shared-terminal --no-fail-fast
+            GTK_A11Y=none GDK_BACKEND=x11 GSK_RENDERER=cairo dbus-run-session -- xvfb-run -a \
+                cargo test --locked --test document_highlights -- --ignored --skip search_benchmark
             bash scripts/test-gtk-display.sh
             cargo clippy --all-targets --features shared-terminal --locked -- -D warnings
             RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --features shared-terminal --locked

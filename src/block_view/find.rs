@@ -367,8 +367,13 @@ pub(crate) struct FindState {
     /// Block-only finished-widget list.
     #[cfg(any(test, forge_legacy_renderer))]
     highlighted_terminals: Vec<vte4::Terminal>,
+    /// Documents highlighted by separate cross-block palette jumps.
     #[cfg(forge_shared_terminal)]
     highlighted_commands: Vec<gtk4::TextView>,
+    /// Indexed by the same surface number as the compressed cursor. Only
+    /// completed text documents need offsets, at most FIND_MATCH_LIMIT total.
+    #[cfg(forge_shared_terminal)]
+    document_matches: Vec<Option<Rc<super::document_highlights::DocumentMatches>>>,
     #[cfg(forge_shared_terminal)]
     command_pattern: Option<regex::Regex>,
     #[cfg(forge_shared_terminal)]
@@ -997,23 +1002,21 @@ fn vte_cross_block_pattern(pattern: &str, options: CrossBlockSearchOptions) -> S
 }
 
 /// A completed GTK document has a single immutable text window. Count
-/// occurrences and collect byte spans in one pass. Adjacent spans can share
-/// a tag application without changing the number of navigation steps.
+/// occurrences and collect every byte span in one pass. Painting coalesces
+/// adjacent spans separately so navigation can index each hit directly.
 fn plan_document_matches(
     expression: &regex::Regex,
     window: &super::BackendSearchWindow,
     remaining: usize,
     spans: &mut Vec<std::ops::Range<usize>>,
 ) -> Option<WindowMatchPlan> {
-    let mut count = 0;
-    for found in expression.find_iter(&window.text).take(remaining) {
-        count += 1;
-        if let Some(last) = spans.last_mut().filter(|last| last.end == found.start()) {
-            last.end = found.end();
-        } else {
-            spans.push(found.range());
-        }
-    }
+    spans.extend(
+        expression
+            .find_iter(&window.text)
+            .take(remaining)
+            .map(|found| found.range()),
+    );
+    let count = spans.len();
     let reached_limit = count == remaining;
     let incomplete = window.incomplete || reached_limit;
     (count > 0).then_some(WindowMatchPlan {
@@ -1023,20 +1026,6 @@ fn plan_document_matches(
         initial_wrap: false,
         wrap_before: (!incomplete).then_some(0),
     })
-}
-
-#[cfg(forge_shared_terminal)]
-fn select_completed_command_match(
-    view: &gtk4::TextView,
-    expression: &regex::Regex,
-    occurrence: usize,
-) -> bool {
-    let buffer = view.buffer();
-    let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-    expression
-        .find_iter(&text)
-        .nth(occurrence)
-        .is_some_and(|matched| jterm_gtk_view::select_finished_text_bytes(view, matched.range()))
 }
 
 #[cfg(test)]
@@ -1855,9 +1844,16 @@ impl TermView {
                 }
                 #[cfg(forge_shared_terminal)]
                 if let Some(document) = backend_surface.presentation.document() {
+                    let window = backend_surface
+                        .windows
+                        .into_iter()
+                        .next()
+                        .expect("a document has one search window");
                     pending_highlights.push((
+                        surfaces.len(),
                         document.clone(),
                         backend_surface.reset_cursor,
+                        window.text,
                         spans,
                     ));
                 }
@@ -2122,21 +2118,52 @@ impl TermView {
         // callback must not spend the live terminal's search budget or run
         // while find_state is mutably borrowed.
         #[cfg(forge_shared_terminal)]
-        let highlighted_commands = pending_highlights
-            .into_iter()
-            .map(|(document, reset_cursor, spans)| {
-                if reset_cursor {
-                    let buffer = document.buffer();
-                    buffer.place_cursor(&buffer.start_iter());
-                }
-                super::document_highlights::paint(&document, spans);
-                document
-            })
-            .collect();
+        let mut document_matches = vec![None; surfaces.len()];
+        #[cfg(forge_shared_terminal)]
+        let indexed =
+            pending_highlights
+                .into_iter()
+                .all(|(index, document, reset_cursor, text, spans)| {
+                    let Some(matches) = super::document_highlights::DocumentMatches::install(
+                        &document, &text, spans,
+                    ) else {
+                        return false;
+                    };
+                    if reset_cursor && matches.is_current() {
+                        let buffer = document.buffer();
+                        buffer.place_cursor(&buffer.start_iter());
+                    }
+                    document_matches[index] = Some(Rc::new(matches));
+                    true
+                });
         let capped = match_limited || scan_limited;
         let live_stamp = live_observed.then_some(live_stamp_at_start);
         {
             let mut st = self.find_state.borrow_mut();
+            #[cfg(any(test, forge_legacy_renderer))]
+            {
+                st.highlighted_terminals = highlighted_terminals;
+            }
+            #[cfg(forge_shared_terminal)]
+            {
+                st.document_matches = document_matches;
+                st.shared = shared_find;
+                // Synchronous GTK callbacks on a later document can edit
+                // an earlier one. Never publish counts for an incomplete index.
+                if !indexed
+                    || st
+                        .document_matches
+                        .iter()
+                        .flatten()
+                        .any(|index| !index.is_current())
+                {
+                    drop(st);
+                    self.clear_find();
+                    self.find_state.borrow_mut().invalidated = true;
+                    return FindSearchResult::ScanLimit;
+                }
+                st.command_pattern = Some(re.clone());
+            }
             st.surfaces = surfaces;
             st.query = Some(FindQuery {
                 text: query.to_string(),
@@ -2149,16 +2176,6 @@ impl TermView {
             st.capped = capped;
             st.scan_limited = scan_limited;
             st.deadline_stopped = deadline_stopped;
-            #[cfg(any(test, forge_legacy_renderer))]
-            {
-                st.highlighted_terminals = highlighted_terminals;
-            }
-            #[cfg(forge_shared_terminal)]
-            {
-                st.highlighted_commands = highlighted_commands;
-                st.command_pattern = Some(re.clone());
-                st.shared = shared_find;
-            }
             st.live_anchor = live_anchor;
             st.live_stamp = live_stamp;
         }
@@ -2784,19 +2801,29 @@ impl TermView {
         if let Some(target) = &target {
             #[cfg(forge_shared_terminal)]
             if let Some(command) = target.presentation.document() {
-                let expression = self.find_state.borrow().command_pattern.clone();
-                let Some(expression) = expression else {
+                // Release the state borrow before selection emits GTK signals.
+                let matches = self
+                    .find_state
+                    .borrow()
+                    .document_matches
+                    .get(surface_index)
+                    .and_then(Option::as_ref)
+                    .cloned();
+                let Some(matches) = matches else {
                     return FindFocusResult::Invalidated;
                 };
-                if occurrence >= surface.count
-                    || !select_completed_command_match(command, &expression, occurrence)
-                {
+                if occurrence >= surface.count || !matches.select(command, occurrence) {
                     return FindFocusResult::Invalidated;
                 }
                 let mut state = self.find_state.borrow_mut();
                 if state.query != query_at_start
                     || state.cursor != cursor_at_start
                     || state.surfaces.get(surface_index) != Some(&surface)
+                    || state
+                        .document_matches
+                        .get(surface_index)
+                        .and_then(Option::as_ref)
+                        .is_none_or(|index| !Rc::ptr_eq(index, &matches))
                 {
                     return FindFocusResult::Invalidated;
                 }
@@ -3395,6 +3422,10 @@ pub(super) fn clear_find_state(
     #[cfg(forge_shared_terminal)]
     if let Some(find) = state.shared {
         find.terminal.clear_find();
+    }
+    #[cfg(forge_shared_terminal)]
+    for index in state.document_matches.into_iter().flatten() {
+        index.clear();
     }
     #[cfg(forge_shared_terminal)]
     for command in state.highlighted_commands {
@@ -4140,7 +4171,7 @@ tail ab";
     }
 
     #[test]
-    fn search_document_paint_coalesces_utf8_without_collapsing_navigation() {
+    fn search_document_preserves_individual_utf8_navigation_offsets() {
         let regex = regex::Regex::new("界|🙂").unwrap();
         let window = BackendSearchWindow {
             text: "a界🙂 界界".to_string(),
@@ -4155,11 +4186,7 @@ tail ab";
                 plan_matching_windows(&regex, std::slice::from_ref(&window), limit)
             );
             assert_eq!(plan.map_or(0, |plan| plan.count), limit.min(4));
-            if limit == 3 {
-                assert_eq!(spans, vec![1..8, 9..12]);
-            } else if limit > 3 {
-                assert_eq!(spans, vec![1..8, 9..15]);
-            }
+            assert_eq!(spans, [1..4, 4..8, 9..12, 12..15][..limit.min(4)]);
         }
     }
 
@@ -4177,8 +4204,10 @@ tail ab";
                 .unwrap();
         assert!(plan.incomplete && plan.reached_limit);
         assert_eq!(plan.count, super::FIND_MATCH_LIMIT);
-        assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0], 0..super::FIND_MATCH_LIMIT);
+        assert_eq!(spans.len(), super::FIND_MATCH_LIMIT);
+        for (index, span) in spans.iter().enumerate() {
+            assert_eq!(*span, index..index + 1);
+        }
     }
 
     #[test]

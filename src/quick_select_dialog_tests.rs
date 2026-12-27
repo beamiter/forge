@@ -49,6 +49,9 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     app.register(None::<&gtk::gio::Cancellable>).unwrap();
     let window = adw::ApplicationWindow::builder()
         .application(&app)
+        // Some libadwaita versions request a 360 px minimum by default.
+        // Let the fixture actually reach the compact width tested below.
+        .width_request(320)
         .default_width(850)
         .default_height(610)
         .build();
@@ -134,6 +137,20 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 })
         });
     };
+    // Editing an exclusion must clear all copy targets, including keyboard
+    // shortcuts, until the whole condition is valid again.
+    for invalid in ["dir:历史 -col:2-", "col:9876 -目录："] {
+        query.set_text(invalid);
+        assert!(!copy.is_sensitive());
+        press(Key::_1, ModifierType::ALT_MASK);
+        press(Key::Return, ModifierType::CONTROL_MASK);
+        press(Key::Return, ModifierType::SHIFT_MASK);
+        assert!(owns_keyboard(&window));
+    }
+    query.set_text("目录：历史/中文项目 col:9876");
+    assert!(copy.is_sensitive());
+    assert_visible(40);
+
     // A rapid key can arrive before GTK reallocates a changed filter.
     // These two filters keep exactly the same number of rows.
     query.set_text("source:grid");

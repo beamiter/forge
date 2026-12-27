@@ -109,14 +109,22 @@ class LiveReload:
         self.gio = gio
         self.glib = glib
         self.enabled = False
+        self.page = None
+        self.previous = set()
         self.files = set()
         self.overflow = False
         self.monitors = {}
         self.pending = None
 
-    def reset(self):
+    def reset(self, page=None):
         self.stop()
-        self.files.clear()
+        # During a rebuild the old file may vanish before its replacement is
+        # ready. Keep only the names from this document's last load, never its
+        # timers, monitors or bytes. Navigation starts with an empty set.
+        page = page.partition("#")[0] if page else None
+        self.previous = self.files if page and self.page == page else set()
+        self.page = page
+        self.files = set()
         self.overflow = False
 
     def stop(self):
@@ -136,6 +144,20 @@ class LiveReload:
                 self.warn("Live preview limit reached — use Reload for other files")
         else:
             self.stop()
+
+    def read(self, relative):
+        try:
+            data = read_asset(self.root, relative)
+        except FileNotFoundError:
+            # A page cannot start monitoring arbitrary missing paths. Only a
+            # previously served file requested again can keep a watch slot.
+            if relative in self.previous:
+                self.served(relative)
+                if relative in self.monitors:
+                    self.warn("Waiting for a local file to return")
+            raise
+        self.served(relative)
+        return data
 
     def served(self, relative):
         if relative in self.files:
@@ -165,6 +187,10 @@ class LiveReload:
         if self.monitors.get(relative) is not monitor:
             return
         events = self.gio.FileMonitorEvent
+        if event == events.DELETED:
+            # Leave the current content in place until the replacement arrives.
+            self.warn("Waiting for a local file to return")
+            return
         if event not in (events.CHANGED, events.CHANGES_DONE_HINT, events.CREATED):
             return
         # Editors may replace a file atomically or save several assets together.
@@ -176,6 +202,98 @@ class LiveReload:
         self.pending = None
         self.reload_page()
         return False
+
+
+class PageFind:
+    """Keep the query in native controls, scoped to one local document."""
+
+    LIMIT = 1000
+
+    def __init__(self, view, add_button, gtk, flags):
+        self.view = view
+        self.finder = view.get_find_controller()
+        self.options = flags.CASE_INSENSITIVE | flags.WRAP_AROUND
+        self.backwards = flags.BACKWARDS
+        self.active = self.last_query = ""
+        self.bar = gtk.SearchBar(show_close_button=True)
+        row = gtk.Box(spacing=6)
+        self.bar.add(row)
+        self.entry = gtk.SearchEntry(placeholder_text="Find in page", max_length=1024)
+        self.entry.get_accessible().set_name("Find in page")
+        self.bar.connect_entry(self.entry)
+        row.add(self.entry)
+        self.matches = gtk.Label(width_chars=14)
+        row.add(self.matches)
+        add_button("go-up-symbolic", "Previous match (Shift+F3)", lambda _: self.find(back=True), row=row)
+        add_button("go-down-symbolic", "Next match (F3)", lambda _: self.find(), row=row)
+        self.bar.connect("notify::search-mode-enabled", self.mode_changed)
+        self.entry.connect("changed", self.changed)
+        self.entry.connect("search-changed", lambda _: self.find(step=False))
+        self.entry.connect("activate", lambda _: self.find())
+        self.entry.connect("next-match", lambda _: self.find())
+        self.entry.connect("previous-match", lambda _: self.find(back=True))
+        for signal in ("found-text", "failed-to-find-text", "counted-matches"):
+            self.finder.connect(signal, self.found)
+
+    def reset(self, forget=False):
+        if self.active:
+            self.finder.search_finish()
+        self.active = ""
+        self.matches.set_text("")
+        if forget:
+            self.last_query = ""
+            self.bar.set_search_mode(False)
+
+    def open(self, *_):
+        if not self.bar.get_search_mode():
+            self.bar.set_search_mode(True)
+            self.entry.set_text(self.last_query)
+        self.entry.grab_focus()
+        self.entry.select_region(0, -1)
+
+    def mode_changed(self, *_):
+        if not self.bar.get_search_mode():
+            self.view.grab_focus()
+
+    def changed(self, entry):
+        self.reset()
+        # GtkSearchBar clears its entry on close. Retain the term for F3.
+        if self.bar.get_search_mode():
+            self.last_query = entry.get_text()
+
+    def find(self, back=False, step=True):
+        if not self.bar.get_search_mode():
+            if not step:
+                return
+            self.open()
+        text = self.entry.get_text()
+        if not text or self.view.is_loading():
+            return
+        if text != self.active:
+            self.active = text
+            flags = self.options | self.backwards if back else self.options
+            self.finder.search(text, flags, self.LIMIT)
+        elif step:
+            (self.finder.search_previous if back else self.finder.search_next)()
+
+    def recount(self):
+        # Recount without jumping away from the restored reading position.
+        # F3 resumes navigation in the new document.
+        if self.entry.get_text():
+            self.finder.count_matches(self.entry.get_text(), self.options, self.LIMIT)
+
+    def found(self, controller, count=0):
+        # WebKit reports a single hit on subsequent next/previous steps.
+        text = self.entry.get_text()
+        if not text or controller.get_search_text() != text or self.matches.get_text():
+            return
+        if count > self.LIMIT:
+            label = f"{self.LIMIT}+ matches"
+        elif count > 1:
+            label = f"{count} matches"
+        else:
+            label = "1 match" if count else "No matches"
+        self.matches.set_text(label)
 
 
 def browser(path):
@@ -223,7 +341,6 @@ def preview(path):
         settings.set_enable_webrtc(False)
     settings.set_allow_file_access_from_file_urls(False)
     settings.set_allow_universal_access_from_file_urls(False)
-    window.add(view)
     revision = 0
     saved = None
 
@@ -231,7 +348,8 @@ def preview(path):
         nonlocal revision
         revision += 1
         token, page = revision, view.get_uri()
-        if (view.is_loading() or not hasattr(view, "evaluate_javascript")
+        # Do not replace a saved reading position with the 404 page's origin.
+        if (saved or view.is_loading() or not hasattr(view, "evaluate_javascript")
                 or not hasattr(view, "call_async_javascript_function")):
             view.reload_bypass_cache()
             return
@@ -255,13 +373,10 @@ def preview(path):
     def serve(request):
         try:
             relative, mime = local_asset(request.get_uri(), path.name)
-            data = read_asset(root, relative)
-            live.served(relative)
+            data = live.read(relative)
             status = 200
         except (ValueError, KeyError, OSError):
             status, mime, data = 404, "text/plain", b"Local resource unavailable"
-            if request.get_uri() == uri:
-                header.set_subtitle("Cannot read page — try the system browser")
         stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
         response = WebKit2.URISchemeResponse.new(stream, len(data))
         response.set_status(status, None)
@@ -293,12 +408,15 @@ def preview(path):
             except GLib.Error:
                 header.set_subtitle("Could not launch the system browser")
 
-    def add_button(icon, label, callback, end=False):
+    def add_button(icon, label, callback, end=False, row=None):
         button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
         button.set_tooltip_text(label)
         button.get_accessible().set_name(label)
         button.connect("clicked", callback)
-        (header.pack_end if end else header.pack_start)(button)
+        if row is not None:
+            row.add(button)
+        else:
+            (header.pack_end if end else header.pack_start)(button)
         return button
 
     back = add_button("go-previous-symbolic", "Back (Alt+Left)", lambda _: view.go_back())
@@ -322,6 +440,13 @@ def preview(path):
     external.set_label("Open in browser")
     external.set_always_show_image(True)
 
+    search = PageFind(view, add_button, Gtk, WebKit2.FindOptions)
+    add_button("edit-find-symbolic", "Find in page (Ctrl+F)", search.open)
+    layout = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    window.add(layout)
+    layout.pack_start(search.bar, False, False, 0)
+    layout.pack_start(view, True, True, 0)
+
     def update_history(*_):
         back.set_sensitive(view.can_go_back())
         forward.set_sensitive(view.can_go_forward())
@@ -332,7 +457,9 @@ def preview(path):
             revision += 1
             if saved and saved[0] != view.get_uri():
                 saved = None
-            live.reset()
+            previous_page = live.page
+            live.reset(view.get_uri())
+            search.reset(forget=live.page != previous_page)
             header.set_subtitle("Local web preview")
         elif event == WebKit2.LoadEvent.COMMITTED:
             try:
@@ -340,7 +467,17 @@ def preview(path):
                 header.set_title(str(current))
             except (ValueError, KeyError):
                 header.set_title(path.name)
-        elif event == WebKit2.LoadEvent.FINISHED and saved:
+        elif event == WebKit2.LoadEvent.FINISHED:
+            resource = view.get_main_resource()
+            response = resource and resource.get_response()
+            if response and response.get_status_code() == 404:
+                # Keep the last good position until this document is restored.
+                if not live.monitors:
+                    header.set_subtitle("Cannot read page — save it and reload")
+                return
+            search.recount()
+            if not saved:
+                return
             page, position = saved
             saved = None
             if live.enabled and view.get_uri() == page:
@@ -350,7 +487,12 @@ def preview(path):
 
     def key(_window, event):
         if event.keyval == Gdk.KEY_Escape:
-            window.destroy()
+            if search.bar.get_search_mode():
+                search.bar.set_search_mode(False)
+            else:
+                window.destroy()
+        elif event.keyval == Gdk.KEY_F3:
+            search.find(back=bool(event.state & Gdk.ModifierType.SHIFT_MASK))
         elif event.keyval == Gdk.KEY_F5:
             view.reload_bypass_cache()
         elif event.state & Gdk.ModifierType.MOD1_MASK and event.keyval == Gdk.KEY_Left:
@@ -361,7 +503,9 @@ def preview(path):
                 view.go_forward()
         elif event.state & Gdk.ModifierType.CONTROL_MASK:
             k = Gdk.keyval_to_lower(event.keyval)
-            if k == Gdk.KEY_w:
+            if k == Gdk.KEY_f:
+                search.open()
+            elif k == Gdk.KEY_w:
                 window.destroy()
             elif k == Gdk.KEY_r and event.state & Gdk.ModifierType.SHIFT_MASK:
                 toggle.set_active(not toggle.get_active())

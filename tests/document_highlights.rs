@@ -1,7 +1,10 @@
-//! Run the GTK test on a private display with cargo test --test document_highlights -- --include-ignored.
+//! Run GTK checks with xvfb-run -a cargo test --test document_highlights -- --ignored --skip search_benchmark.
+//! Run make benchmark-search separately to isolate the peak RSS measurement.
 #[path = "../src/block_view/document_highlights.rs"]
 mod document_highlights;
-use document_highlights::{clear, paint};
+#[path = "common/search_benchmark.rs"]
+mod search_benchmark;
+use document_highlights::{clear, paint, DocumentMatches};
 use gtk::prelude::*;
 use gtk4 as gtk;
 
@@ -12,10 +15,9 @@ fn drain() {
     }
 }
 
-#[test]
+#[gtk::test]
 #[ignore = "requires a private GTK display"]
 fn interrupted_paint_never_overwrites_a_new_query_or_replacement_document() {
-    gtk::init().unwrap();
     let view = gtk::TextView::new();
     let buffer = view.buffer();
     let text = "🙂错 错\r\n".repeat(400);
@@ -95,4 +97,89 @@ fn interrupted_paint_never_overwrites_a_new_query_or_replacement_document() {
     drain();
     assert!(weak.upgrade().is_none());
     assert!(tag().is_none());
+}
+
+#[gtk::test]
+#[ignore = "requires a private GTK display"]
+fn indexed_selection_tracks_the_scanned_buffer() {
+    let view = gtk::TextView::new();
+    let scroll = gtk::ScrolledWindow::builder().child(&view).build();
+    let window = gtk::Window::builder()
+        .default_width(320)
+        .default_height(240)
+        .child(&scroll)
+        .build();
+    let buffer = view.buffer();
+    let text = "a界🙂 界界\r\n".repeat(400);
+    let hits = || {
+        text.match_indices(['界', '🙂'])
+            .map(|(i, c)| i..i + c.len())
+            .collect()
+    };
+    buffer.set_text(&text);
+    window.present();
+    drain();
+    assert!(view.is_realized());
+    let primary = view.primary_clipboard();
+    primary.set_text("keep primary");
+    let original = primary.content();
+    assert!(original.is_some());
+
+    // A stale scan, malformed UTF-8 offset or zero-width range cannot lead
+    // to a partially indexed document with shifted navigation ordinals.
+    assert!(DocumentMatches::install(&view, "different", hits()).is_none());
+    assert!(DocumentMatches::install(&view, &text, vec![1..4, 4..6, 9..12]).is_none());
+    assert!(DocumentMatches::install(&view, &text, vec![1..4, 4..4, 9..12]).is_none());
+    let index = DocumentMatches::install(&view, &text, hits()).unwrap();
+    for (ordinal, start) in [(0, 1), (1, 2), (1599, 399 * 8 + 5), (2, 4), (0, 1)] {
+        assert!(index.select(&view, ordinal));
+        let (a, b) = buffer.selection_bounds().unwrap();
+        assert_eq!((a.offset(), b.offset()), (start, start + 1));
+        assert_eq!(buffer.cursor_position(), start + 1);
+        assert_eq!(primary.content(), original);
+    }
+    assert!(!index.select(&view, 1600));
+    drain();
+    assert!(
+        index.select(&view, 1),
+        "applying tags must preserve offsets"
+    );
+
+    // Navigate to the bottom from the first row. The inner scroller must
+    // expose the selected match without a second scroll from the caller.
+    assert!(index.select(&view, 1599));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let (start, _) = buffer.selection_bounds().unwrap();
+    while view
+        .visible_rect()
+        .intersect(&view.iter_location(&start))
+        .is_none()
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "selected row stayed offscreen"
+        );
+        drain();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    buffer.set_text(&text.replace('界', "新"));
+    assert!(!index.select(&view, 1));
+    assert!(!buffer.has_selection());
+    buffer.set_text(&text);
+    assert!(!index.select(&view, 1), "an old index must stay retired");
+    let index = DocumentMatches::install(&view, &text, hits()).unwrap();
+    let replacement = gtk::TextBuffer::default();
+    replacement.set_text(&text);
+    view.set_buffer(Some(&replacement));
+    assert!(!index.select(&view, 2));
+    assert!(!replacement.has_selection());
+    replacement.select_range(&replacement.start_iter(), &replacement.end_iter());
+    index.clear();
+    assert!(
+        replacement.has_selection(),
+        "cleanup cannot touch replacement text"
+    );
+    drain();
+    window.close();
 }

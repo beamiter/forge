@@ -196,6 +196,27 @@ copy/search and record identity. All Chat CSS is scoped to the selected pane.
 No shared configuration reload can restyle a live Block or managed-remote pane.
 
 
+## Find and Quick Select
+
+Incremental Find stores one pair of GTK character offsets per completed-document
+hit within the existing pane-wide 10,000-match budget. Adjacent highlights can
+share a tag range while navigation keeps the individual offsets. The index is
+bound to the original text buffer. A change signal or replacement invalidates
+selection, even when the new text has the same length. Each index disconnects
+its signal handler on drop.
+
+Quick Select parses locations against the lowercased search key and caches
+parent directory components only when a directory filter needs them. Clipboard
+output always uses the original snapshot value. Directory and column filters
+share the existing validation path for both single and batch copying.
+
+The isolated WebKitGTK preview uses the native find controller for page
+search. Terms stay in the viewer and are cleared on navigation. On reload,
+Live may retain file names from the preceding load of the same page. Only
+previously served, requested-again files can recover from a missing file
+error, within the existing monitor limit. All reads still pass through
+the same descriptor-based local asset checks.
+
 ## Exact retained-text search preview
 
 The Find bar's Preview action captures `RenderBackend::records()` through
