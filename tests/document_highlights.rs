@@ -1,10 +1,9 @@
 //! Run GTK checks with xvfb-run -a cargo test --test document_highlights -- --ignored --skip search_benchmark.
 //! Run make benchmark-search separately to isolate the peak RSS measurement.
-#[path = "../src/block_view/document_highlights.rs"]
-mod document_highlights;
+use jterm_gtk_view::document_find as document_highlights;
 #[path = "common/search_benchmark.rs"]
 mod search_benchmark;
-use document_highlights::{clear, paint, DocumentMatches};
+use document_highlights::{clear, paint, DocumentCursor, DocumentMatches};
 use gtk::prelude::*;
 use gtk4 as gtk;
 
@@ -130,24 +129,25 @@ fn indexed_selection_tracks_the_scanned_buffer() {
     assert!(DocumentMatches::install(&view, "different", hits()).is_none());
     assert!(DocumentMatches::install(&view, &text, vec![1..4, 4..6, 9..12]).is_none());
     assert!(DocumentMatches::install(&view, &text, vec![1..4, 4..4, 9..12]).is_none());
+    let cursor = DocumentCursor::default();
     let index = DocumentMatches::install(&view, &text, hits()).unwrap();
     for (ordinal, start) in [(0, 1), (1, 2), (1599, 399 * 8 + 5), (2, 4), (0, 1)] {
-        assert!(index.select(&view, ordinal));
+        assert!(index.select(&view, ordinal, &cursor));
         let (a, b) = buffer.selection_bounds().unwrap();
         assert_eq!((a.offset(), b.offset()), (start, start + 1));
         assert_eq!(buffer.cursor_position(), start + 1);
         assert_eq!(primary.content(), original);
     }
-    assert!(!index.select(&view, 1600));
+    assert!(!index.select(&view, 1600, &cursor));
     drain();
     assert!(
-        index.select(&view, 1),
+        index.select(&view, 1, &cursor),
         "applying tags must preserve offsets"
     );
 
     // Navigate to the bottom from the first row. The inner scroller must
     // expose the selected match without a second scroll from the caller.
-    assert!(index.select(&view, 1599));
+    assert!(index.select(&view, 1599, &cursor));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let (start, _) = buffer.selection_bounds().unwrap();
     while view
@@ -164,15 +164,18 @@ fn indexed_selection_tracks_the_scanned_buffer() {
     }
 
     buffer.set_text(&text.replace('界', "新"));
-    assert!(!index.select(&view, 1));
+    assert!(!index.select(&view, 1, &cursor));
     assert!(!buffer.has_selection());
     buffer.set_text(&text);
-    assert!(!index.select(&view, 1), "an old index must stay retired");
+    assert!(
+        !index.select(&view, 1, &cursor),
+        "an old index must stay retired"
+    );
     let index = DocumentMatches::install(&view, &text, hits()).unwrap();
     let replacement = gtk::TextBuffer::default();
     replacement.set_text(&text);
     view.set_buffer(Some(&replacement));
-    assert!(!index.select(&view, 2));
+    assert!(!index.select(&view, 2, &cursor));
     assert!(!replacement.has_selection());
     replacement.select_range(&replacement.start_iter(), &replacement.end_iter());
     index.clear();

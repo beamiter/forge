@@ -6,6 +6,8 @@
 
 use gtk4::glib;
 use gtk4::prelude::*;
+#[cfg(forge_shared_terminal)]
+use jterm_gtk_view::document_find::{self, DocumentCursor, DocumentMatches};
 #[cfg(any(test, forge_legacy_renderer))]
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -403,7 +405,9 @@ pub(crate) struct FindState {
     /// Indexed by the same surface number as the compressed cursor. Only
     /// completed text documents need offsets, at most FIND_MATCH_LIMIT total.
     #[cfg(forge_shared_terminal)]
-    document_matches: Vec<Option<Rc<super::document_highlights::DocumentMatches>>>,
+    document_matches: Vec<Option<Rc<DocumentMatches>>>,
+    #[cfg(forge_shared_terminal)]
+    document_cursor: DocumentCursor,
     #[cfg(forge_shared_terminal)]
     command_pattern: Option<regex::Regex>,
     #[cfg(forge_shared_terminal)]
@@ -2161,16 +2165,14 @@ impl TermView {
         let indexed = pending_highlights
             .into_iter()
             .all(|(index, document, text, spans)| {
-                let Some(matches) =
-                    super::document_highlights::DocumentMatches::install(&document, &text, spans)
-                else {
+                let Some(matches) = DocumentMatches::install(&document, &text, spans) else {
                     return false;
                 };
                 if matches.is_current() {
                     let buffer = document.buffer();
                     buffer.place_cursor(&buffer.start_iter());
                 }
-                document_matches[index] = Some(Rc::new(matches));
+                document_matches[index] = Some(matches);
                 true
             });
         let capped = match_limited || scan_limited;
@@ -2773,6 +2775,10 @@ impl TermView {
             (surface.clone(), state.query.clone(), state.cursor)
         };
         #[cfg(forge_shared_terminal)]
+        let document_cursor = self.find_state.borrow().document_cursor.clone();
+        #[cfg(forge_shared_terminal)]
+        document_cursor.clear();
+        #[cfg(forge_shared_terminal)]
         {
             let shared = self.find_state.borrow().shared.clone();
             if let Some(find) = shared {
@@ -2849,7 +2855,9 @@ impl TermView {
                 let Some(matches) = matches else {
                     return FindFocusResult::Invalidated;
                 };
-                if occurrence >= surface.count || !matches.select(command, occurrence) {
+                if occurrence >= surface.count
+                    || !matches.select(command, occurrence, &document_cursor)
+                {
                     return FindFocusResult::Invalidated;
                 }
                 let mut state = self.find_state.borrow_mut();
@@ -3397,12 +3405,12 @@ impl TermView {
             let Some(hit) = hit else {
                 return false;
             };
+            let cursor = self.find_state.borrow().document_cursor.clone();
             if expression.check_numeric_budget().is_err()
-                || !jterm_gtk_view::select_finished_text_bytes(command, hit.selected)
+                || !cursor.jump(command, &text, hit.selected, hit.highlights)
             {
                 return false;
             }
-            super::document_highlights::paint(command, hit.highlights);
             let mut state = self.find_state.borrow_mut();
             if !state.highlighted_commands.contains(command) {
                 state.highlighted_commands.push(command.clone());
@@ -3541,7 +3549,7 @@ pub(super) fn clear_find_state(
     }
     #[cfg(forge_shared_terminal)]
     for command in state.highlighted_commands {
-        super::document_highlights::clear(&command);
+        document_find::clear(&command);
         super::TerminalTextSurface::Document(command).clear_selection();
     }
     #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]

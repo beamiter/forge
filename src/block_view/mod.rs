@@ -61,8 +61,6 @@ pub(crate) use codex_ide_ui::choose_project as open_codex_ide;
 mod command_row;
 mod cross_block_matches;
 mod cross_selection;
-#[cfg(forge_shared_terminal)]
-mod document_highlights;
 mod text_surface;
 use text_surface::TerminalTextSurface;
 mod css;

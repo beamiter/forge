@@ -1,5 +1,5 @@
 //! Opt-in mapped GTK benchmark. Run in its own process for meaningful VmHWM.
-use super::document_highlights::DocumentMatches;
+use super::document_highlights::{DocumentCursor, DocumentMatches};
 use gtk::{glib, prelude::*};
 use gtk4 as gtk;
 use std::{
@@ -57,6 +57,7 @@ fn mapped_find_navigation() {
         .collect();
     window.present();
     pump_until(|| view.is_mapped() && view.height() > 0);
+    let cursor = DocumentCursor::default();
     let index = DocumentMatches::install(&view, &text, ranges).expect("index the fixture");
     // Painting proceeds from the end in idle slices. Wait for the first hit
     // before timing navigation, so initial scans and painting are excluded.
@@ -91,7 +92,7 @@ fn mapped_find_navigation() {
         let hit = if i % 2 == 0 { i / 2 } else { 9999 - i / 2 };
         painted.set(None);
         let start = Instant::now();
-        assert!(index.select(&view, hit));
+        assert!(index.select(&view, hit, &cursor));
         let selected = start.elapsed();
         let (location, _) = buffer.selection_bounds().unwrap();
         assert_eq!(location.line() as usize, hit);
