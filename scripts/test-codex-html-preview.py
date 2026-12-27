@@ -191,13 +191,86 @@ class HtmlPreview(unittest.TestCase):
             live.read(name)
         self.assertFalse(live.monitors)
 
+    def page_search(self, match_case=False):
+        view, gtk = Mock(), Mock()
+        view.is_loading.return_value = False
+        flags = Mock(CASE_INSENSITIVE=1, WRAP_AROUND=2, BACKWARDS=4)
+        search = viewer.PageFind(view, Mock(), gtk, flags)
+        search.matches.get_text.return_value = ""
+        search.case.get_active.return_value = match_case
+        search.bar.get_search_mode.return_value = True
+        return search
+
+    def test_find_coalesces_requests_and_ignores_stale_counts(self):
+        search = self.page_search()
+        finder, entry, flags = search.finder, search.entry, search.flags
+        handlers = dict(call.args for call in entry.connect.call_args_list)
+
+        for text in ("a", "ab", "abc"):
+            entry.get_text.return_value = text
+            handlers["changed"](entry)
+            handlers["search-changed"](entry)
+        finder.count_matches.assert_called_once_with("a", flags.CASE_INSENSITIVE | flags.WRAP_AROUND, search.LIMIT)
+        search.case.get_active.return_value = True
+        search.case_changed()
+        search.counted(finder, 99)
+        search.matches.set_text.assert_called_with("")
+        self.assertEqual(finder.count_matches.call_count, 2)
+        finder.count_matches.assert_called_with("abc", flags.WRAP_AROUND, search.LIMIT)
+
+        # Even the same query on a new document needs a fresh count. A
+        # delayed entry notification must leave the restored scroll alone.
+        search.reset()
+        search.loaded()
+        finder.search.reset_mock()
+        handlers["search-changed"](entry)
+        finder.search.assert_not_called()
+        search.counted(finder, 55)
+        search.matches.set_text.assert_called_with("")
+        self.assertEqual(finder.count_matches.call_count, 3)
+        search.counted(finder, search.LIMIT + 1)
+        search.matches.set_text.assert_called_with("1000+ matches")
+
+    def test_find_recovers_if_f3_is_pressed_while_webkit_is_stopped(self):
+        search = self.page_search(match_case=True)
+        search.entry.get_text.return_value = "first"
+        search.recount()
+        search.process_stopped()
+        search.entry.get_text.return_value = "second"
+        search.changed(search.entry)
+        search.find()
+        search.finder.search.assert_not_called()
+        self.assertEqual(search.finder.count_matches.call_count, 1)
+        search.reset()
+        search.loaded()
+        search.finder.count_matches.assert_called_with("second", search.flags.WRAP_AROUND, search.LIMIT)
+        search.counted(search.finder, 1)
+        search.matches.set_text.assert_called_with("1 match")
+
+    def test_find_keeps_committed_text_when_input_method_is_cancelled(self):
+        search = self.page_search(match_case=True)
+        finder, entry = search.finder, search.entry
+        entry.get_text.return_value = "章"
+        handlers = dict(call.args for call in entry.connect.call_args_list)
+        handlers["changed"](entry)
+        handlers["preedit-changed"](entry, "jie")
+        handlers["activate"](entry)
+        finder.search.assert_not_called()
+        handlers["search-changed"](entry)
+        finder.search.assert_called_once_with("章", search.flags.WRAP_AROUND, search.LIMIT)
+        handlers["activate"](entry)
+        finder.search_next.assert_not_called()
+        handlers["preedit-changed"](entry, "")
+        handlers["activate"](entry)
+        finder.search_next.assert_called_once_with()
+
     @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
     def test_find_shortcuts_focus_navigation_and_live_recount(self):
         from gi.repository import GLib
 
         source = (
-            '<!doctype html><title>top</title><body>章节 A'
-            '<div style="height:3000px"></div>章节 b'
+            '<!doctype html><title>top</title><body>章节 A Sample'
+            '<div style="height:3000px"></div>章节 b sample'
             '<script>addEventListener("scroll", () => document.title = scrollY > 500 ? "end" : "top")</script>'
         )
         self.page.write_text(source)
@@ -205,10 +278,10 @@ class HtmlPreview(unittest.TestCase):
         deadline = time.monotonic() + 20
         errors = []
         stage = 0
-        status = None
+        status = case = None
 
         def check_page():
-            nonlocal stage, status
+            nonlocal stage, status, case
             from gi.repository import Gdk, Gtk, WebKit2
 
             for window, view in preview_windows(Gtk, WebKit2):
@@ -225,7 +298,9 @@ class HtmlPreview(unittest.TestCase):
                         key(Gdk.KEY_f, Gdk.ModifierType.CONTROL_MASK)
                         entry = window.get_focus()
                         self.assertIsInstance(entry, Gtk.SearchEntry)
-                        status = next(w for w in entry.get_parent().get_children() if isinstance(w, Gtk.Label))
+                        row = entry.get_parent().get_children()
+                        status = next(w for w in row if isinstance(w, Gtk.Label))
+                        case = next(w for w in row if isinstance(w, Gtk.ToggleButton))
                         entry.set_text("absent")
                     elif stage == 1 and count == "No matches":
                         window.get_focus().set_text("章节")
@@ -243,11 +318,27 @@ class HtmlPreview(unittest.TestCase):
                         self.assertIs(window.get_focus(), view)
                         key(Gdk.KEY_F3)
                         self.assertEqual(window.get_focus().get_text(), "章节")
-                    elif stage == 7 and count == "3 matches":
+                    elif stage == 7 and title == "top" and count == "3 matches":
+                        key(Gdk.KEY_Return, Gdk.ModifierType.SHIFT_MASK)
+                    elif stage == 8 and title == "end":
+                        # Change terms before WebKit can deliver the first reply.
+                        entry = window.get_focus()
+                        entry.set_text("absent")
+                        key(Gdk.KEY_F3)
+                        entry.set_text("sample")
+                        key(Gdk.KEY_F3)
+                    elif stage == 9 and count == "2 matches":
+                        case.set_active(True)
+                    elif stage == 10 and count == "1 match":
+                        key(Gdk.KEY_Escape)
+                        key(Gdk.KEY_F3)
+                        self.assertTrue(case.get_active())
+                    elif stage == 11 and count == "1 match":
                         view.load_uri(viewer.ORIGIN + "next.html")
-                    elif stage == 8 and title == "next":
+                    elif stage == 12 and title == "next":
                         key(Gdk.KEY_f, Gdk.ModifierType.CONTROL_MASK)
                         self.assertEqual(window.get_focus().get_text(), "")
+                        self.assertFalse(case.get_active())
                         key(Gdk.KEY_Escape)
                         key(Gdk.KEY_Escape)
                         return False
@@ -264,7 +355,7 @@ class HtmlPreview(unittest.TestCase):
         self.assertTrue(viewer.preview(self.page))
         if errors:
             raise errors[0]
-        self.assertEqual(stage, 8)
+        self.assertEqual(stage, 12)
 
     @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
     def test_live_recovers_after_reloading_without_a_stylesheet_or_page(self):

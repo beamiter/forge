@@ -212,8 +212,11 @@ class PageFind:
     def __init__(self, view, add_button, gtk, flags):
         self.view = view
         self.finder = view.get_find_controller()
-        self.options = flags.CASE_INSENSITIVE | flags.WRAP_AROUND
-        self.backwards = flags.BACKWARDS
+        self.flags = flags
+        self.revision = 0
+        self.counting = None
+        self.available = True
+        self.recount_pending = self.pending_edit = self.composing = False
         self.active = self.last_query = ""
         self.bar = gtk.SearchBar(show_close_button=True)
         row = gtk.Box(spacing=6)
@@ -222,20 +225,50 @@ class PageFind:
         self.entry.get_accessible().set_name("Find in page")
         self.bar.connect_entry(self.entry)
         row.add(self.entry)
+        self.case = gtk.ToggleButton(label="Aa", focus_on_click=False)
+        self.case.set_tooltip_text("Match case")
+        self.case.get_accessible().set_name("Match case")
+        self.case.connect("toggled", self.case_changed)
+        row.add(self.case)
         self.matches = gtk.Label(width_chars=14)
         row.add(self.matches)
-        add_button("go-up-symbolic", "Previous match (Shift+F3)", lambda _: self.find(back=True), row=row)
-        add_button("go-down-symbolic", "Next match (F3)", lambda _: self.find(), row=row)
+        add_button("go-up-symbolic", "Previous match (Shift+F3 or Shift+Enter)", lambda _: self.find(back=True), row=row)
+        add_button("go-down-symbolic", "Next match (F3 or Enter)", lambda _: self.find(), row=row)
         self.bar.connect("notify::search-mode-enabled", self.mode_changed)
         self.entry.connect("changed", self.changed)
-        self.entry.connect("search-changed", lambda _: self.find(step=False))
+        self.entry.connect("preedit-changed", self.preedit)
+        self.entry.connect("search-changed", lambda _: self.pending_edit and self.find(step=False))
         self.entry.connect("activate", lambda _: self.find())
         self.entry.connect("next-match", lambda _: self.find())
         self.entry.connect("previous-match", lambda _: self.find(back=True))
-        for signal in ("found-text", "failed-to-find-text", "counted-matches"):
-            self.finder.connect(signal, self.found)
+        self.finder.connect("counted-matches", self.counted)
+        view.connect("web-process-terminated", self.process_stopped)
+
+    def options(self):
+        flags = self.flags.WRAP_AROUND
+        return flags if self.case.get_active() else flags | self.flags.CASE_INSENSITIVE
+
+    def case_changed(self, *_):
+        self.reset()
+        self.find(step=False)
+
+    def preedit(self, _entry, text):
+        self.composing = bool(text)
+
+    def process_stopped(self, *_):
+        # WebKit will not reply to outstanding counts or new F3 requests
+        # until a fresh document has loaded.
+        self.available = False
+        self.counting = None
+        self.reset()
+
+    def loaded(self):
+        self.available = True
+        self.recount()
 
     def reset(self, forget=False):
+        self.revision += 1
+        self.recount_pending = self.pending_edit = False
         if self.active:
             self.finder.search_finish()
         self.active = ""
@@ -243,6 +276,7 @@ class PageFind:
         if forget:
             self.last_query = ""
             self.bar.set_search_mode(False)
+            self.case.set_active(False)
 
     def open(self, *_):
         if not self.bar.get_search_mode():
@@ -253,6 +287,7 @@ class PageFind:
 
     def mode_changed(self, *_):
         if not self.bar.get_search_mode():
+            self.composing = False
             self.view.grab_focus()
 
     def changed(self, entry):
@@ -260,6 +295,7 @@ class PageFind:
         # GtkSearchBar clears its entry on close. Retain the term for F3.
         if self.bar.get_search_mode():
             self.last_query = entry.get_text()
+            self.pending_edit = True
 
     def find(self, back=False, step=True):
         if not self.bar.get_search_mode():
@@ -267,25 +303,42 @@ class PageFind:
                 return
             self.open()
         text = self.entry.get_text()
-        if not text or self.view.is_loading():
+        # The delayed edit signal still refers to committed text, even if
+        # the next IME candidate is already being composed.
+        if not text or not self.available or self.view.is_loading() or (step and self.composing):
             return
+        self.pending_edit = False
         if text != self.active:
             self.active = text
-            flags = self.options | self.backwards if back else self.options
-            self.finder.search(text, flags, self.LIMIT)
+            if not self.matches.get_text():
+                self.recount()
+            flags = self.options()
+            self.finder.search(text, flags | self.flags.BACKWARDS if back else flags, self.LIMIT)
         elif step:
             (self.finder.search_previous if back else self.finder.search_next)()
 
     def recount(self):
-        # Recount without jumping away from the restored reading position.
-        # F3 resumes navigation in the new document.
-        if self.entry.get_text():
-            self.finder.count_matches(self.entry.get_text(), self.options, self.LIMIT)
-
-    def found(self, controller, count=0):
-        # WebKit reports a single hit on subsequent next/previous steps.
+        # Live reload should count without moving to the first hit. Suppress
+        # delayed GtkSearchEntry notifications from the previous document.
+        self.pending_edit = False
         text = self.entry.get_text()
-        if not text or controller.get_search_text() != text or self.matches.get_text():
+        if not text or not self.available or not self.bar.get_search_mode() or self.view.is_loading():
+            return
+        # WebKit replies carry no query id. get_search_text() reports the
+        # newest request, even for old results. Allow one outstanding count
+        # and collapse subsequent requests to the most recent revision.
+        if self.counting is not None:
+            self.recount_pending = self.counting != self.revision
+            return
+        self.counting = self.revision
+        self.finder.count_matches(text, self.options(), self.LIMIT)
+
+    def counted(self, _controller, count):
+        revision, self.counting = self.counting, None
+        if revision != self.revision:
+            if self.recount_pending:
+                self.recount_pending = False
+                self.recount()
             return
         if count > self.LIMIT:
             label = f"{self.LIMIT}+ matches"
@@ -475,7 +528,7 @@ def preview(path):
                 if not live.monitors:
                     header.set_subtitle("Cannot read page — save it and reload")
                 return
-            search.recount()
+            search.loaded()
             if not saved:
                 return
             page, position = saved
@@ -485,7 +538,14 @@ def preview(path):
                 args = GLib.Variant("a{sv}", {"position": GLib.Variant("s", position)})
                 view.call_async_javascript_function(RESTORE, -1, args, WORLD, None, None, None)
 
-    def key(_window, event):
+    def key(window, event):
+        if window.get_focus() is search.entry:
+            if search.composing:
+                return False
+            # GtkSearchEntry activates on Return alone. Leave it to the IME.
+            if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and event.state & Gdk.ModifierType.SHIFT_MASK:
+                search.find(back=True)
+                return True
         if event.keyval == Gdk.KEY_Escape:
             if search.bar.get_search_mode():
                 search.bar.set_search_mode(False)
