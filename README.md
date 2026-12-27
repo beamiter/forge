@@ -446,7 +446,8 @@ forge --safe-mode
 
 在 Forge 中按 `Ctrl+Shift+P`，搜索“已保存窗口”或 `Saved windows`。按保存时间或编号选择快照，
 点击 **Inspect** 检查标签、窗格和对话状态。有多个标签时，可在 **Start on** 中指定打开后先显示哪个标签。
-如果快照中有分屏，切换 **Start on** 时可预览所选标签的窗格排列。示意图保留分屏方向和嵌套关系，尺寸按窗格数分配。
+如果快照中有分屏，展开 **Start on** 即可对比各标签的分屏缩略图。选中一项后，左侧预览随之更新。
+示意图保留分屏方向和嵌套关系，尺寸按窗格数分配。
 标题栏的 **Copy window ID** 可复制完整编号。刷新会保留仍然可用的编号，并要求重新检查。
 点击 **Open in New Window** 在独立窗口恢复。其他标签和当前工作区都会保留。
 
@@ -464,6 +465,7 @@ forge --help
 forge --list-windows --json # 按保存时间列出可选择的窗口快照
 forge --list-windows --ids  # 仅输出编号，每行一个，最近保存的排在前面
 forge --inspect-window ID --json # 用上一步的编号只读检查一个窗口
+forge --inspect-window ID --json --layouts # 额外返回每个标签的匿名分屏结构
 forge --doctor --json       # 同时报告 ready / active 会话快照数量
 forge --check-config --json
 forge --config-path
