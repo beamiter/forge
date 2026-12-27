@@ -2504,14 +2504,16 @@ fn cross_block_search_status_for_query(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CrossBlockHighlightPlan {
     NativeHighlightAttempt,
-    NavigatedWithoutHighlight,
+    /// Unified tries a verified source hit during navigation. Do not select
+    /// another occurrence on an unrelated native surface.
+    HandledByNavigation,
     Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CrossBlockHighlightOutcome {
     Highlighted,
-    NavigatedWithoutHighlight,
+    HandledByNavigation,
     Unavailable,
 }
 
@@ -2535,7 +2537,7 @@ fn cross_block_highlight_plan(
             CrossBlockHighlightPlan::NativeHighlightAttempt
         }
         crate::block_view::CrossBlockRecordKind::MetadataRecord => {
-            CrossBlockHighlightPlan::NavigatedWithoutHighlight
+            CrossBlockHighlightPlan::HandledByNavigation
         }
         crate::block_view::CrossBlockRecordKind::Missing => CrossBlockHighlightPlan::Unavailable,
     }
@@ -2554,8 +2556,8 @@ fn cross_block_try_highlight(
         CrossBlockHighlightPlan::NativeHighlightAttempt if highlight() => {
             CrossBlockHighlightOutcome::Highlighted
         }
-        CrossBlockHighlightPlan::NavigatedWithoutHighlight => {
-            CrossBlockHighlightOutcome::NavigatedWithoutHighlight
+        CrossBlockHighlightPlan::HandledByNavigation => {
+            CrossBlockHighlightOutcome::HandledByNavigation
         }
         _ => CrossBlockHighlightOutcome::Unavailable,
     }
@@ -3969,7 +3971,7 @@ impl UiState {
                     (!pattern.is_empty()).then_some(&hit),
                     &status_label,
                     &filter_entry,
-                    || term_view.navigate_to_record_id(hit.block_id, hit.is_output),
+                    || term_view.navigate_to_search_hit(&hit, &pattern, options),
                     || {
                         term_view.focus_match_in_block(
                             hit.block_id,
@@ -7694,7 +7696,7 @@ mod tests {
             .next()
             .unwrap();
         assert!(jump.contains("let term_view = term_view.clone();"));
-        assert!(jump.contains("term_view.navigate_to_record_id(hit.block_id, hit.is_output)"));
+        assert!(jump.contains("term_view.navigate_to_search_hit(&hit, &pattern, options)"));
         let outcome = search
             .split("let apply_jump_outcome = {")
             .nth(1)
@@ -7847,14 +7849,14 @@ mod palette_activation_contract_tests {
             Outcome::Unavailable
         );
         assert_eq!(
-            cross_block_try_highlight(Plan::NavigatedWithoutHighlight, true, || {
+            cross_block_try_highlight(Plan::HandledByNavigation, true, || {
                 called.set(99);
                 false
             }),
-            Outcome::NavigatedWithoutHighlight
+            Outcome::HandledByNavigation
         );
         assert_eq!(
-            cross_block_try_highlight(Plan::NavigatedWithoutHighlight, false, || {
+            cross_block_try_highlight(Plan::HandledByNavigation, false, || {
                 called.set(99);
                 false
             }),
@@ -7892,7 +7894,7 @@ mod palette_activation_contract_tests {
         );
         assert_eq!(
             cross_block_highlight_plan(crate::block_view::CrossBlockRecordKind::MetadataRecord),
-            CrossBlockHighlightPlan::NavigatedWithoutHighlight
+            CrossBlockHighlightPlan::HandledByNavigation
         );
     }
     #[test]
@@ -8195,7 +8197,7 @@ mod native_palette_activation_tests {
             crate::block_view::palette_activation_test_view(crate::config::TerminalMode::Unified);
         let hit = seed(&unified);
         let plan = cross_block_highlight_plan(unified.cross_block_record_kind(hit.block_id));
-        assert_eq!(plan, CrossBlockHighlightPlan::NavigatedWithoutHighlight);
+        assert_eq!(plan, CrossBlockHighlightPlan::HandledByNavigation);
         let outcome = activate_cross_block_palette_hit(
             true,
             plan,

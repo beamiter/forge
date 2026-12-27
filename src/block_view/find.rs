@@ -409,6 +409,8 @@ pub(crate) struct FindState {
     #[cfg(forge_shared_terminal)]
     document_cursor: DocumentCursor,
     #[cfg(forge_shared_terminal)]
+    transcript_match: Option<std::rc::Weak<super::shared_active::SharedActiveTerminal>>,
+    #[cfg(forge_shared_terminal)]
     command_pattern: Option<regex::Regex>,
     #[cfg(forge_shared_terminal)]
     shared: Option<SharedFind>,
@@ -3223,11 +3225,97 @@ impl TermView {
         jumpable
     }
 
+    /// Attempt exact transcript navigation under the same scroll guard as
+    /// heading jumps. An unverified match falls back to the record as before.
+    pub(crate) fn navigate_to_search_hit(
+        &self,
+        hit: &CrossBlockHit,
+        pattern: &str,
+        options: CrossBlockSearchOptions,
+    ) -> RecordNavigationResult {
+        self.navigate_with_match(hit.block_id, hit.is_output, || {
+            #[cfg(forge_shared_terminal)]
+            {
+                !pattern.is_empty()
+                    && self
+                        .reveal_transcript_match(hit, pattern, options)
+                        .is_some()
+            }
+            #[cfg(not(forge_shared_terminal))]
+            {
+                let _ = (pattern, options);
+                false
+            }
+        })
+    }
+
+    #[cfg(forge_shared_terminal)]
+    fn reveal_transcript_match(
+        &self,
+        hit: &CrossBlockHit,
+        pattern: &str,
+        options: CrossBlockSearchOptions,
+    ) -> Option<()> {
+        let terminal = self.active.borrow().shared_active().cloned()?;
+        let transcript = terminal.transcript()?;
+        let location = hit.matched_line.as_ref()?;
+        let expression = self
+            .prepared_search
+            .borrow_mut()
+            .prepare(
+                pattern,
+                pattern_options(options),
+                CROSS_BLOCK_REGEX_SIZE_LIMIT,
+            )
+            .ok()?
+            .clone();
+        let (source, selected) = {
+            let records = self.render_backend.records();
+            let record = records.iter().nth(location.record_index)?;
+            if !matches!(record, BackendRecordRef::Metadata { .. }) {
+                return None;
+            }
+            let source = if hit.is_output {
+                record.output()?
+            } else {
+                record.command()
+            };
+            if source.len() > MAX_ZONE_SNAPSHOT_BYTES {
+                return None;
+            }
+            let bytes = location.first_match_bytes(record, hit, &expression, options.whole_word)?;
+            expression.check_numeric_budget().ok()?;
+            (source.to_owned(), bytes)
+        };
+        // Release all history and pattern borrows before scrolling GTK.
+        transcript
+            .reveal_zone_match(hit.block_id, hit.is_output, &source, selected)
+            .then_some(())?;
+        self.find_state.borrow_mut().transcript_match = Some(Rc::downgrade(&terminal));
+        Some(())
+    }
+
     pub(crate) fn navigate_to_record_id(
         &self,
         block_id: u64,
         is_output: bool,
     ) -> RecordNavigationResult {
+        self.navigate_with_match(block_id, is_output, || false)
+    }
+
+    fn navigate_with_match(
+        &self,
+        block_id: u64,
+        is_output: bool,
+        reveal: impl FnOnce() -> bool,
+    ) -> RecordNavigationResult {
+        #[cfg(forge_shared_terminal)]
+        {
+            let previous = self.find_state.borrow_mut().transcript_match.take();
+            if let Some(terminal) = previous.and_then(|weak| weak.upgrade()) {
+                terminal.clear_find();
+            }
+        }
         let Some(target) = self
             .render_backend
             .record_search_target(block_id, is_output)
@@ -3246,7 +3334,7 @@ impl TermView {
             if self.unified_navigation.is_some() {
                 self.programmatic_scroll.set(true);
             }
-            let navigated = self.render_backend.scroll_to_record(block_id);
+            let navigated = reveal() || self.render_backend.scroll_to_record(block_id);
             self.programmatic_scroll.set(previous);
             let result = if navigated {
                 RecordNavigationResult::Navigated
@@ -3542,6 +3630,10 @@ pub(super) fn clear_find_state(
     #[cfg(forge_shared_terminal)]
     if let Some(find) = state.shared {
         find.terminal.clear_find();
+    }
+    #[cfg(forge_shared_terminal)]
+    if let Some(terminal) = state.transcript_match.and_then(|weak| weak.upgrade()) {
+        terminal.clear_find();
     }
     #[cfg(forge_shared_terminal)]
     for index in state.document_matches.into_iter().flatten() {
@@ -24797,6 +24889,37 @@ tail ab";
                 assert!(result.unwrap_err().contains("64 KiB"));
             }
         }
+    }
+
+    #[test]
+    fn transcript_jump_uses_the_selected_duplicate_and_the_first_accepted_match() {
+        let line = "needleX 项目 needle";
+        let record = metadata_record(7, format!("{line}\r\n{line}"), Some(0));
+        let input = BackendRecordRef::Metadata {
+            record: &record,
+            snapshot: None,
+        };
+        let hits = copy_hits(input);
+        assert_eq!(hits.len(), 2);
+        let hit = &hits[1];
+        let location = hit.matched_line.as_ref().unwrap();
+        let expression = regex::Regex::new(r"needle\b").unwrap();
+        let expected = record.cmd.rfind("needle").unwrap();
+        assert_eq!(
+            location.first_match_bytes(input, hit, &expression, true),
+            Some(expected..expected + "needle".len())
+        );
+        let other = metadata_record(8, record.cmd.clone(), None);
+        let rotated = BackendRecordRef::Metadata {
+            record: &other,
+            snapshot: None,
+        };
+        assert_eq!(
+            location.first_match_bytes(rotated, hit, &expression, true),
+            None
+        );
+        let empty = regex::Regex::new("^").unwrap();
+        assert_eq!(location.first_match_bytes(input, hit, &empty, false), None);
     }
 
     #[test]
