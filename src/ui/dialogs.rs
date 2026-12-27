@@ -3350,7 +3350,8 @@ impl UiState {
         background_toggle.set_active(remembered.background_only);
         bookmarked_toggle.set_active(remembered.bookmarked_only);
         filter_entry.set_text(&remembered.query);
-        match_context::preserve_query_selection(&dialog, &self.window, &filter_entry);
+        let restore_query =
+            crate::find_input::prepare_search_query(&dialog, &self.window, &filter_entry);
 
         let list_box = ListBox::new();
         list_box.set_selection_mode(gtk4::SelectionMode::Single);
@@ -4239,7 +4240,10 @@ impl UiState {
         let bookmark_key_latch = Rc::new(RefCell::new(CrossBlockBookmarkKeyLatch::default()));
         let bookmark_key_latch_for_press = bookmark_key_latch.clone();
 
-        key_controller.connect_key_pressed(move |_, keyval, keycode, state| {
+        key_controller.connect_key_pressed(move |controller, keyval, keycode, state| {
+            if let Some(restore) = &restore_query {
+                restore(controller);
+            }
             let action = crate::app::chord_from_gdk(keyval, state)
                 .and_then(|chord| keybinding_map_for_key.borrow().lookup(&chord));
             let is_toggle = action == Some(Action::CrossBlockSearch);

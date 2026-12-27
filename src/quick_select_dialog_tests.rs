@@ -670,10 +670,18 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     });
     assert!(owns_keyboard(&window));
     assert_visible(48);
+    text.select_region(12, 5);
+    let backwards = (text.selection_bound(), text.position());
+    assert_eq!(backwards, (12, 5));
     window.set_default_size(320, 410);
     wait_for("compact dialog", || {
         window.width() <= 340 && copy.width() > 0
     });
+    wait_for("mapped compact query", || {
+        text.is_mapped() && text.is_focus()
+    });
+    assert_eq!((text.selection_bound(), text.position()), backwards);
+    text.set_position(-1);
     check_layout();
     assert_visible(48);
     press(Key::F1, ModifierType::empty());
