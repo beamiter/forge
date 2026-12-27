@@ -467,7 +467,14 @@ fn saved_window_cli_lists_metadata_without_a_display_or_a_restore() {
         assert!(output.status.success(), "{output:?}");
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
+    let ids = || {
+        let output = run(&["--list-windows", "--ids"]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
     let windows = root.join("forge/windows");
+    assert_eq!(ids(), "");
     assert_eq!(list(), serde_json::json!({"windows":[]}));
     assert!(!windows.exists());
     fs::create_dir_all(&windows).unwrap();
@@ -488,7 +495,16 @@ fn saved_window_cli_lists_metadata_without_a_display_or_a_restore() {
             "id":"1-2-3","size_bytes":private.len(),"modified_unix_seconds":modified
         }]})
     );
+    let older = windows.join("window-4-5.state");
+    fs::write(&older, [0xff]).unwrap();
+    fs::File::open(&older)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(ids(), "1-2-3\n4-5\n");
+    fs::remove_file(older).unwrap();
     for args in [
+        vec!["--ids", "--json", "--list-windows"],
         vec!["--restore-window=../1-2-3"],
         vec!["--restore-window", "1-2-3", "--safe-mode"],
     ] {
@@ -526,11 +542,17 @@ fn saved_window_cli_lists_metadata_without_a_display_or_a_restore() {
     fs::write(&source, private).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&source, windows.join("window-3-4-5.state")).unwrap();
+    assert_eq!(ids(), "1-2-3\n");
     for id in ["2-3-4", "3-4-5"] {
         let (rc, report) = inspect(id);
         assert_eq!(rc, Some(1));
         assert!(report["window"].is_null());
         assert!(report["error"].is_string());
     }
+    fs::remove_dir_all(&windows).unwrap();
+    fs::write(&windows, "not a directory").unwrap();
+    let failure = run(&["--list-windows", "--ids"]);
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(failure.stdout.is_empty());
     fs::remove_dir_all(root).unwrap();
 }

@@ -1,5 +1,20 @@
 #compdef forge
 
+_forge_window_ids()
+{
+  local id word
+  local -a ids
+  for word in "${words[@]}"; do
+    case ${(Q)word} in --|-e|--execute) return 1 ;; esac
+  done
+  for id in "${(@f)$(command forge --list-windows --ids 2>/dev/null)}"; do
+    if [[ $id == <->-<-> || $id == <->-<->-<-> ]]; then
+      ids+=("$id")
+    fi
+  done
+  (( $#ids )) && compadd -V window-ids -- "${ids[@]}"
+}
+
 _forge()
 {
   _arguments -s -S \
@@ -14,10 +29,11 @@ _forge()
     '--no-restore[start a fresh persistable workspace]' \
     '--safe-mode[use isolated VTE defaults without persistence]' \
     '--list-windows[list saved windows by ID]' \
-    '--inspect-window=[inspect saved tabs and panes without restoring]:window ID:' \
-    '--restore-window=[restore a saved window]:window ID:' \
+    '--inspect-window=[inspect saved tabs and panes without restoring]:window ID:_forge_window_ids' \
+    '--restore-window=[restore a saved window]:window ID:_forge_window_ids' \
     '--doctor[run headless environment diagnostics]' \
-    '--json[format diagnostics or saved windows as JSON]' \
+    '(--json)--ids[print one saved window ID per line with --list-windows]' \
+    '(--ids)--json[format diagnostics or saved windows as JSON]' \
     '--check-config=-[validate configuration]:config file:_files' \
     '--restore-config-backup[restore the newest valid config backup]' \
     '--config-path[print the effective config path]' \
@@ -29,4 +45,9 @@ _forge()
     '*:working directory:_directories'
 }
 
-_forge "$@"
+# The generated script may be sourced or autoloaded from fpath.
+if [[ $ZSH_EVAL_CONTEXT == *:file ]]; then
+  compdef _forge forge
+else
+  _forge "$@"
+fi

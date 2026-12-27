@@ -12,6 +12,42 @@ _forge()
         return
     fi
 
+    local formats="--ids --json" child=0 i word
+    for (( i=1; i<COMP_CWORD; ++i )); do
+        # Readline can retain quotes in COMP_WORDS. Never evaluate them.
+        word="${COMP_WORDS[i]//[\"\'\\]/}"
+        case "$word" in
+            --|-e|--execute) child=1; break ;;
+            --ids|--json) formats="" ;;
+        esac
+    done
+
+    # Bash normally splits '=' into a separate word. Some completion
+    # frameworks keep --option=value together. Return only the missing part.
+    local option="$previous" prefix="" value="$current" id
+    if [[ "$current" == --inspect-window=* || "$current" == --restore-window=* ]]; then
+        option="${current%%=*}"
+        prefix="$option="
+        value="${current#*=}"
+    elif [[ "$previous" == = && COMP_CWORD -ge 3 ]]; then
+        option="${COMP_WORDS[COMP_CWORD-2]}"
+    elif [[ "$current" == = ]]; then
+        value=""
+    fi
+
+    if [[ "$option" == --inspect-window || "$option" == --restore-window ]]; then
+        COMPREPLY=()
+        compopt +o default +o bashdefault 2>/dev/null || :
+        compopt -o nosort 2>/dev/null || :
+        (( child )) && return
+        while IFS= read -r id; do
+            if [[ $id =~ ^[0-9]+-[0-9]+(-[0-9]+)?$ && $id == "$value"* ]]; then
+                COMPREPLY+=("$prefix$id")
+            fi
+        done < <(command forge --list-windows --ids 2>/dev/null)
+        return
+    fi
+
     case "${previous}" in
         -c|--config|--check-config)
             COMPREPLY=($(compgen -f -- "${current}"))
@@ -62,7 +98,7 @@ _forge()
         -h --help -V --version
         -c --config -d --working-directory -e --execute
         --mode --no-restore --safe-mode --ide --terminal
-        --list-windows --inspect-window --restore-window --doctor --json --check-config --restore-config-backup
+        --list-windows $formats --inspect-window --restore-window --doctor --check-config --restore-config-backup
         --config-path --init-config --print-default-config
         --shell-integration --generate-completion --completion
     "

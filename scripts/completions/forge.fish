@@ -1,5 +1,14 @@
 # fish completion for forge
 
+function __forge_window_ids
+    for arg in (commandline -opc)
+        if contains -- "$arg" -- -e --execute
+            return
+        end
+    end
+    command forge --list-windows --ids 2>/dev/null | string match -r '^[0-9]+-[0-9]+(?:-[0-9]+)?$'
+end
+
 complete -c forge -s h -l help -d 'Show command help'
 complete -c forge -s V -l version -d 'Show version'
 complete -c forge -s c -l config -r -F -d 'Use an alternate config file'
@@ -9,10 +18,11 @@ complete -c forge -l mode -r -a 'shell block unified chat' -d 'Override terminal
 complete -c forge -l no-restore -d 'Start a fresh persistable workspace'
 complete -c forge -l safe-mode -d 'Use isolated VTE defaults without persistence'
 complete -c forge -l list-windows -d 'List saved windows by ID'
-complete -c forge -l inspect-window -x -d 'Inspect saved tabs and panes without restoring'
-complete -c forge -l restore-window -x -d 'Restore a saved window by ID'
+complete -c forge -l ids -n 'not contains -- --json (commandline -opc)' -d 'Print one saved window ID per line with --list-windows'
+complete -c forge -l inspect-window -x -k -a '(__forge_window_ids)' -d 'Inspect saved tabs and panes without restoring'
+complete -c forge -l restore-window -x -k -a '(__forge_window_ids)' -d 'Restore a saved window by ID'
 complete -c forge -l doctor -d 'Run headless environment diagnostics'
-complete -c forge -l json -d 'Format diagnostics as JSON'
+complete -c forge -l json -n 'not contains -- --ids (commandline -opc)' -d 'Format diagnostics or saved windows as JSON'
 complete -c forge -l check-config -F -d 'Validate configuration'
 complete -c forge -l restore-config-backup -d 'Restore the newest valid config backup'
 complete -c forge -l config-path -d 'Print the effective config path'

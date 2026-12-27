@@ -28,6 +28,13 @@ enum ReportFormat {
     Json,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowListFormat {
+    Human,
+    Json,
+    Ids,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LaunchOptions {
     pub(crate) working_directory: Option<PathBuf>,
@@ -56,7 +63,7 @@ enum EarlyCommand {
     Version,
     CheckConfig(Option<PathBuf>, ReportFormat),
     Doctor(ReportFormat),
-    ListWindows(ReportFormat),
+    ListWindows(WindowListFormat),
     InspectWindow(crate::state::SavedWindowId, ReportFormat),
     RestoreConfigBackup,
     ConfigPath,
@@ -102,7 +109,9 @@ Launch options:
 
 Utilities:
       --doctor [--json]       Run headless environment diagnostics
-      --list-windows [--json] List saved windows by ID, newest first
+      --list-windows [--json | --ids]
+                              List saved windows, newest first
+                              Use --ids for one window ID per line
       --inspect-window ID [--json]
                               Check saved tabs and panes without restoring
       --check-config [PATH] [--json]
@@ -196,6 +205,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
         return Ok(parsed);
     }
     let mut report_json = false;
+    let mut ids_only = false;
     let mut index = 0;
 
     while index < args.len() {
@@ -206,9 +216,10 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
             "-h" | "--help" => set_command(&mut parsed, EarlyCommand::Help)?,
             "-V" | "--version" => set_command(&mut parsed, EarlyCommand::Version)?,
             "--doctor" => set_command(&mut parsed, EarlyCommand::Doctor(ReportFormat::Human))?,
-            "--list-windows" => {
-                set_command(&mut parsed, EarlyCommand::ListWindows(ReportFormat::Human))?
-            }
+            "--list-windows" => set_command(
+                &mut parsed,
+                EarlyCommand::ListWindows(WindowListFormat::Human),
+            )?,
             _ if matches!(
                 arg.split_once('=').map_or(arg, |(key, _)| key),
                 "--restore-window" | "--inspect-window"
@@ -242,6 +253,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
             "--init-config" => set_command(&mut parsed, EarlyCommand::InitConfig)?,
             "--print-default-config" => set_command(&mut parsed, EarlyCommand::PrintDefaultConfig)?,
             "--json" => report_json = true,
+            "--ids" => ids_only = true,
             "-c" | "--config" => {
                 index += 1;
                 let path = args
@@ -395,11 +407,20 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
         }
     }
 
+    if ids_only {
+        if report_json {
+            return Err("--ids and --json cannot be combined".into());
+        }
+        let Some(EarlyCommand::ListWindows(format)) = &mut parsed.command else {
+            return Err("--ids requires --list-windows".into());
+        };
+        *format = WindowListFormat::Ids;
+    }
     if report_json {
         parsed.command = match parsed.command.take() {
             Some(EarlyCommand::Doctor(_)) => Some(EarlyCommand::Doctor(ReportFormat::Json)),
             Some(EarlyCommand::ListWindows(_)) => {
-                Some(EarlyCommand::ListWindows(ReportFormat::Json))
+                Some(EarlyCommand::ListWindows(WindowListFormat::Json))
             }
             Some(EarlyCommand::InspectWindow(id, _)) => {
                 Some(EarlyCommand::InspectWindow(id, ReportFormat::Json))
@@ -762,11 +783,11 @@ struct DoctorCheck {
     detail: String,
 }
 
-fn list_windows(format: ReportFormat) -> bool {
+fn list_windows(format: WindowListFormat) -> bool {
     let windows = match crate::state::saved_windows() {
         Ok(windows) => windows,
         Err(error) => {
-            if format == ReportFormat::Json {
+            if format == WindowListFormat::Json {
                 println!(
                     "{}",
                     serde_json::json!({"windows": null, "error": error.to_string()})
@@ -777,7 +798,16 @@ fn list_windows(format: ReportFormat) -> bool {
             return false;
         }
     };
-    if format == ReportFormat::Json {
+    if format == WindowListFormat::Ids {
+        // Enumerate successfully before writing any IDs. Shell completion
+        // must not offer a partial inventory if the scan fails.
+        let mut out = std::io::stdout().lock();
+        for window in windows {
+            if let Err(error) = writeln!(out, "{}", window.id.as_str()) {
+                return error.kind() == std::io::ErrorKind::BrokenPipe;
+            }
+        }
+    } else if format == WindowListFormat::Json {
         println!("{}", serde_json::json!({"windows": windows}));
     } else if windows.is_empty() {
         println!("No saved windows available.");
@@ -1804,7 +1834,7 @@ mod tests {
             };
             assert!(script.contains(registration));
             assert!(script.contains("doctor"));
-            assert!(script.contains("list-windows"));
+            assert!(script.contains("--list-windows --ids"));
             assert!(script.contains("inspect-window"));
             assert!(script.contains("restore-window"));
             assert!(script.contains("generate-completion"));
@@ -1844,11 +1874,31 @@ mod tests {
     }
 
     #[test]
+    fn bare_ids_apply_only_to_a_window_inventory() {
+        for args in [["--ids", "--list-windows"], ["--list-windows", "--ids"]] {
+            assert_eq!(
+                parse(&args).unwrap().command,
+                Some(EarlyCommand::ListWindows(WindowListFormat::Ids))
+            );
+        }
+        for args in [
+            vec!["--ids"],
+            vec!["--doctor", "--ids"],
+            vec!["--list-windows", "--json", "--ids"],
+            vec!["--ids", "--list-windows", "--safe-mode"],
+            vec!["--inspect-window=12-34", "--ids"],
+            vec!["--restore-window", "12-34", "--ids"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
     fn saved_windows_accept_only_one_explicit_id_and_compatible_launch_options() {
         for args in [["--json", "--list-windows"], ["--list-windows", "--json"]] {
             assert_eq!(
                 parse(&args).unwrap().command,
-                Some(EarlyCommand::ListWindows(ReportFormat::Json))
+                Some(EarlyCommand::ListWindows(WindowListFormat::Json))
             );
         }
         for args in [
