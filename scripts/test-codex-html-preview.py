@@ -265,7 +265,6 @@ class HtmlPreview(unittest.TestCase):
         view.is_loading.return_value = False
         flags = Mock(CASE_INSENSITIVE=1, WRAP_AROUND=2, BACKWARDS=4)
         search = viewer.PageFind(view, Mock(), gtk, flags)
-        search.matches.get_text.return_value = ""
         search.case.get_active.return_value = match_case
         search.bar.get_search_mode.return_value = True
         return search
@@ -299,6 +298,25 @@ class HtmlPreview(unittest.TestCase):
         self.assertEqual(finder.count_matches.call_count, 3)
         search.counted(finder, search.LIMIT + 1)
         search.matches.set_text.assert_called_with("1000+ matches")
+
+    def test_find_coalesces_totals_without_dropping_navigation(self):
+        search = self.page_search()
+        finder = search.finder
+        search.entry.get_text.return_value = "needle"
+        search.loaded()  # A Live recount does not move to the first match.
+        finder.search.assert_not_called()
+        search.find()
+        search.find()
+        search.find(back=True)
+        finder.search.assert_called_once()
+        finder.search_next.assert_called_once()
+        finder.search_previous.assert_called_once()
+        self.assertEqual(finder.count_matches.call_count, 1)
+        search.counted(finder, 0)  # Predates the navigation, even for the same term.
+        search.matches.set_text.assert_not_called()
+        self.assertEqual(finder.count_matches.call_count, 2)
+        search.counted(finder, 3)
+        search.matches.set_text.assert_called_once_with("3 matches")
 
     def test_find_recovers_if_f3_is_pressed_while_webkit_is_stopped(self):
         search = self.page_search(match_case=True)
@@ -425,6 +443,73 @@ class HtmlPreview(unittest.TestCase):
         if errors:
             raise errors[0]
         self.assertEqual(stage, 12)
+
+    @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
+    def test_find_steps_refresh_script_rendered_matches_without_reloading(self):
+        from gi.repository import GLib
+
+        # Only the fixture observes the native selection, so the assertions
+        # check both the actual destination and the independently counted total.
+        self.page.write_text("""<!doctype html><title>ready</title><main></main><script>
+            function update(n) {
+                document.querySelector("main").innerHTML = Array.from({length: n},
+                    (_, i) => '<div id="hit' + i + '">needle</div>').join("");
+                document.title = "ready" + n;
+            }
+            document.addEventListener("selectionchange", () => {
+                const selection = getSelection();
+                if (selection.toString() === "needle")
+                    document.title = selection.anchorNode.parentElement.id;
+            });
+        </script>""")
+        deadline = time.monotonic() + 15
+        status = None
+        stage = 0
+
+        def check_page():
+            nonlocal status, stage
+            from gi.repository import Gdk, Gtk, WebKit2
+
+            for window, view in preview_windows(Gtk, WebKit2):
+                def key(symbol=Gdk.KEY_F3, modifiers=0):
+                    event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+                    event.keyval, event.state = symbol, modifiers
+                    window.emit("key-press-event", event)
+
+                title = view.get_title()
+                count = status.get_text() if status else ""
+                if time.monotonic() >= deadline:
+                    window.destroy()
+                    return False
+                if stage == 0 and title == "ready" and not view.is_loading():
+                    key(Gdk.KEY_f, Gdk.ModifierType.CONTROL_MASK)
+                    entry = window.get_focus()
+                    status = next(w for w in entry.get_parent().get_children() if isinstance(w, Gtk.Label))
+                    entry.set_text("needle")
+                elif stage == 1 and count == "No matches":
+                    view.evaluate_javascript("update(3)", -1, None, None, None, None)
+                elif stage == 2 and title == "ready3":
+                    key()
+                elif stage == 3 and title == "hit0" and count == "3 matches":
+                    key(modifiers=Gdk.ModifierType.SHIFT_MASK)
+                elif stage == 4 and title == "hit2" and count == "3 matches":
+                    key()
+                elif stage == 5 and title == "hit0" and count == "3 matches":
+                    view.evaluate_javascript("update(0)", -1, None, None, None, None)
+                elif stage == 6 and title == "ready0":
+                    key()
+                elif stage == 7 and count == "No matches":
+                    stage += 1
+                    window.destroy()
+                    return False
+                else:
+                    return True
+                stage += 1
+            return True
+
+        GLib.timeout_add(75, check_page)
+        self.assertTrue(viewer.preview(self.page))
+        self.assertEqual(stage, 8)
 
     @unittest.skipUnless(os.environ.get("CODEX_TEST_WEBKIT") == "1", "needs WebKitGTK and a display")
     def test_live_finishes_rendering_before_reloading_the_latest_save(self):

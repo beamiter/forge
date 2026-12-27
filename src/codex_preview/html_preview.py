@@ -334,13 +334,16 @@ class PageFind:
         if not text or not self.available or self.view.is_loading() or (step and self.composing):
             return
         self.pending_edit = False
+        if text == self.active and not step:
+            return
+        # Scripts can add or remove results without loading a new document.
+        # WebKit reports only the selected hit on next/previous, not the total.
+        self.recount()
         if text != self.active:
             self.active = text
-            if not self.matches.get_text():
-                self.recount()
             flags = self.options()
             self.finder.search(text, flags | self.flags.BACKWARDS if back else flags, self.LIMIT)
-        elif step:
+        else:
             (self.finder.search_previous if back else self.finder.search_next)()
 
     def recount(self):
@@ -352,9 +355,11 @@ class PageFind:
             return
         # WebKit replies carry no query id. get_search_text() reports the
         # newest request, even for old results. Allow one outstanding count
-        # and collapse subsequent requests to the most recent revision.
+        # and collapse subsequent requests to the most recent revision,
+        # even when the user steps through the same query repeatedly.
+        self.revision += 1
         if self.counting is not None:
-            self.recount_pending = self.counting != self.revision
+            self.recount_pending = True
             return
         self.counting = self.revision
         self.finder.count_matches(text, self.options(), self.LIMIT)
