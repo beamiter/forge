@@ -787,8 +787,16 @@ pub fn run() -> glib::ExitCode {
             .unwrap_or_else(|| PathBuf::from("/"));
         jterm_core::vim9::Vim9EntryRequest::command_line(root)
     }));
+    let restore_failed = Rc::new(Cell::new(false));
+    let activation_failed = restore_failed.clone();
     app.connect_activate(move |app| {
         let launch = launch_options.clone();
+        if launch.restore_window.is_some() {
+            if let Some(existing) = app.active_window() {
+                existing.present();
+                return;
+            }
+        }
         if launch.ide {
             if let Some(request) = ide_entry.borrow_mut().take() {
                 crate::vim9_ide::open(app.upcast_ref(), None, request);
@@ -2015,7 +2023,17 @@ pub fn run() -> glib::ExitCode {
 
         // Atomically claim one ready window snapshot only when this launch did
         // not explicitly request a fresh cwd/command/workspace.
-        let (saved_current, saved_tabs) = if restore_session {
+        let (saved_current, saved_tabs) = if let Some(id) = &launch.restore_window {
+            match crate::state::load_selected_window(id) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    eprintln!("forge: cannot restore saved window {} ({})\nRun 'forge --list-windows' to see available windows.", id.as_str(), error.kind());
+                    activation_failed.set(true);
+                    app.quit();
+                    return;
+                }
+            }
+        } else if restore_session {
             load_tabs_state()
         } else {
             crate::state::set_ai_conversation_snapshot(None);
@@ -2028,7 +2046,10 @@ pub fn run() -> glib::ExitCode {
             if let Some(argv) = launch.execute.clone() {
                 ui.add_new_tab_with_argv(requested_cwd, argv);
             } else {
-                let startup = ui.config.borrow().startup_commands.clone();
+                // A conversation-only snapshot is an explicit restore, not a
+                // request to run the user's new-window startup commands.
+                let startup = launch.restore_window.is_none()
+                    .then(|| ui.config.borrow().startup_commands.clone()).flatten();
                 ui.add_new_tab(
                     requested_cwd,
                     None,
@@ -2822,7 +2843,12 @@ pub fn run() -> glib::ExitCode {
     // `--no-restore`, `--safe-mode`, `--mode`, `-d`, and `-e`.  Give GTK only a
     // stable program name; the validated values are already captured above in
     // `launch_options`.
-    app.run_with_args(&GTK_APPLICATION_ARGV)
+    let status = app.run_with_args(&GTK_APPLICATION_ARGV);
+    if restore_failed.get() {
+        glib::ExitCode::FAILURE
+    } else {
+        status
+    }
 }
 
 #[cfg(test)]

@@ -8,6 +8,8 @@ complete -c forge -s e -l execute -r -a '(__fish_complete_command)' -d 'Run a co
 complete -c forge -l mode -r -a 'shell block unified chat' -d 'Override terminal presentation'
 complete -c forge -l no-restore -d 'Start a fresh persistable workspace'
 complete -c forge -l safe-mode -d 'Use isolated VTE defaults without persistence'
+complete -c forge -l list-windows -d 'List saved windows by ID'
+complete -c forge -l restore-window -x -d 'Restore a saved window by ID'
 complete -c forge -l doctor -d 'Run headless environment diagnostics'
 complete -c forge -l json -d 'Format diagnostics as JSON'
 complete -c forge -l check-config -F -d 'Validate configuration'

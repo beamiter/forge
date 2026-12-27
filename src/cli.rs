@@ -33,6 +33,7 @@ pub(crate) struct LaunchOptions {
     pub(crate) working_directory: Option<PathBuf>,
     pub(crate) execute: Option<Vec<String>>,
     pub(crate) no_restore: bool,
+    pub(crate) restore_window: Option<crate::state::SavedWindowId>,
     pub(crate) safe_mode: bool,
     pub(crate) mode: Option<Mode>,
     /// Open the native Vim9 workbench instead of restoring terminal tabs.
@@ -55,6 +56,7 @@ enum EarlyCommand {
     Version,
     CheckConfig(Option<PathBuf>, ReportFormat),
     Doctor(ReportFormat),
+    ListWindows(ReportFormat),
     RestoreConfigBackup,
     ConfigPath,
     InitConfig,
@@ -94,10 +96,12 @@ Launch options:
       --mode shell|block|unified|chat
                               Override the terminal backend for this window
       --no-restore            Start a fresh workspace
+      --restore-window ID     Restore only the saved window selected by ID
       --safe-mode             Use isolated VTE defaults without restore or persistence
 
 Utilities:
       --doctor [--json]       Run headless environment diagnostics
+      --list-windows [--json] List saved windows by ID, newest first
       --check-config [PATH] [--json]
                               Validate syntax, values, and keybindings
       --restore-config-backup Restore the newest valid rotating config backup
@@ -199,6 +203,24 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
             "-h" | "--help" => set_command(&mut parsed, EarlyCommand::Help)?,
             "-V" | "--version" => set_command(&mut parsed, EarlyCommand::Version)?,
             "--doctor" => set_command(&mut parsed, EarlyCommand::Doctor(ReportFormat::Human))?,
+            "--list-windows" => {
+                set_command(&mut parsed, EarlyCommand::ListWindows(ReportFormat::Human))?
+            }
+            _ if arg == "--restore-window" || arg.starts_with("--restore-window=") => {
+                if parsed.launch.restore_window.is_some() {
+                    return Err("only one saved window can be selected".into());
+                }
+                let value = if let Some(id) = arg.strip_prefix("--restore-window=") {
+                    Some(id)
+                } else {
+                    index += 1;
+                    args.get(index).and_then(|id| id.to_str())
+                };
+                let id = value
+                    .and_then(crate::state::SavedWindowId::parse)
+                    .ok_or("--restore-window requires an ID from forge --list-windows")?;
+                parsed.launch.restore_window = Some(id);
+            }
             "--restore-config-backup" => {
                 set_command(&mut parsed, EarlyCommand::RestoreConfigBackup)?
             }
@@ -364,19 +386,35 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<ParsedArgs, St
     if report_json {
         parsed.command = match parsed.command.take() {
             Some(EarlyCommand::Doctor(_)) => Some(EarlyCommand::Doctor(ReportFormat::Json)),
+            Some(EarlyCommand::ListWindows(_)) => {
+                Some(EarlyCommand::ListWindows(ReportFormat::Json))
+            }
             Some(EarlyCommand::CheckConfig(path, _)) => {
                 Some(EarlyCommand::CheckConfig(path, ReportFormat::Json))
             }
             Some(other) => {
                 parsed.command = Some(other);
-                return Err("--json is only valid with --doctor or --check-config".to_string());
+                return Err(
+                    "--json is only valid with --doctor, --list-windows or --check-config"
+                        .to_string(),
+                );
             }
-            None => return Err("--json requires --doctor or --check-config".to_string()),
+            None => {
+                return Err("--json requires --doctor, --list-windows or --check-config".to_string())
+            }
         };
     }
 
     if parsed.command.is_some() && parsed.launch != LaunchOptions::default() {
         return Err("launch options cannot be combined with a utility command".to_string());
+    }
+    if parsed.launch.restore_window.is_some()
+        && (parsed.launch.working_directory.is_some()
+            || parsed.launch.no_restore
+            || parsed.launch.execute.is_some()
+            || parsed.launch.ide)
+    {
+        return Err("--restore-window cannot be combined with a directory, --no-restore, --safe-mode, --execute or --ide".into());
     }
     if parsed.launch.safe_mode {
         if parsed.launch.mode.is_some() {
@@ -704,6 +742,46 @@ struct DoctorCheck {
     name: &'static str,
     status: &'static str,
     detail: String,
+}
+
+fn list_windows(format: ReportFormat) -> bool {
+    let windows = match crate::state::saved_windows() {
+        Ok(windows) => windows,
+        Err(error) => {
+            if format == ReportFormat::Json {
+                println!(
+                    "{}",
+                    serde_json::json!({"windows": null, "error": error.to_string()})
+                );
+            } else {
+                eprintln!("forge: cannot list saved windows: {error}");
+            }
+            return false;
+        }
+    };
+    if format == ReportFormat::Json {
+        println!("{}", serde_json::json!({"windows": windows}));
+    } else if windows.is_empty() {
+        println!("No saved windows available.");
+    } else {
+        println!("Saved (UTC)             Bytes  Window ID");
+        for window in windows {
+            let saved = glib::DateTime::from_unix_utc(window.modified_unix_seconds)
+                .ok()
+                .and_then(|date| date.format("%Y-%m-%d %H:%M:%S").ok())
+                .map_or_else(
+                    || window.modified_unix_seconds.to_string(),
+                    |date| date.to_string(),
+                );
+            println!(
+                "{saved:19}  {:>8}  {}",
+                window.size_bytes,
+                window.id.as_str()
+            );
+        }
+        println!("Restore one window with forge --restore-window ID");
+    }
+    true
 }
 
 fn doctor(format: ReportFormat) -> bool {
@@ -1290,6 +1368,7 @@ pub(crate) fn handle_early_args() -> Option<glib::ExitCode> {
             }
         }
         EarlyCommand::Doctor(format) => doctor(format),
+        EarlyCommand::ListWindows(format) => list_windows(format),
         EarlyCommand::InitConfig => match init_config_file() {
             Ok(()) => true,
             Err(err) => {
@@ -1445,6 +1524,7 @@ mod tests {
                 working_directory: Some(PathBuf::from("/tmp")),
                 execute: Some(vec!["bash".into(), "-lc".into(), "echo hi".into()]),
                 no_restore: false,
+                restore_window: None,
                 safe_mode: false,
                 mode: Some(Mode::Block),
                 ide: false,
@@ -1649,9 +1729,51 @@ mod tests {
             };
             assert!(script.contains(registration));
             assert!(script.contains("doctor"));
+            assert!(script.contains("list-windows"));
+            assert!(script.contains("restore-window"));
             assert!(script.contains("generate-completion"));
             assert!(script.contains("--terminal") || script.contains("-l terminal"));
             assert!(script.ends_with('\n'));
+        }
+    }
+
+    #[test]
+    fn saved_windows_accept_only_one_explicit_id_and_compatible_launch_options() {
+        for args in [["--json", "--list-windows"], ["--list-windows", "--json"]] {
+            assert_eq!(
+                parse(&args).unwrap().command,
+                Some(EarlyCommand::ListWindows(ReportFormat::Json))
+            );
+        }
+        for args in [
+            vec!["--restore-window", "12-34-56"],
+            vec!["--mode", "block", "--restore-window=12-34-56"],
+        ] {
+            assert_eq!(
+                parse(&args)
+                    .unwrap()
+                    .launch
+                    .restore_window
+                    .unwrap()
+                    .as_str(),
+                "12-34-56"
+            );
+        }
+        for args in [
+            vec!["--list-windows", "/tmp"],
+            vec!["--list-windows", "--doctor"],
+            vec!["--restore-window"],
+            vec!["--restore-window="],
+            vec!["--restore-window", "1-2", "--restore-window=1-3"],
+            vec!["--restore-window", "1-2", "--no-restore"],
+            vec!["--restore-window", "1-2", "--safe-mode"],
+            vec!["--restore-window", "1-2", "--ide"],
+            vec!["--restore-window", "1-2", "--execute", "true"],
+            vec!["/tmp", "--restore-window=1-2"],
+            vec!["--list-windows", "--restore-window=1-2"],
+            vec!["--restore-window=1-2", "--json"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
         }
     }
 

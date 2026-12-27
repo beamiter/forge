@@ -13,8 +13,10 @@ _forge()
     '(-)--terminal[start a fresh Shell with Vim in the terminal]' \
     '--no-restore[start a fresh persistable workspace]' \
     '--safe-mode[use isolated VTE defaults without persistence]' \
+    '--list-windows[list saved windows by ID]' \
+    '--restore-window=[restore a saved window]:window ID:' \
     '--doctor[run headless environment diagnostics]' \
-    '--json[format doctor or config-check output as JSON]' \
+    '--json[format diagnostics or saved windows as JSON]' \
     '--check-config=-[validate configuration]:config file:_files' \
     '--restore-config-backup[restore the newest valid config backup]' \
     '--config-path[print the effective config path]' \

@@ -146,6 +146,15 @@ fn ensure_private_directory(path: &Path) -> io::Result<File> {
     builder.mode(0o700);
     builder.create(path)?;
 
+    let directory = open_owned_window_directory(path)?;
+    if directory.metadata()?.permissions().mode() & 0o077 != 0 {
+        directory.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(directory)
+}
+
+// Listing saved windows must never create the directory or change permissions.
+fn open_owned_window_directory(path: &Path) -> io::Result<File> {
     // Keep the descriptor across validation and chmod. A path-based chmod
     // would follow a final symlink if the directory entry were substituted
     // between the metadata check and the permission change.
@@ -166,9 +175,6 @@ fn ensure_private_directory(path: &Path) -> io::Result<File> {
             io::ErrorKind::PermissionDenied,
             "window-state parent is not owned by the current user",
         ));
-    }
-    if metadata.permissions().mode() & 0o077 != 0 {
-        directory.set_permissions(fs::Permissions::from_mode(0o700))?;
     }
     Ok(directory)
 }
@@ -483,6 +489,30 @@ fn numeric_fields(value: &str, count: usize) -> bool {
     }) && fields.next().is_none()
 }
 
+/// A window ID is the numeric part of a ready snapshot name, never a path.
+/// CLI callers cannot select an active window or a recovery backup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct SavedWindowId(String);
+
+impl SavedWindowId {
+    pub(crate) fn parse(id: &str) -> Option<Self> {
+        (id.len() <= 255 - "window-.state".len()
+            && (numeric_fields(id, 2) || numeric_fields(id, 3)))
+        .then(|| Self(id.to_owned()))
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SavedWindow {
+    pub(crate) id: SavedWindowId,
+    pub(crate) modified_unix_seconds: i64,
+    pub(crate) size_bytes: u64,
+}
+
 // Accept both the original pid-wallclock and current pid-start_ticks-wallclock
 // shapes. An extension alone is not enough to claim unrelated files.
 fn is_window_snapshot(path: &Path, extension: &str) -> bool {
@@ -555,6 +585,49 @@ fn snapshots_with_extension(directory: &Path, extension: &str) -> Vec<PathBuf> {
     // comparator results mid-sort or trigger O(n log n) filesystem calls.
     snapshots.sort_unstable_by(|left, right| right.cmp(left));
     snapshots.into_iter().map(|(_, path)| path).collect()
+}
+
+/// Return a complete inventory in the same order as automatic restore. Only
+/// metadata is accessed, never saved commands, tab names, paths or chat data.
+pub(crate) fn saved_windows() -> io::Result<Vec<SavedWindow>> {
+    saved_windows_in(
+        &window_state_directory()?,
+        MAX_SCANNED_STATE_DIRECTORY_ENTRIES,
+    )
+}
+
+fn saved_windows_in(directory: &Path, limit: usize) -> io::Result<Vec<SavedWindow>> {
+    let _directory = match open_owned_window_directory(directory) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut entries = Vec::new();
+    visit_window_snapshots(
+        directory,
+        limit,
+        |path| is_window_snapshot(path, READY_STATE_EXTENSION),
+        |path, metadata| {
+            let id = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.strip_prefix("window-"))
+                .and_then(SavedWindowId::parse)
+                .ok_or_else(|| io::Error::other("invalid saved window ID"))?;
+            entries.push((
+                metadata.modified()?,
+                path,
+                SavedWindow {
+                    id,
+                    modified_unix_seconds: metadata.mtime(),
+                    size_bytes: metadata.len(),
+                },
+            ));
+            Ok(())
+        },
+    )?;
+    entries.sort_unstable_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    Ok(entries.into_iter().map(|(_, _, info)| info).collect())
 }
 
 fn ready_snapshots_in(directory: &Path) -> Vec<PathBuf> {
@@ -1777,7 +1850,10 @@ fn parse_tabs_state_for_restore(contents: &str) -> ParsedTabsState {
 /// file, a fifo or device at the path, and non-UTF-8 bytes are all rejected
 /// before anything is parsed, and the fifo case cannot block the GTK thread.
 fn read_window_state_bounded(path: &Path) -> io::Result<String> {
-    let file = open_private_regular_file(path)?;
+    read_window_file_bounded(path, &open_private_regular_file(path)?)
+}
+
+fn read_window_file_bounded(path: &Path, file: &File) -> io::Result<String> {
     let declared_len = file.metadata()?.len();
     let max_bytes = MAX_WINDOW_STATE_BYTES as u64;
     if declared_len > max_bytes {
@@ -1809,7 +1885,74 @@ fn window_state_oversize_error(path: &Path, actual: u64) -> io::Error {
     )
 }
 
-pub(crate) fn load_tabs_state() -> (Option<u32>, Vec<(Option<String>, PaneLayout)>) {
+type RestoredTabs = (Option<u32>, Vec<(Option<String>, PaneLayout)>);
+
+/// An explicit choice never enters automatic recovery, legacy migration or
+/// newest-first fallback. Read the bounded bytes from a validated descriptor
+/// before the atomic claim, then verify the entry is still the same file.
+fn claim_selected_window(
+    paths: &WindowStatePaths,
+    id: &SavedWindowId,
+) -> io::Result<(String, ParsedTabsState)> {
+    let directory = open_owned_window_directory(&paths.directory)?;
+    let source = paths
+        .directory
+        .join(format!("window-{}.state", id.as_str()));
+    let file = open_private_regular_file(&source)?;
+    let expected = file.metadata()?;
+    let contents = read_window_file_bounded(&source, &file)?;
+    let parsed = parse_tabs_state_for_restore(&contents);
+    if parsed.tabs.is_empty()
+        && !matches!(
+            parse_ai_conversation(&contents),
+            AiConversationLine::Parsed(_)
+        )
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "no restorable tabs or conversation",
+        ));
+    }
+    if directory.metadata()?.permissions().mode() & 0o077 != 0 {
+        directory.set_permissions(fs::Permissions::from_mode(0o700))?;
+    }
+    rename_noreplace_in_directory(&directory, &source, &paths.active)?;
+    let verify_claim = || -> io::Result<()> {
+        let claimed = open_private_regular_file(&paths.active)?;
+        let actual = claimed.metadata()?;
+        if expected.dev() != actual.dev()
+            || expected.ino() != actual.ino()
+            || expected.len() != actual.len()
+            || expected.modified()? != actual.modified()?
+        {
+            return Err(io::Error::other("saved window changed during restore"));
+        }
+        if actual.permissions().mode() & 0o077 != 0 {
+            claimed.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        directory.sync_all()
+    };
+    if let Err(error) = verify_claim() {
+        // A failed claim must not silently consume the requested ID. Never
+        // replace a newly published snapshot if its name has been reused.
+        if let Err(rollback) = rename_noreplace_in_directory(&directory, &paths.active, &source) {
+            log::warn!("Saved window claim could not be rolled back: {rollback}");
+            return Err(io::Error::other(
+                "window claim failed and could not be rolled back",
+            ));
+        }
+        return Err(error);
+    }
+    Ok((contents, parsed))
+}
+
+pub(crate) fn load_selected_window(id: &SavedWindowId) -> io::Result<RestoredTabs> {
+    let paths = window_state_paths()?;
+    let (contents, parsed) = claim_selected_window(paths, id)?;
+    Ok(restore_claimed_window(&paths.active, &contents, parsed))
+}
+
+pub(crate) fn load_tabs_state() -> RestoredTabs {
     let path = match prepare_active_tabs_state_path() {
         Ok(path) => path,
         Err(error) => {
@@ -1845,11 +1988,14 @@ pub(crate) fn load_tabs_state() -> (Option<u32>, Vec<(Option<String>, PaneLayout
         }
     };
 
-    let parsed = parse_tabs_state_for_restore(&contents);
+    restore_claimed_window(&path, &contents, parse_tabs_state_for_restore(&contents))
+}
+
+fn restore_claimed_window(path: &Path, contents: &str, parsed: ParsedTabsState) -> RestoredTabs {
     // Parsing retains legacy compatibility, but restore bounds can omit whole
     // layouts. Keep the exact source alongside rejected AI snapshots before
     // startup's unconditional autosave writes the surviving workspace.
-    let conversation = restore_ai_conversation(&path, &contents, parsed.omitted_layouts);
+    let conversation = restore_ai_conversation(path, contents, parsed.omitted_layouts);
     WINDOW_STATE_WRITABLE.store(conversation.source_writable, Ordering::Release);
     set_ai_conversation_snapshot(conversation.snapshot);
     log::info!("Loaded {} tabs from window snapshot", parsed.tabs.len());
@@ -2670,6 +2816,133 @@ mod tests {
             fs::read_to_string(reused.with_extension(READY_STATE_EXTENSION)).unwrap(),
             "reused"
         );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn choice_paths(directory: &Path, owner: u32) -> WindowStatePaths {
+        WindowStatePaths {
+            directory: directory.into(),
+            active: directory.join(format!("window-{owner}-1.active")),
+            ready: directory.join(format!("window-{owner}-1.state")),
+        }
+    }
+
+    #[test]
+    fn saved_window_inventory_is_read_only_ordered_and_payload_free() {
+        use std::os::unix::fs::symlink;
+        let root = temporary_state_dir("inventory");
+        let dir = root.join("windows");
+        assert!(saved_windows_in(&dir, 8).unwrap().is_empty());
+        assert!(!dir.exists());
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let first = dir.join("window-4-2-6.state");
+        let last = dir.join("window-3-5.state");
+        for (path, instant) in [(&first, 100), (&last, 50)] {
+            fs::write(path, "tab=/private/place").unwrap();
+            File::open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(instant))
+                .unwrap();
+        }
+        fs::write(dir.join("window-3-4.active"), "live").unwrap();
+        fs::write(dir.join("window-9-8.active.corrupt-1-2-3"), "backup").unwrap();
+        fs::write(dir.join("notes.state"), "other").unwrap();
+        symlink(&first, dir.join("window-1-2.state")).unwrap();
+        fs::hard_link(dir.join("notes.state"), dir.join("window-11-22.state")).unwrap();
+        assert!(saved_windows_in(&dir, 6).is_err());
+        let entries = saved_windows_in(&dir, 7).unwrap();
+        assert_eq!(
+            serde_json::to_value(&entries).unwrap(),
+            serde_json::json!([
+                {"id":"4-2-6","modified_unix_seconds":100,"size_bytes":18},
+                {"id":"3-5","modified_unix_seconds":50,"size_bytes":18},
+            ])
+        );
+        assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o755);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 7);
+        let alias = root.join("alias");
+        symlink(&dir, &alias).unwrap();
+        assert!(saved_windows_in(&alias, 10).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_window_claim_is_exclusive_and_never_falls_back() {
+        let directory = temporary_state_dir("claim-explicit");
+        let selected = directory.join("window-1-2.state");
+        let other = directory.join("window-8-9-10.state");
+        fs::write(&selected, "tab=/chosen").unwrap();
+        fs::write(&other, "tab=/other").unwrap();
+        let id = SavedWindowId::parse("1-2").unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let successes = std::thread::scope(|scope| {
+            let launch = |owner| {
+                let paths = choice_paths(&directory, owner);
+                barrier.wait();
+                let result = claim_selected_window(&paths, &id);
+                if let Ok((payload, parsed)) = result {
+                    assert_eq!(payload, "tab=/chosen");
+                    assert_eq!(parsed.tabs.len(), 1);
+                    assert_eq!(fs::read_to_string(paths.active).unwrap(), payload);
+                    true
+                } else {
+                    assert!(!paths.active.exists());
+                    false
+                }
+            };
+            let contender = scope.spawn(move || launch(21));
+            usize::from(launch(22)) + usize::from(contender.join().unwrap())
+        });
+        assert_eq!(successes, 1);
+        assert!(!selected.exists());
+        assert!(claim_selected_window(&choice_paths(&directory, 23), &id).is_err());
+        assert_eq!(fs::read_to_string(other).unwrap(), "tab=/other");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn invalid_or_unavailable_window_selection_preserves_the_originals() {
+        for bad in [
+            "",
+            "../1-2",
+            "3-4.state",
+            "1-2.active",
+            "1--2",
+            "-2",
+            "1-2-3-4",
+            "１-2",
+        ] {
+            assert!(SavedWindowId::parse(bad).is_none(), "{bad}");
+        }
+        let directory = temporary_state_dir("invalid-selection");
+        let paths = choice_paths(&directory, 21);
+        let id = SavedWindowId::parse("1-2-3").unwrap();
+        let source = directory.join("window-1-2-3.state");
+        for bytes in [b"".as_slice(), b"\xff", b"tab=name\t{\"broken\":"] {
+            fs::write(&source, bytes).unwrap();
+            assert!(claim_selected_window(&paths, &id).is_err());
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+            assert!(!paths.active.exists());
+        }
+        fs::remove_file(&source).unwrap();
+        let other = directory.join("window-77-888.active");
+        fs::write(&other, "tab=/live").unwrap();
+        std::os::unix::fs::symlink(&other, &source).unwrap();
+        assert!(claim_selected_window(&paths, &id).is_err());
+        fs::remove_file(&source).unwrap();
+        fs::hard_link(&other, &source).unwrap();
+        assert!(claim_selected_window(&paths, &id).is_err());
+        fs::remove_file(&source).unwrap();
+        fs::write(&source, "tab=/saved").unwrap();
+        fs::write(&paths.active, "tab=/already-active").unwrap();
+        assert!(claim_selected_window(&paths, &id).is_err());
+        assert_eq!(fs::read_to_string(&source).unwrap(), "tab=/saved");
+        assert_eq!(
+            fs::read_to_string(&paths.active).unwrap(),
+            "tab=/already-active"
+        );
+        assert_eq!(fs::read_to_string(other).unwrap(), "tab=/live");
         fs::remove_dir_all(directory).unwrap();
     }
 

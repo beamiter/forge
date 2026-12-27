@@ -441,3 +441,59 @@ fn active_tab_mapping_preserves_legacy_paths_and_empty_snapshot_contract() {
     assert_eq!(current, Some(0));
     assert_eq!(tabs.len(), 1);
 }
+
+#[test]
+fn saved_window_cli_lists_metadata_without_a_display_or_a_restore() {
+    use std::fs;
+    use std::process::Command;
+
+    let root = std::env::temp_dir().join(format!("forge-list-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&root).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_forge"))
+            .args(args)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("FORGE_CONFIG")
+            .env("HOME", &root)
+            .env("XDG_CONFIG_HOME", &root)
+            .env("XDG_STATE_HOME", &root)
+            .env("XDG_CACHE_HOME", &root)
+            .output()
+            .unwrap()
+    };
+    let list = || {
+        let output = run(&["--list-windows", "--json"]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let windows = root.join("forge/windows");
+    assert_eq!(list(), serde_json::json!({"windows":[]}));
+    assert!(!windows.exists());
+    fs::create_dir_all(&windows).unwrap();
+    let source = windows.join("window-1-2-3.state");
+    let private = "tab=/private/example";
+    fs::write(&source, private).unwrap();
+    fs::write(windows.join("window-2-3-4.active"), "running").unwrap();
+    let modified = fs::metadata(&source)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert_eq!(
+        list(),
+        serde_json::json!({"windows":[{
+            "id":"1-2-3","size_bytes":private.len(),"modified_unix_seconds":modified
+        }]})
+    );
+    for args in [
+        vec!["--restore-window=../1-2-3"],
+        vec!["--restore-window", "1-2-3", "--safe-mode"],
+    ] {
+        assert_eq!(run(&args).status.code(), Some(2));
+    }
+    assert_eq!(fs::read_to_string(source).unwrap(), private);
+    fs::remove_dir_all(root).unwrap();
+}
