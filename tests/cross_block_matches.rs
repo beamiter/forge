@@ -1,6 +1,5 @@
 //! Exercise the production scanner without a display or the VTE oracle.
-#[path = "../src/block_view/cross_block_matches.rs"]
-mod cross_block_matches;
+use jterm_core::{cross_block_matches, prepared_search};
 
 use cross_block_matches::activation;
 
@@ -30,8 +29,6 @@ fn dense_hits_respect_the_original_paint_budget_and_allow_later_jumps() {
     assert!(unpainted.highlights.is_empty());
 }
 
-#[path = "../src/block_view/prepared_search.rs"]
-mod prepared_search;
 use cross_block_matches::line_hit;
 use prepared_search::{PatternOptions, PreparedSearch};
 
@@ -129,7 +126,7 @@ fn whole_word_respects_combining_marks_and_regex_syntax() {
     let re = whole_word("e", false);
     assert!(line_hit(&re, "e\u{301} e² e_ e号", true).is_none());
     let re = whole_word("(?x)foo | foobar # comment", true);
-    assert!(re.is_match("foobar"));
+    assert!(prepared_search::LinePattern::fast(&re).is_match("foobar"));
     let options = PatternOptions {
         regex: true,
         whole_word: true,

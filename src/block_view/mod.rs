@@ -39,6 +39,7 @@ use jterm_core::screen_replay::{
 use jterm_core::terminal_report::{classify_terminal_report, TerminalReport};
 #[cfg(any(test, forge_legacy_renderer))]
 use jterm_core::wheel::WheelAccumulator;
+use jterm_core::{cross_block_matches, prepared_search};
 #[cfg(forge_shared_terminal)]
 use jterm_gtk_view::authenticated_boundaries::{
     private_command_id as command_id_uses_shell_token, AuthenticatedBoundaries,
@@ -59,7 +60,6 @@ mod codex_compact;
 mod codex_ide_ui;
 pub(crate) use codex_ide_ui::choose_project as open_codex_ide;
 mod command_row;
-mod cross_block_matches;
 mod cross_selection;
 mod text_surface;
 use text_surface::TerminalTextSurface;
@@ -88,7 +88,6 @@ mod onboarding;
 mod paste_feedback;
 #[cfg(forge_shared_terminal)]
 mod paste_order;
-mod prepared_search;
 mod resize_presentation;
 use resize_presentation::InlineResize;
 mod review;
