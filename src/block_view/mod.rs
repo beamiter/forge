@@ -13994,14 +13994,10 @@ fn live_content_extent_for(origin_row: i64, cursor_row: i64, grid_rows: i64) -> 
 /// Fenwick tree, so "which card owns document pixel y" is a descent of the
 /// tree in O(log N) and both viewport edges reduce to two such descents.
 ///
-/// It is a cache over `block_data`, kept honest by two rules that between them
-/// cover every writer. Every structural mutation of that list changes its
-/// length, which [`Self::reconcile`] notices and answers with a rebuild. Every
-/// height written *without* a length change either patches this index in the
-/// same statement — [`Self::set_height`], used by the visibility appliers,
-/// which are the only writers that run per scroll frame — or marks it stale
-/// with [`Self::mark_stale`], which the filter, collapse, density and refit
-/// paths do because none of them run per frame and a rebuild there is free.
+/// It mirrors `block_data`. Retention can remove the oldest cards and append
+/// replacements before the next visibility pass, keeping the same length.
+/// Check both end IDs as well as length in O(1). In-place height edits must
+/// patch this index with [`Self::set_height`] or call [`Self::mark_stale`].
 ///
 /// A rebuild is also the signal [`apply_visible_indices_with_measurement`]
 /// needs: see [`Self::take_full_sweep_due`].
@@ -14009,6 +14005,7 @@ fn live_content_extent_for(origin_row: i64, cursor_row: i64, grid_rows: i64) -> 
 pub(crate) struct BlockDocumentIndex {
     /// One [`block_document_height`] per card, mirroring `block_data`.
     heights: Vec<i32>,
+    endpoints: Option<(u64, u64)>,
     /// 1-based Fenwick tree over `heights`. The sums are `i64` so a corrupt or
     /// extreme stored height cannot overflow the running total a descent
     /// compares against; the old walk saturated its `i32` accumulator instead,
@@ -14028,10 +14025,14 @@ pub(crate) struct BlockDocumentIndex {
 }
 
 impl BlockDocumentIndex {
-    /// Bring the index up to date. O(1) unless the list changed length or a
-    /// non-frame writer marked it stale, and O(N) exactly then.
+    /// Bring the index up to date in O(1) unless the document changed.
     fn reconcile(&mut self, block_data: &VecDeque<BlockData>) {
-        if self.stale || self.heights.len() != block_data.len() {
+        let endpoints = block_data
+            .front()
+            .zip(block_data.back())
+            .map(|(first, last)| (first.id, last.id));
+        if self.stale || self.heights.len() != block_data.len() || self.endpoints != endpoints {
+            self.endpoints = endpoints;
             self.rebuild(block_data);
         }
     }
@@ -14447,6 +14448,30 @@ impl VirtualizableCard for FinishedBlock {
 
     fn remember_allocated_height(&self, height: i32) {
         FinishedBlock::remember_allocated_height(self, height);
+    }
+}
+
+/// A virtualized card can acquire its real height one layout after it was
+/// revealed. Refresh that small rendered set *before* locating the next
+/// viewport. Otherwise a final range clamp can select an obsolete window,
+/// park the actual tail, and leave no further scroll signal to correct it.
+fn refresh_rendered_heights<C: VirtualizableCard>(
+    finished: &[C],
+    block_data: &mut VecDeque<BlockData>,
+    index: &mut BlockDocumentIndex,
+    visible: &std::collections::HashSet<usize>,
+) {
+    for &i in visible {
+        let (Some(card), Some(data)) = (finished.get(i), block_data.get_mut(i)) else {
+            continue;
+        };
+        if !card.is_filtered_out() {
+            let height = card.allocated_height();
+            if height > 1 && height != data.estimated_height {
+                data.estimated_height = height;
+                index.set_height(i, height);
+            }
+        }
     }
 }
 
@@ -18605,8 +18630,10 @@ impl TermView {
                     // now: otherwise the programmatic flag has been cleared by
                     // the time the idle runs and a follow-bottom pin is mistaken
                     // for the user scrolling into history.
-                    let caused_by_programmatic_scroll =
-                        programmatic_scroll.get() || reader_controller.preserving_reader();
+                    let bottom = (adj.upper() - adj.page_size()).max(adj.lower());
+                    let caused_by_programmatic_scroll = programmatic_scroll.get()
+                        || reader_controller.preserving_reader()
+                        || reader_controller.following_bottom_clamp(adj.value(), bottom);
                     // A user move — scrollbar drag, keyboard, find, bookmark or
                     // palette jump, a wheel GTK handled itself — states its
                     // intent right here, from value against bottom, the rule
@@ -18615,7 +18642,6 @@ impl TermView {
                     // full-page agent card never leaves for a move shorter than
                     // a page: the next repaint's follow-bottom pin undid it.
                     if !caused_by_programmatic_scroll && !fullscreen.get() {
-                        let bottom = (adj.upper() - adj.page_size()).max(adj.lower());
                         user_scrolled.set(user_scroll_intent(adj.value(), bottom));
                     }
                     if check_pending.get() {
@@ -19953,12 +19979,18 @@ impl TermView {
                     // completed between the signal and this callback.
                     let adj = scroll.vadjustment();
                     let margin = config.borrow().virtual_scroll_margin;
-                    let block_data_ref = block_data.borrow();
+                    let mut block_data_ref = block_data.borrow_mut();
                     // Resolve the strict and hysteresis windows from one prefix
                     // index; both use the same GTK geometry, and the index is
                     // only rebuilt when the document actually moved under it.
                     let mut index_ref = document_index.borrow_mut();
                     index_ref.reconcile(&block_data_ref);
+                    refresh_rendered_heights(
+                        &finished.borrow(),
+                        &mut block_data_ref,
+                        &mut index_ref,
+                        &visible.borrow(),
+                    );
                     let Some((next_viewport, loose_viewport)) = viewport_state_pair_for_scroll(
                         &index_ref,
                         adj.value(),
@@ -30311,11 +30343,37 @@ mod tests {
             }
         }
 
-        // A length change is the one thing a patch cannot express, and the one
-        // thing `reconcile` detects without being told.
+        // Reconcile structural changes as well as explicit invalidations.
         blocks.push_back(block_with_height(77));
         index.reconcile(&blocks);
         assert_eq!(index.total(), document_index_of(&blocks).total());
+    }
+
+    #[test]
+    fn bounded_history_rebuilds_after_replacing_a_prefix_between_frames() {
+        let block = |id, height| {
+            let mut item = block_with_height(height);
+            item.id = id;
+            item
+        };
+        let mut blocks: VecDeque<_> = (0..200).map(|id| block(id, 67)).collect();
+        let mut index = document_index_of(&blocks);
+        assert!(index.take_full_sweep_due());
+
+        // The pane evicts first, then appends. No scroll tick observes
+        // the transient shorter document. The old index ended at 13,400.
+        blocks.drain(..184);
+        blocks.extend((200..384).map(|id| block(id, 82)));
+        index.reconcile(&blocks);
+        let bottom = 16 * 67 + 184 * 82;
+        assert_eq!(index.total(), i64::from(bottom));
+        assert_eq!(viewport_edges(&index, bottom - 417, bottom), (194, 199));
+        assert!(index.take_full_sweep_due(), "park new offscreen cards");
+        index.reconcile(&blocks);
+        assert!(
+            !index.take_full_sweep_due(),
+            "a scroll tick stays differential"
+        );
     }
 
     /// A finished card as the visibility pass sees it: the filter bit, the
@@ -30390,6 +30448,22 @@ mod tests {
         fn remember_allocated_height(&self, height: i32) {
             self.placeholder.set(height);
         }
+    }
+
+    #[test]
+    fn remeasured_rendered_cards_do_not_leave_the_tail_past_the_viewport() {
+        let mut blocks: VecDeque<_> = (0..200).map(|_| block_with_height(82)).collect();
+        let visible = std::collections::HashSet::from([188, 189, 190, 191]);
+        for &i in &visible {
+            blocks[i].estimated_height = 429;
+        }
+        let cards: Vec<_> = (0..200).map(|_| FakeCard::rendered(82)).collect();
+        let mut index = document_index_of(&blocks);
+        let bottom = 200 * 82;
+        assert!(viewport_edges(&index, bottom - 417, bottom).1 < 199);
+        super::refresh_rendered_heights(&cards, &mut blocks, &mut index, &visible);
+        assert_eq!(viewport_edges(&index, bottom - 417, bottom), (194, 199));
+        assert_eq!(index.total(), document_index_of(&blocks).total());
     }
 
     #[test]

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 from native import Atspi, accessible_text, application_nodes, start_accessibility, wait_for
-from native_jsh import send, window_for, xdotool
+from native_jsh import send, shared_screen, window_for, xdotool
 
 runtime = runpy.run_path(str(Path(__file__).with_name('test-shared-find-native.py')))
 application = runtime['application']
@@ -155,6 +155,79 @@ def run(binary, root, mode):
         print(f'Forge {mode} preserved the selected result, clipboard and PTY input.')
 
 
+# Keep the size at the real retention cap between two different documents.
+# A cached length alone leaves the second viewport pointed at stale heights.
+RETAINED_SHELL = r'''#!/usr/bin/python3
+from pathlib import Path
+import time
+root = Path(__file__).parent
+prompt = '\x1b]133;A\x07live> \x1b]133;B\x07'
+print(prompt.replace("live>", "ready>"), end="", flush=True)
+for label, commands in [('first', range(200)), ('second', range(200, 384))]:
+    deadline = time.monotonic() + 120
+    while not (root / label).exists():
+        if time.monotonic() > deadline:
+            raise TimeoutError(f'No test driver signal for {label}')
+        time.sleep(0.01)
+    for i in commands:
+        cmd = f'retained-{i:04}'
+        print(prompt + cmd)
+        print(f'\x1b]133;C;id={i};cmdline_url={cmd}\x07')
+        print(f'output-{i:04} 检查')
+        if i >= 200:
+            print('second line\nthird line')
+        print(f'\x1b]133;D;0;id={i}\x07', end='', flush=True)
+    print(prompt.replace('live>', label + '>'), end='', flush=True)
+input()
+'''
+
+
+def run_retained_window(binary, root):
+    config, env = fixture(root, 'block', RETAINED_SHELL)
+    with config.open('a') as extra:
+        extra.write('jsh_update_check = "never"\nmax_visible_blocks = 200\nvirtual_scroll_margin = 1\n')
+    for key in ('FORGE_MAX_BLOCKS', 'FORGE_VSCROLL_MARGIN'):
+        env.pop(key, None)
+    with application(binary, config, env, root / 'forge.log', restore=False) as process:
+        pid = process.pid
+        window = window_for(pid)
+        xdotool('windowsize', '--sync', window, '1200', '720')
+        wait_for('active block surface', lambda: 'ready> ' in accessible_text(shared_screen(pid)))
+
+        observed = None
+
+        def bounded_tail(expected):
+            nonlocal observed
+            mounted = []
+            for node in application_nodes(pid):
+                if node.get_role() != Atspi.Role.TEXT:
+                    continue
+                if not node.get_state_set().contains(Atspi.StateType.SHOWING):
+                    continue
+                command = accessible_text(node)
+                if command.startswith('retained-'):
+                    mounted.append((command, node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)))
+            # The viewport plus two generous margins is a small fraction of
+            # 200 cards. SHOWING alone includes off-screen full GTK widgets.
+            screen = shared_screen(pid)
+            if screen is None:
+                return False
+            end = screen.get_component_iface().get_extents(Atspi.CoordType.WINDOW).y
+            observed = len(mounted), [(cmd, box.y) for cmd, box in mounted[-4:]]
+            return (0 < len(mounted) <= 64
+                    and any(command == expected for command, _ in mounted)
+                    and any(0 <= bounds.y < end and bounds.height > 0 for _, bounds in mounted))
+
+        for label, last in [('first', 'retained-0199'), ('second', 'retained-0383')]:
+            (root / label).touch()
+            wait_for(f'{label} burst applied', lambda: label + '> ' in accessible_text(shared_screen(pid)))
+            try:
+                wait_for(f'visible bounded window ending at {last}', lambda: bounded_tail(last))
+            except RuntimeError as error:
+                raise AssertionError(f'Missing {last}, observed count and tail positions {observed}') from error
+        print('retained block viewport survives 184 replacements at the 200-card cap')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
@@ -163,3 +236,4 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='forge-context-') as directory:
         for mode in ('block', 'chat', 'unified'):
             run(args.binary.resolve(strict=True), Path(directory) / mode, mode)
+        run_retained_window(args.binary.resolve(strict=True), Path(directory) / 'retained')

@@ -146,6 +146,16 @@ impl ScrollDebouncer {
         }
     }
 
+    /// A growing history can shrink again as GTK allocates its cards.
+    /// The synchronous bottom clamp belongs to an active follow animation.
+    /// A subsequent prefix eviction can move the value before the idle probe,
+    /// making that probe mistake the clamp for someone reading old output.
+    pub(super) fn following_bottom_clamp(&self, value: f64, bottom: f64) -> bool {
+        self.drive.get() == CanvasDrive::Follow
+            && !self.user_scrolled_up.get()
+            && !user_scroll_intent(value, bottom)
+    }
+
     /// Layout clamps while retained cards are hidden are not user navigation.
     pub(crate) fn preserving_reader(&self) -> bool {
         self.reader_anchor.borrow().is_some()
@@ -1347,6 +1357,18 @@ mod tests {
             rebuilt.widget().is_visible(),
             "the matching-filter no-op must agree with the recycled GTK property"
         );
+    }
+
+    #[test]
+    fn only_a_live_follow_at_the_clamped_bottom_owns_the_adjustment() {
+        let controller =
+            ScrollDebouncer::with_scroll_lock(Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        assert!(!controller.following_bottom_clamp(17486.0, 17486.0));
+        controller.drive.set(CanvasDrive::Follow);
+        assert!(controller.following_bottom_clamp(17486.0, 17486.0));
+        assert!(!controller.following_bottom_clamp(17485.99, 17486.0));
+        controller.user_scrolled_up.set(true);
+        assert!(!controller.following_bottom_clamp(17486.0, 17486.0));
     }
 
     #[test]
