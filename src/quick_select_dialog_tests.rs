@@ -401,9 +401,19 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     open_marks();
     assert!(!mark_action("Invert matches").is_sensitive());
     assert!(!mark_action("Copy paths").is_sensitive());
+    assert!(!mark_action("Copy directories").is_sensitive());
     mark_action("Show marked").emit_clicked();
     back_from_marks();
     assert_visible(40);
+    open_marks();
+    let directories = mark_action("Copy directories");
+    assert!(directories.is_sensitive());
+    assert!(directories
+        .tooltip_text()
+        .unwrap()
+        .contains("1 unique parent directory from visible marks"));
+    press(Key::Escape, ModifierType::empty());
+    back_from_marks();
     press(Key::Insert, ModifierType::empty());
     assert_visible(42);
     assert!(status.text().starts_with("Showing 1 marked"));
@@ -717,10 +727,16 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             && gtk::prelude::RootExt::focus(&window).is_some_and(|w| w.is_ancestor(&owner))
     });
 
-    // Both entry points share the real clipboard submission and dismissal path.
-    for via_menu in [false, true] {
+    // Both projections share the real clipboard submission and dismissal path.
+    let paths = "./one.rs\n./two.rs\nsrc/three.rs";
+    for (action, expected) in [
+        (None, paths),
+        (Some("Copy paths"), paths),
+        (Some("Copy directories"), ".\nsrc"),
+    ] {
         let mut picker = QuickSelect::new();
-        picker.scan("./one.rs:2 ./one.rs#L7 https://example.org/a.rs#L3 ./two.rs:4:1");
+        picker
+            .scan("./one.rs:2 ./one.rs#L7 https://example.org/a.rs#L3 ./two.rs:4:1 src/three.rs:5");
         owner.clipboard().set_text("untouched");
         present(
             &window,
@@ -735,7 +751,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 .visible_dialog()
                 .is_some_and(|dialog| dialog.is_mapped())
         });
-        if via_menu {
+        if let Some(name) = action {
             let mut controls = Vec::new();
             descendants(window.visible_dialog().unwrap().upcast_ref(), &mut controls);
             let menu = controls
@@ -755,12 +771,19 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             });
             menu.popup();
             let popup = menu.popover().unwrap();
-            let button = menu_item(&popup, "Copy paths");
+            let button = menu_item(&popup, name);
             wait_for("mapped path copy button", || {
                 button.is_mapped() && button.width() > 0
             });
             assert!(button.is_sensitive());
-            assert!(button.tooltip_text().unwrap().contains("2 unique paths"));
+            assert!(menu_item(&popup, "Copy paths")
+                .tooltip_text()
+                .unwrap()
+                .contains("3 unique paths"));
+            assert!(menu_item(&popup, "Copy directories")
+                .tooltip_text()
+                .unwrap()
+                .contains("2 unique parent directories"));
             button.emit_clicked();
         } else {
             press(
@@ -772,7 +795,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             .block_on(owner.clipboard().read_text_future())
             .unwrap()
             .unwrap();
-        assert_eq!(copied, "./one.rs\n./two.rs", "via_menu={via_menu}");
+        assert_eq!(copied, expected, "action={action:?}");
         wait_for("path copy closes picker", || !owns_keyboard(&window));
     }
     window.close();

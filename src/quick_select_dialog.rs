@@ -973,18 +973,24 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             }
         })
     };
-    let copy_paths = {
+    let copy_files = |project: fn(&QuickSelect) -> Option<String>| {
         let input = find_input.clone();
         let finish = finish.clone();
         let snapshot = snapshot.clone();
         move || {
             if !input.resume_preedit() {
-                let text = snapshot.borrow().copy_paths();
+                let text = project(&snapshot.borrow());
                 finish(text);
             }
         }
     };
-    filters::install_mark_menu(&query, &results, copy_paths.clone());
+    let copy_paths = copy_files(QuickSelect::copy_paths);
+    filters::install_mark_menu(
+        &query,
+        &results,
+        copy_paths.clone(),
+        copy_files(QuickSelect::copy_directories),
+    );
     list.connect_row_activated({
         let snapshot = snapshot.clone();
         let finish = finish.clone();

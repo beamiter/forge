@@ -534,6 +534,34 @@ fn local_file_parts(mut leaf: &str) -> (&str, Option<SourceSpan>) {
     (leaf, line.map(|line| SourceSpan::point(line, column)))
 }
 
+// Logs can contain Windows and Unix paths side by side. Preserve their
+// spelling on either host, without guessing a cwd or resolving components.
+fn parent_directory(path: &str) -> Option<&str> {
+    let path = if path.starts_with(crate::artifact_uri::PREFIX) {
+        // An artifact fragment can contain slashes unrelated to the path.
+        path.split_once('#').map_or(path, |(name, _)| name)
+    } else {
+        path
+    };
+    let (parent, leaf) = path.rsplit_once(['/', '\\'])?;
+    if matches!(leaf, "" | "." | "..") {
+        return None;
+    }
+    // A UNC share is already a root. Never copy a bare server name.
+    if let Some(unc) = path.strip_prefix(r"\\").or_else(|| path.strip_prefix("//")) {
+        let (server, rest) = unc.split_once(['/', '\\'])?;
+        let (share, _) = rest.split_once(['/', '\\'])?;
+        if server.is_empty() || share.is_empty() {
+            return None;
+        }
+    }
+    if parent.is_empty() || matches!(parent.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':']) {
+        // "/" and "C:\" include the separator. "C:" alone is drive-relative.
+        return Some(&path[..parent.len() + 1]);
+    }
+    Some(parent)
+}
+
 // Put a separator on both sides so "src" cannot match "src-old".
 // Keep the displayed spelling, with no path resolution or URL decoding.
 fn directory_pattern(pattern: &str) -> Option<String> {
@@ -1364,6 +1392,27 @@ impl QuickSelect {
     pub fn copy_paths(&self) -> Option<String> {
         let paths: Vec<_> = self.distinct_paths().collect();
         (!paths.is_empty()).then(|| paths.join("\n"))
+    }
+
+    /// Count both menu actions in one pass over the source locations.
+    pub fn path_counts(&self) -> (usize, usize) {
+        let mut paths = 0;
+        let directories: HashSet<_> = self
+            .distinct_paths()
+            .inspect(|_| paths += 1)
+            .filter_map(parent_directory)
+            .collect();
+        (paths, directories.len())
+    }
+
+    pub fn copy_directories(&self) -> Option<String> {
+        let mut seen = HashSet::new();
+        let directories: Vec<_> = self
+            .distinct_paths()
+            .filter_map(parent_directory)
+            .filter(|&directory| seen.insert(directory))
+            .collect();
+        (!directories.is_empty()).then(|| directories.join("\n"))
     }
 
     /// Only original, visible values belong in the JSON array. Do not
@@ -3211,6 +3260,71 @@ mod tests {
         picker.clear_marks();
         picker.filter_marked();
         assert_eq!(picker.copy_paths(), None);
+    }
+
+    #[test]
+    fn directory_copy_keeps_explicit_parents_in_snapshot_order_across_platforms() {
+        let mut picker = QuickSelect::new();
+        picker.scan("src/main.rs:2 src/lib.rs:10 src/main.rs#L3 Src/x.rs:8 ./here.rs ../up.rs");
+        picker.scan("/root.rs:1 /src/one.rs:4:3 ./src/two.rs ./src/../three.rs");
+        picker.scan(r#"C:\one.cs:8 C:/two.cs:1 "D:\My Files\源.cs(8,2)" "#);
+        picker.scan(r#"\\host\share\one.rs:2 \\host\share\sub\two.rs:1"#);
+        picker.scan("sandbox:/mnt/data/图%20表/one.rs#L2 sandbox:/mnt/data/x.rs#ref/other");
+        picker.scan_archive("src/again.rs:42 历史/旧.rs:4", std::iter::empty());
+        let expected = [
+            "src",
+            "Src",
+            ".",
+            "..",
+            "/",
+            "/src",
+            "./src",
+            "./src/..",
+            r"C:\",
+            "C:/",
+            r"D:\My Files",
+            r"\\host\share",
+            r"\\host\share\sub",
+            "sandbox:/mnt/data/图%20表",
+            "sandbox:/mnt/data",
+            "历史",
+        ];
+        assert_eq!(picker.copy_directories(), Some(expected.join("\n")));
+        assert_eq!(picker.path_counts(), (18, expected.len()));
+        assert_eq!(picker.copy_at(0).as_deref(), Some("src/main.rs:2"));
+        picker.filter("source:history");
+        assert_eq!(picker.copy_directories().as_deref(), Some("src\n历史"));
+    }
+
+    #[test]
+    fn directory_copy_skips_roots_bare_names_urls_and_hidden_marks() {
+        let mut picker = QuickSelect::new();
+        picker.scan(r#"README.md#L9 C:\ \\host\share //host/share ./folder/ ./dir/.. /"#);
+        picker.scan("https://example.org/src/a.rs#L9 file:///tmp/b.rs 127.0.0.1:22");
+        assert!(picker.copy_paths().is_some());
+        assert_eq!(picker.copy_directories(), None);
+        assert_eq!(picker.path_counts().1, 0);
+
+        let mut picker = QuickSelect::new();
+        picker.scan("src/one.rs:7 tests/two.rs:9 elsewhere/three.rs:11");
+        picker.set_marked(0, true);
+        picker.set_marked(1, true);
+        picker.filter("line:9");
+        assert_eq!(picker.path_counts(), (1, 1));
+        assert_eq!(picker.copy_directories().as_deref(), Some("tests"));
+        for query in ["line:11", "line:0", "no-match", "-\"unfinished"] {
+            picker.filter(query);
+            assert_eq!(picker.path_counts(), (0, 0));
+            assert_eq!(picker.copy_directories(), None, "{query}");
+        }
+        picker.filter_marked();
+        assert_eq!(picker.copy_directories(), None);
+        picker.filter("line:11");
+        picker.filter_marked();
+        assert_eq!(picker.copy_directories().as_deref(), Some("src\ntests"));
+        picker.clear_marks();
+        picker.filter_marked();
+        assert_eq!(picker.copy_directories(), None);
     }
 
     #[test]

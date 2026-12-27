@@ -156,6 +156,7 @@ pub(super) fn install_mark_menu(
     query: &gtk::Entry,
     results: &Rc<Results>,
     copy_paths: impl Fn() + 'static,
+    copy_directories: impl Fn() + 'static,
 ) {
     let menu = &results.mark_menu;
     menu.set_icon_name("pan-down-symbolic");
@@ -165,10 +166,10 @@ pub(super) fn install_mark_menu(
     let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
     let choice = |name: &str, shortcut: &str| {
         let button = item(name, &shortcut.replace("Control", "Ctrl"), false);
-        button.update_property(&[
-            gtk::accessible::Property::Label(name),
-            gtk::accessible::Property::KeyShortcuts(shortcut),
-        ]);
+        button.update_property(&[gtk::accessible::Property::Label(name)]);
+        if !shortcut.is_empty() {
+            button.update_property(&[gtk::accessible::Property::KeyShortcuts(shortcut)]);
+        }
         items.append(&button);
         button
     };
@@ -202,6 +203,10 @@ pub(super) fn install_mark_menu(
     });
     let paths = choice("Copy paths", "Control+Shift+Enter");
     on_choice(&paths, &popup, query, &results.input, move |_| copy_paths());
+    let directories = choice("Copy directories", "");
+    on_choice(&directories, &popup, query, &results.input, move |_| {
+        copy_directories()
+    });
     popup.connect_show({
         let results = Rc::downgrade(results);
         move |_| {
@@ -220,7 +225,7 @@ pub(super) fn install_mark_menu(
                 unmark.set_sensitive(snapshot.marked_len() != 0 && snapshot.batch_len() != 0);
                 undo.set_sensitive(snapshot.can_undo_marks());
                 redo.set_sensitive(snapshot.can_redo_marks());
-                let count = snapshot.distinct_paths().count();
+                let (count, directory_count) = snapshot.path_counts();
                 let scope = if snapshot.marked_len() != 0 {
                     "visible marks"
                 } else {
@@ -233,6 +238,13 @@ pub(super) fn install_mark_menu(
                 paths.set_sensitive(count != 0);
                 paths.set_tooltip_text(Some(&help));
                 paths.update_property(&[gtk::accessible::Property::Description(&help)]);
+                let noun = if directory_count == 1 { "directory" } else { "directories" };
+                let help = format!(
+                    "Copy {directory_count} unique parent {noun} from {scope}, one per line. Skip URLs and paths without an explicit parent."
+                );
+                directories.set_sensitive(directory_count != 0);
+                directories.set_tooltip_text(Some(&help));
+                directories.update_property(&[gtk::accessible::Property::Description(&help)]);
             }
         }
     });
