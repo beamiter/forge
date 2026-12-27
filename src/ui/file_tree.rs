@@ -231,37 +231,42 @@ fn entries_remain_current(expected: &[FileEntry], current: &[FileEntry]) -> bool
     })
 }
 
-fn surviving_selected_paths(selected: &[FileEntry], current: &[FileEntry]) -> Vec<PathBuf> {
-    selected
-        .iter()
-        .filter(|selected| {
-            selected.is_item()
-                && current.iter().any(|entry| {
-                    entry.is_item()
-                        && entry.path == selected.path
-                        && entry.is_dir == selected.is_dir
-                })
-        })
-        .map(|entry| entry.path.clone())
-        .collect()
-}
-
-fn selection_paths_after_reconcile(
+/// Resolve all targets in one pass over visible rows. A prior selection
+/// requires the same file/directory kind. Explicit create/rename targets
+/// override it and can be either kind. Status rows can share a real path.
+fn visit_reconciled_selection(
     selected: &[FileEntry],
-    current: &[FileEntry],
     preferred: Option<&[PathBuf]>,
-) -> Vec<PathBuf> {
-    match preferred {
-        Some(paths) => paths
+    visible: impl IntoIterator<Item = (u32, glib::BoxedAnyObject)>,
+    mut select: impl FnMut(u32),
+) {
+    let mut targets: HashMap<&Path, Option<bool>> = match preferred {
+        Some(paths) => paths.iter().map(|path| (path.as_path(), None)).collect(),
+        None => selected
             .iter()
-            .filter(|path| {
-                current
-                    .iter()
-                    .any(|entry| entry.is_item() && entry.path == path.as_path())
-            })
-            .cloned()
+            .filter(|entry| entry.is_item())
+            .map(|entry| (entry.path.as_path(), Some(entry.is_dir)))
             .collect(),
-        None => surviving_selected_paths(selected, current),
+    };
+    if targets.is_empty() {
+        return;
+    }
+    for (position, boxed) in visible {
+        let Ok(entry) = boxed.try_borrow::<FileEntry>() else {
+            continue;
+        };
+        let path = entry.path.as_path();
+        if entry.is_item()
+            && targets
+                .get(path)
+                .is_some_and(|kind| kind.is_none_or(|is_dir| is_dir == entry.is_dir))
+        {
+            targets.remove(path);
+            select(position);
+            if targets.is_empty() {
+                break;
+            }
+        }
     }
 }
 
@@ -1845,14 +1850,17 @@ impl FileTreeModel {
         if selected_before.is_empty() && preferred.is_none() {
             return;
         }
-        let current = self.materialized_entries();
-        let survivors = selection_paths_after_reconcile(selected_before, &current, preferred);
+        let visible = (0..self.filter_model.n_items()).filter_map(|position| {
+            let row = self
+                .filter_model
+                .item(position)
+                .and_downcast::<TreeListRow>()?;
+            Some((position, boxed_entry_from_row(&row)?))
+        });
         let desired = gtk4::Bitset::new_empty();
-        for path in survivors {
-            if let Some(position) = self.flat_position_of(&path) {
-                desired.add(position);
-            }
-        }
+        visit_reconciled_selection(selected_before, preferred, visible, |position| {
+            desired.add(position);
+        });
         let selected = self.selection.selection();
         if !selected.equals(&desired) {
             let mask = desired.copy();
@@ -8067,36 +8075,76 @@ mod tests {
     #[test]
     fn refresh_selection_keeps_only_paths_that_survive_reconciliation() {
         let selected = vec![test_entry("/p/a", false), test_entry("/p/b", false)];
-        let current = vec![
+        let positions = |current: &[FileEntry], preferred: Option<&[PathBuf]>| {
+            let rows = (0..).zip(current.iter().cloned().map(glib::BoxedAnyObject::new));
+            let mut positions = Vec::new();
+            visit_reconciled_selection(&selected, preferred, rows, |index| positions.push(index));
+            positions
+        };
+        let current = [
+            test_entry("/p/c", true),
+            FileEntry::directory_status(Path::new("/p/b"), DirectoryRowStatus::Loading),
             test_entry("/p/a", false),
-            test_entry("/p/c", false),
-            test_entry("/p/d", false),
         ];
-
         assert_eq!(
-            surviving_selected_paths(&selected, &current),
-            vec![PathBuf::from("/p/a")]
+            positions(&current, None),
+            [2],
+            "skip absent and status rows"
+        );
+        let retyped = [test_entry("/p/a", true), test_entry("/p/b", false)];
+        assert_eq!(positions(&retyped, None), [1], "reject replacements");
+        let created = [PathBuf::from("/p/c")];
+        assert_eq!(positions(&current, Some(&created)), [0]);
+        assert!(positions(&current, Some(&[PathBuf::from("/p/missing")])).is_empty());
+        assert!(positions(&current, Some(&[])).is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refresh_selection_keeps_distinct_non_utf8_paths_with_the_same_label() {
+        use std::os::unix::ffi::OsStrExt;
+        let item = |bytes: &[u8]| {
+            let path = Path::new(std::ffi::OsStr::from_bytes(bytes));
+            FileEntry {
+                name: path.to_string_lossy().into_owned(),
+                path: path.to_path_buf(),
+                is_dir: false,
+                status: None,
+            }
+        };
+        let first = item(b"/r/file-\xfe");
+        let second = item(b"/r/file-\xff");
+        assert_eq!(first.name, second.name);
+        let rows = (0..).zip([first, second.clone()].map(glib::BoxedAnyObject::new));
+        let mut positions = Vec::new();
+        visit_reconciled_selection(&[second], None, rows, |index| positions.push(index));
+        assert_eq!(positions, [1]);
+    }
+
+    #[test]
+    fn refresh_resolves_a_full_selection_in_one_visible_pass() {
+        let selected: Vec<_> = (0..MAX_DIRECTORY_ENTRIES)
+            .map(|i| test_entry(&format!("/p/{i}"), false))
+            .collect();
+        let mut visits = 0;
+        let rows = (0..).zip(selected.iter().rev().map(|entry| {
+            visits += 1;
+            glib::BoxedAnyObject::new(entry.clone())
+        }));
+        let mut positions = Vec::new();
+        visit_reconciled_selection(&selected, None, rows, |index| positions.push(index));
+        assert_eq!(visits, MAX_DIRECTORY_ENTRIES);
+        assert_eq!(
+            positions,
+            (0..MAX_DIRECTORY_ENTRIES as u32).collect::<Vec<_>>()
         );
 
-        let retyped = vec![test_entry("/p/a", true), test_entry("/p/b", false)];
-        assert_eq!(
-            surviving_selected_paths(&selected, &retyped),
-            vec![PathBuf::from("/p/b")],
-            "a path retyped from file to directory is a replacement row"
-        );
-
-        let created = vec![PathBuf::from("/p/c")];
-        assert_eq!(
-            selection_paths_after_reconcile(&selected, &current, Some(&created)),
-            created,
-            "successful create/rename selects its reconciled destination"
-        );
-        assert!(selection_paths_after_reconcile(
-            &selected,
-            &current,
-            Some(&[PathBuf::from("/p/missing")])
-        )
-        .is_empty());
+        let rows = (0..).zip(selected.iter().take(2).map(|entry| {
+            visits += 1;
+            glib::BoxedAnyObject::new(entry.clone())
+        }));
+        visit_reconciled_selection(&selected[..1], None, rows, |index| assert_eq!(index, 0));
+        assert_eq!(visits, MAX_DIRECTORY_ENTRIES + 1, "stop at the last target");
     }
 
     #[test]
@@ -8440,6 +8488,30 @@ mod tests {
         model.apply_filter(String::new());
         assert_eq!(model.filter_model.n_items(), 3);
         assert_eq!(changes.get(), 3);
+
+        assert!(model.selection.select_all());
+        let selected = model.selected_entries_snapshot();
+        model.apply_filter("match".into());
+        model.reconcile_selection(&selected, None);
+        assert_eq!(
+            model.selection.selection().size(),
+            2,
+            "only visible matches"
+        );
+        let before = selection_changes.get();
+        model.reconcile_selection(&selected, None);
+        assert_eq!(
+            selection_changes.get(),
+            before,
+            "keep a stable multi-selection"
+        );
+        let preferred = [
+            PathBuf::from("/r/other.txt"),
+            PathBuf::from("/r/future-match.txt"),
+        ];
+        model.reconcile_selection(&selected, Some(&preferred));
+        assert_eq!(model.selection.selection().size(), 1);
+        assert!(model.selection.is_selected(1), "use the filtered position");
     }
 
     #[test]
