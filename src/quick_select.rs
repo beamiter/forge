@@ -1342,6 +1342,15 @@ impl QuickSelect {
         self.toggle_marks(self.visible & self.marked)
     }
 
+    /// Narrow the saved batch to the marked matches. Never drop the last
+    /// mark here: an empty set would make batch copy include every match.
+    pub fn keep_visible_marks(&mut self) -> RowMask {
+        if self.visible_marked_len() == 0 {
+            return RowMask(0);
+        }
+        self.toggle_marks(self.marked & !self.visible)
+    }
+
     /// Toggle only the visible rows. A second inversion of the same
     /// filter restores the batch, including any marks hidden by it.
     pub fn invert_matches(&mut self) -> RowMask {
@@ -1354,6 +1363,10 @@ impl QuickSelect {
 
     pub fn marked_len(&self) -> usize {
         self.marked.count_ones() as usize
+    }
+
+    pub fn visible_marked_len(&self) -> usize {
+        (self.marked & self.visible).count_ones() as usize
     }
 
     pub fn batch_len(&self) -> usize {
@@ -1428,7 +1441,7 @@ impl QuickSelect {
             let _ = write!(
                 status,
                 " · {}/{} marked",
-                self.batch_len(),
+                self.visible_marked_len(),
                 self.marked_len()
             );
         }
@@ -3365,6 +3378,58 @@ mod tests {
             picker.copy_json().as_deref(),
             Some(r#"["./note.md","./two.rs"]"#)
         );
+    }
+
+    #[test]
+    fn keeping_visible_marks_prunes_the_batch_in_one_undoable_step() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./one.rs ./two.md ./three.rs");
+        picker.scan_archive("./old.rs", std::iter::empty());
+        picker.set_marked(0, true);
+        picker.set_marked(1, true);
+        picker.set_marked(3, true);
+        picker.filter("source:grid -ext:md");
+        assert_eq!(picker.status(), "2 of 4 · 1/3 marked");
+        assert_eq!(picker.keep_visible_marks().collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(picker.status(), "2 of 4 · 1/1 marked");
+        assert_eq!(picker.copy_all().as_deref(), Some("./one.rs"));
+        assert_eq!(picker.keep_visible_marks().len(), 0);
+        picker.filter("");
+        assert_eq!(picker.copy_paths().as_deref(), Some("./one.rs"));
+        assert!(!picker.can_mark_range(0));
+        assert_eq!(picker.undo_marks().collect::<Vec<_>>(), [1, 3]);
+        assert!(picker.can_mark_range(0), "restore the hidden anchor");
+        assert_eq!(
+            picker.copy_all().as_deref(),
+            Some("./one.rs\n./two.md\n./old.rs")
+        );
+        picker.filter_marked();
+        assert_eq!(picker.keep_visible_marks().len(), 0);
+        assert_eq!(picker.redo_marks().collect::<Vec<_>>(), [1, 3]);
+        picker.filter_marked();
+        assert_eq!(picker.len(), 1);
+        assert_eq!(picker.copy_row(0).as_deref(), Some("./one.rs"));
+    }
+
+    #[test]
+    fn keeping_visible_marks_never_widens_a_hidden_only_batch_or_discards_redo() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./one.rs ./two.md");
+        assert_eq!(picker.keep_visible_marks().len(), 0);
+        assert!(!picker.can_undo_marks());
+        picker.set_marked(0, true);
+        picker.set_marked(1, true);
+        picker.undo_marks();
+        for query in ["ext:md", "no-such-result", "-line:1-"] {
+            picker.filter(query);
+            assert_eq!(picker.keep_visible_marks().len(), 0);
+            assert_eq!(picker.marked_len(), 1);
+            assert_eq!(picker.copy_all(), None);
+            assert_eq!(picker.copy_json(), None);
+            assert_eq!(picker.copy_paths(), None);
+        }
+        picker.filter("");
+        assert_eq!(picker.redo_marks().collect::<Vec<_>>(), [1]);
     }
 
     #[test]

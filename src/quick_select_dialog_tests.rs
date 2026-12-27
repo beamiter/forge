@@ -328,6 +328,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(copy.is_sensitive());
     assert!(!all.is_sensitive() && !json.is_sensitive());
     press(Key::F3, ModifierType::SHIFT_MASK);
+    press(Key::F3, ModifierType::CONTROL_MASK);
     assert!(status.text().contains("0/2 marked"));
     gesture(
         Key::KP_Enter,
@@ -347,6 +348,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert_visible(40);
     open_marks();
     assert!(!mark_action("Mark range").is_sensitive());
+    assert!(!mark_action("Keep visible marks").is_sensitive());
     press(Key::Escape, ModifierType::empty());
     back_from_marks();
     press(Key::Down, ModifierType::empty());
@@ -394,6 +396,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
 
     query.set_text("-port:443-");
     press(Key::F3, ModifierType::empty());
+    press(Key::F3, ModifierType::CONTROL_MASK);
     press(Key::F4, ModifierType::empty());
     assert!(!marks.is_sensitive() && !copy.is_sensitive());
     assert!(mark(40).is_active() && mark(42).is_active());
@@ -402,6 +405,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(marks.is_sensitive() && !mark_matches.is_sensitive());
     open_marks();
     assert!(!mark_action("Invert matches").is_sensitive());
+    assert!(!mark_action("Keep visible marks").is_sensitive());
     assert!(!mark_action("Copy paths").is_sensitive());
     assert!(!mark_action("Copy directories").is_sensitive());
     mark_action("Show marked").emit_clicked();
@@ -475,6 +479,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(status.text().contains("0/2 marked"));
     open_marks();
     assert!(!mark_action("Unmark matches").is_sensitive());
+    assert!(!mark_action("Keep visible marks").is_sensitive());
     mark_action("Invert matches").emit_clicked();
     back_from_marks();
     assert!(status.text().contains("40/42 marked"));
@@ -500,6 +505,32 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::F2, invert);
     assert!(mark(1).is_active());
     assert!(status.text().contains("1/3 marked"));
+    // Keep the checked grid row without adding the other grid matches.
+    // Releasing Ctrl on a held F3 must not also open review.
+    gesture(
+        Key::F3,
+        ModifierType::CONTROL_MASK,
+        Some(ModifierType::empty()),
+    );
+    assert!(status.text().contains("1/1 marked"));
+    assert!(mark(1).is_active() && !mark(40).is_active() && !mark(42).is_active());
+    assert_eq!(list.selected_row().unwrap().index(), 1);
+    press(Key::F4, ModifierType::empty());
+    assert!(status.text().contains("1/3 marked"));
+    open_marks();
+    let keep = mark_action("Keep visible marks");
+    assert!(keep.is_sensitive());
+    assert!(keep
+        .tooltip_text()
+        .unwrap()
+        .contains("Keep 1 visible and unmark 2 hidden"));
+    keep.emit_clicked();
+    back_from_marks();
+    assert_eq!(query.text(), "source:grid");
+    assert_visible(1);
+    assert!(status.text().contains("1/1 marked"));
+    press(Key::F4, ModifierType::empty());
+    assert!(mark(1).is_active() && mark(40).is_active() && mark(42).is_active());
     press(Key::Insert, ModifierType::empty());
     assert!(status.text().contains("0/2 marked"));
     assert!(!all.is_sensitive() && !json.is_sensitive());
@@ -673,6 +704,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         (Key::F1, ModifierType::empty()),
         (Key::F3, ModifierType::empty()),
         (Key::F3, ModifierType::SHIFT_MASK),
+        (Key::F3, ModifierType::CONTROL_MASK),
         (Key::F4, ModifierType::empty()),
         (Key::F4, ModifierType::SHIFT_MASK),
         (Key::F2, ModifierType::empty()),

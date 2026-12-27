@@ -144,14 +144,18 @@ pub(super) fn menu(query: &gtk::Entry, input: &FindInput) -> gtk::MenuButton {
         });
         items.append(&button);
     }
+    set_menu_items(&popup, &items);
+    menu
+}
+
+fn set_menu_items(popup: &gtk::Popover, items: &gtk::Box) {
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
         .max_content_height(360)
-        .child(&items)
+        .child(items)
         .build();
     popup.set_child(Some(&scroll));
-    menu
 }
 
 pub(super) fn install_mark_menu(
@@ -191,6 +195,9 @@ pub(super) fn install_mark_menu(
     let unmark = action("Unmark matches", "Control+F2", |results| {
         results.update_marks(QuickSelect::unmark_matches)
     });
+    let keep = action("Keep visible marks", "Control+F3", |results| {
+        results.update_marks(QuickSelect::keep_visible_marks)
+    });
     let show = action("Show marked", "F3", Results::toggle_review);
     let back = action("Back to filter", "F3", Results::toggle_review);
     let range = action("Mark range", "Shift+F3", Results::mark_range);
@@ -224,7 +231,17 @@ pub(super) fn install_mark_menu(
                         .is_some_and(|target| snapshot.can_mark_range(target)),
                 );
                 invert.set_sensitive(snapshot.len() != 0);
-                unmark.set_sensitive(snapshot.marked_len() != 0 && snapshot.batch_len() != 0);
+                let visible = snapshot.visible_marked_len();
+                let hidden = snapshot.marked_len() - visible;
+                unmark.set_sensitive(visible != 0);
+                keep.set_sensitive(visible != 0 && hidden != 0);
+                let help = if visible != 0 && hidden != 0 {
+                    format!("Keep {visible} visible and unmark {hidden} hidden. Press F4 to undo.")
+                } else {
+                    "Requires both visible and hidden marks.".to_owned()
+                };
+                keep.set_tooltip_text(Some(&help));
+                keep.update_property(&[gtk::accessible::Property::Description(&help)]);
                 undo.set_sensitive(snapshot.can_undo_marks());
                 redo.set_sensitive(snapshot.can_redo_marks());
                 let (count, directory_count) = snapshot.path_counts();
@@ -250,5 +267,5 @@ pub(super) fn install_mark_menu(
             }
         }
     });
-    popup.set_child(Some(&items));
+    set_menu_items(&popup, &items);
 }

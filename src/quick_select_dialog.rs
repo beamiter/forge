@@ -878,7 +878,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     let clear = gtk::Button::builder()
         .icon_name("edit-clear-symbolic")
         .tooltip_text(
-            "Clear all marks, including hidden results (Shift+F2)\nUnmark only current matches (Ctrl+F2)",
+            "Clear all marks, including hidden results (Shift+F2)\nUnmark only current matches (Ctrl+F2)\nKeep only visible marks (Ctrl+F3)",
         )
         .focus_on_click(false)
         .build();
@@ -1143,6 +1143,10 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             };
             if !repeat {
                 results.update_marks(update);
+            }
+        } else if key == Key::F3 && mods == ModifierType::CONTROL_MASK {
+            if !repeat {
+                results.update_marks(QuickSelect::keep_visible_marks);
             }
         } else if key == Key::F3 && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
             if !repeat {
