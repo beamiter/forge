@@ -25889,14 +25889,34 @@ mod tests {
             }
         };
         capture_owner("forge-selection-shelf-wide.png");
+        // The PTY resize can land a frame after the window allocation.
+        // Do not attribute a pending resize to opening the inspector.
+        let wide_width = owner.width();
+        let winsize = view.pty.test_slave_winsize();
+        let wait_for_resize = |wide: bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                settle();
+                let grid = view.pty.test_slave_winsize();
+                if (wide && owner.width() == wide_width && grid == winsize)
+                    || (!wide && owner.width() < wide_width && grid.0 < winsize.0)
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "owner resize stalled: wide={wide}, width={}, grid={grid:?}",
+                    owner.width()
+                );
+            }
+        };
         owner.set_default_size(360, 720);
-        settle();
+        wait_for_resize(false);
         assert!(shelf.width() <= owner.width());
         capture_owner("forge-selection-shelf-narrow.png");
         owner.set_default_size(900, 720);
-        settle();
+        wait_for_resize(true);
         view.unread_count.set(7);
-        let winsize = view.pty.test_slave_winsize();
         let scroll = view.block_scroll.vadjustment().value();
         shelf.emit_clicked();
         settle();
