@@ -144,26 +144,34 @@ pub(super) fn menu(query: &gtk::Entry, input: &FindInput) -> gtk::MenuButton {
     menu
 }
 
-pub(super) fn install_mark_menu(query: &gtk::Entry, results: &Rc<Results>) {
+pub(super) fn install_mark_menu(
+    query: &gtk::Entry,
+    results: &Rc<Results>,
+    copy_paths: impl Fn() + 'static,
+) {
     let menu = &results.mark_menu;
     menu.set_icon_name("pan-down-symbolic");
     menu.set_tooltip_text(Some("More mark actions"));
     menu.update_property(&[gtk::accessible::Property::Label("More mark actions")]);
     let popup = popup_for(menu, query);
     let items = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let action = |name: &str, shortcut: &str, update: fn(&Rc<Results>)| {
+    let choice = |name: &str, shortcut: &str| {
         let button = item(name, &shortcut.replace("Control", "Ctrl"), false);
         button.update_property(&[
             gtk::accessible::Property::Label(name),
             gtk::accessible::Property::KeyShortcuts(shortcut),
         ]);
+        items.append(&button);
+        button
+    };
+    let action = |name: &str, shortcut: &str, update: fn(&Rc<Results>)| {
+        let button = choice(name, shortcut);
         let weak_results = Rc::downgrade(results);
         on_choice(&button, &popup, query, &results.input, move |_| {
             if let Some(results) = weak_results.upgrade() {
                 update(&results);
             }
         });
-        items.append(&button);
         button
     };
     let invert = action("Invert matches", "Control+Shift+F2", |results| {
@@ -184,6 +192,8 @@ pub(super) fn install_mark_menu(query: &gtk::Entry, results: &Rc<Results>) {
     let redo = action("Redo marks", "Shift+F4", |results| {
         results.update_marks(QuickSelect::redo_marks)
     });
+    let paths = choice("Copy paths", "Control+Shift+Enter");
+    on_choice(&paths, &popup, query, &results.input, move |_| copy_paths());
     popup.connect_show({
         let results = Rc::downgrade(results);
         move |_| {
@@ -202,6 +212,19 @@ pub(super) fn install_mark_menu(query: &gtk::Entry, results: &Rc<Results>) {
                 unmark.set_sensitive(snapshot.marked_len() != 0 && snapshot.batch_len() != 0);
                 undo.set_sensitive(snapshot.can_undo_marks());
                 redo.set_sensitive(snapshot.can_redo_marks());
+                let count = snapshot.distinct_paths().count();
+                let scope = if snapshot.marked_len() != 0 {
+                    "visible marks"
+                } else {
+                    "matches"
+                };
+                let noun = if count == 1 { "path" } else { "paths" };
+                let help = format!(
+                    "Copy {count} unique {noun} from {scope}, one per line. Remove line and column numbers and skip URLs and other non-path items."
+                );
+                paths.set_sensitive(count != 0);
+                paths.set_tooltip_text(Some(&help));
+                paths.update_property(&[gtk::accessible::Property::Description(&help)]);
             }
         }
     });

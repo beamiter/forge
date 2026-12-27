@@ -1326,6 +1326,33 @@ impl QuickSelect {
             .map(|(_, item)| item.value.to_string())
     }
 
+    /// Keep snapshot order and exact spelling. Search keys may change UTF-8
+    /// byte lengths, so parse the original text for this explicit projection.
+    pub fn distinct_paths(&self) -> impl Iterator<Item = &str> {
+        let mut seen = HashSet::new();
+        self.batch_rows().filter_map(move |id| {
+            let item = &self.items[id];
+            if item.kind != "Path" {
+                return None;
+            }
+            let value = item.value.as_ref();
+            let file = file_parts(item.kind, value);
+            // Filename filters also ignore certain malformed suffixes.
+            // Only a validated location authorizes removing one here.
+            let path = if file.span.is_some() {
+                &value[..file.name.end]
+            } else {
+                value
+            };
+            seen.insert(path).then_some(path)
+        })
+    }
+
+    pub fn copy_paths(&self) -> Option<String> {
+        let paths: Vec<_> = self.distinct_paths().collect();
+        (!paths.is_empty()).then(|| paths.join("\n"))
+    }
+
     /// Only original, visible values belong in the JSON array. Do not
     /// overwrite the clipboard with [] while a filter is incomplete.
     pub fn copy_json(&self) -> Option<String> {
@@ -3094,6 +3121,64 @@ mod tests {
         assert_eq!(picker.copy_all(), None);
         assert_eq!(picker.copy_at(0), None);
         assert_eq!(picker.copy_json(), None);
+    }
+
+    #[test]
+    fn path_copy_strips_only_valid_coordinates_and_preserves_original_spelling() {
+        let mut picker = QuickSelect::new();
+        picker.scan(r#"src/İtem.RS:12:4 src/İtem.RS#L7C2-L9C4 src/İtem.RS src/İtem.rs:8 README.md#L7-L12 Program.cs(8,3): error "C:\My Files\主程序.cs(21)" C:/src/demo.rs:9:1 sandbox:/mnt/data/report.pdf#L9"#);
+        picker.scan_archive("src/İtem.RS:88 ./old.rs:4", std::iter::empty());
+        let expected = [
+            "src/İtem.RS",
+            "src/İtem.rs",
+            "README.md",
+            "Program.cs",
+            r"C:\My Files\主程序.cs",
+            "C:/src/demo.rs",
+            "sandbox:/mnt/data/report.pdf",
+            "./old.rs",
+        ];
+        assert_eq!(picker.copy_paths(), Some(expected.join("\n")));
+        assert_eq!(picker.copy_at(0).as_deref(), Some("src/İtem.RS:12:4"));
+        picker.filter("line:88");
+        assert_eq!(picker.copy_paths().as_deref(), Some("src/İtem.RS"));
+        assert_eq!(picker.copy_all().as_deref(), Some("src/İtem.RS:88"));
+
+        let mut picker = QuickSelect::new();
+        let literal = [
+            "./dir/file.rs:0",
+            "./dir/file.rs:9:0",
+            "./dir/file.rs:9:1:2",
+            "./src/a.rs#L7-L2",
+            "./src/file(2)",
+            "./dir/notes:todo",
+            "./dir/name(9).rs",
+        ];
+        picker.scan(&literal.join(" "));
+        assert_eq!(picker.copy_paths(), Some(literal.join("\n")));
+    }
+
+    #[test]
+    fn path_copy_never_widens_a_hidden_invalid_or_non_path_batch() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./one.rs:1 ./two.rs:2 https://host/src/main.rs#L5 file:///tmp/test.rs:6 127.0.0.1:443 deadbeef");
+        assert_eq!(picker.copy_paths().as_deref(), Some("./one.rs\n./two.rs"));
+        picker.filter("type:url,address,hash");
+        assert_eq!(picker.copy_paths(), None);
+        picker.mark_matches();
+        picker.filter("");
+        assert_eq!(picker.copy_paths(), None);
+        picker.set_marked(1, true);
+        assert_eq!(picker.copy_paths().as_deref(), Some("./two.rs"));
+        for query in ["line:1", "-type:typo", "line:1-", "no-such-path"] {
+            picker.filter(query);
+            assert_eq!(picker.copy_paths(), None, "{query}");
+        }
+        picker.filter_marked();
+        assert_eq!(picker.copy_paths().as_deref(), Some("./two.rs"));
+        picker.clear_marks();
+        picker.filter_marked();
+        assert_eq!(picker.copy_paths(), None);
     }
 
     #[test]

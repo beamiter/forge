@@ -151,8 +151,8 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             .and_downcast::<gtk::CheckButton>()
             .unwrap()
     };
-    let controllers = dialog.observe_controllers();
     let gesture = |key: Key, mods: ModifierType, repeat: Option<ModifierType>| {
+        let controllers = window.visible_dialog().unwrap().observe_controllers();
         for i in 0..controllers.n_items() {
             if let Some(keys) = controllers
                 .item(i)
@@ -192,9 +192,9 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         marks.popup();
         wait_for("mark actions are mapped", || marks_popup.is_mapped());
     };
-    let mark_action = |name: &str| {
+    let menu_item = |popup: &gtk::Popover, name: &str| {
         let mut controls = Vec::new();
-        descendants(marks_popup.upcast_ref(), &mut controls);
+        descendants(popup.upcast_ref(), &mut controls);
         controls
             .iter()
             .filter_map(|w| w.downcast_ref::<gtk::Label>())
@@ -204,6 +204,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             .and_downcast::<gtk::Button>()
             .unwrap()
     };
+    let mark_action = |name: &str| menu_item(&marks_popup, name);
     let back_from_marks = || {
         wait_for("return to filter after a mark action", || {
             !marks.is_active() && !marks_popup.is_mapped() && text.is_focus()
@@ -272,6 +273,10 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         press(Key::_1, ModifierType::ALT_MASK);
         press(Key::Return, ModifierType::CONTROL_MASK);
         press(Key::Return, ModifierType::SHIFT_MASK);
+        press(
+            Key::Return,
+            ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK,
+        );
         assert!(owns_keyboard(&window));
     }
     // GTK truncates a paste to the entry's character limit. At 2048 the
@@ -332,6 +337,12 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(!all.is_sensitive() && !json.is_sensitive());
     press(Key::F3, ModifierType::SHIFT_MASK);
     assert!(status.text().contains("0/2 marked"));
+    gesture(
+        Key::KP_Enter,
+        ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK,
+        Some(ModifierType::empty()),
+    );
+    assert!(owns_keyboard(&window));
     // Review bypasses a valid filter without erasing its selection or
     // caret. A second F3 restores the same grid row and hidden-only batch.
     press(Key::Page_Down, ModifierType::empty());
@@ -364,6 +375,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(marks.is_sensitive() && !mark_matches.is_sensitive());
     open_marks();
     assert!(!mark_action("Invert matches").is_sensitive());
+    assert!(!mark_action("Copy paths").is_sensitive());
     mark_action("Show marked").emit_clicked();
     back_from_marks();
     assert_visible(40);
@@ -609,6 +621,10 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         (Key::Insert, ModifierType::empty()),
         (Key::_1, ModifierType::ALT_MASK),
         (Key::Return, ModifierType::CONTROL_MASK),
+        (
+            Key::Return,
+            ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK,
+        ),
     ] {
         assert!(copy.grab_focus());
         press(key, mods);
@@ -664,6 +680,53 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         !owns_keyboard(&window)
             && gtk::prelude::RootExt::focus(&window).is_some_and(|w| w.is_ancestor(&owner))
     });
+
+    // Both entry points share the real clipboard submission and dismissal path.
+    for via_menu in [false, true] {
+        let mut picker = QuickSelect::new();
+        picker.scan("./one.rs:2 ./one.rs#L7 https://example.org/a.rs#L3 ./two.rs:4:1");
+        owner.clipboard().set_text("untouched");
+        present(
+            &window,
+            owner.upcast_ref(),
+            Source {
+                initial: picker.into(),
+                reload: Box::new(|| None),
+            },
+        );
+        wait_for("mapped path picker", || {
+            window
+                .visible_dialog()
+                .is_some_and(|dialog| dialog.is_mapped())
+        });
+        if via_menu {
+            let mut controls = Vec::new();
+            descendants(window.visible_dialog().unwrap().upcast_ref(), &mut controls);
+            let menu = controls
+                .iter()
+                .filter_map(|w| w.downcast_ref::<gtk::MenuButton>())
+                .find(|menu| menu.icon_name().as_deref() == Some("pan-down-symbolic"))
+                .unwrap();
+            menu.popup();
+            let popup = menu.popover().unwrap();
+            wait_for("path copy menu", || popup.is_mapped());
+            let button = menu_item(&popup, "Copy paths");
+            assert!(button.is_sensitive());
+            assert!(button.tooltip_text().unwrap().contains("2 unique paths"));
+            button.emit_clicked();
+        } else {
+            press(
+                Key::Return,
+                ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK,
+            );
+        }
+        wait_for("path copy closes picker", || !owns_keyboard(&window));
+        let copied = gtk::glib::MainContext::default()
+            .block_on(owner.clipboard().read_text_future())
+            .unwrap()
+            .unwrap();
+        assert_eq!(copied, "./one.rs\n./two.rs");
+    }
     window.close();
 }
 

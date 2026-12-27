@@ -896,7 +896,6 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         mark_menu: mark_menu.clone(),
         return_row: Cell::new(None),
     });
-    filters::install_mark_menu(&query, &results);
     let mark_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     mark_group.add_css_class("linked");
     mark_group.append(&mark_matches);
@@ -960,6 +959,18 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             }
         })
     };
+    let copy_paths = {
+        let input = find_input.clone();
+        let finish = finish.clone();
+        let snapshot = snapshot.clone();
+        move || {
+            if !input.resume_preedit() {
+                let text = snapshot.borrow().copy_paths();
+                finish(text);
+            }
+        }
+    };
+    filters::install_mark_menu(&query, &results, copy_paths.clone());
     list.connect_row_activated({
         let snapshot = snapshot.clone();
         let finish = finish.clone();
@@ -1151,6 +1162,13 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             };
             let text = snapshot.borrow().copy_at(number as usize - 1);
             finish(text);
+        } else if mods == (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
+            && matches!(key, Key::Return | Key::KP_Enter)
+        {
+            // Even an empty path batch owns this press. Lifting modifiers
+            // during repeat must not copy an unrelated URL instead.
+            crate::enter_ownership::claim_pressed();
+            copy_paths();
         } else if mods == ModifierType::SHIFT_MASK && matches!(key, Key::Return | Key::KP_Enter) {
             let text = snapshot.borrow().copy_json();
             finish(text);
