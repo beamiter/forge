@@ -47,10 +47,15 @@ tty.setraw(0)
 def emit(text):
     os.write(1, text)
 
-def wait_to_enter_alternate_screen():
-    deadline = time.monotonic() + 45
-    while not (root / 'enter-alternate').exists() and time.monotonic() < deadline:
-        time.sleep(0.02)
+def wait_for_trigger(name):
+    # Never manufacture a new match while the driver is still checking the
+    # previous state. Its individual UI actions have their own timeouts.
+    trigger = root / name
+    deadline = time.monotonic() + 120
+    while not trigger.exists():
+        if time.monotonic() >= deadline:
+            raise SystemExit(f'No test driver signal: {name}')
+        time.sleep(0.01)
 
 if root.name in ('unified', 'vte'):
     emit(b'shared-find-probe archived\r\n')
@@ -60,23 +65,19 @@ if root.name in ('unified', 'vte'):
             emit(b'shared-find-probe backup\r\n')
     if (root / 'defer-live-match').exists():
         emit(b'ready-before-narrow-resize\r\n')
-        deadline = time.monotonic() + 15
-        while not (root / 'publish-live-match').exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
+        wait_for_trigger('publish-live-match')
     emit(b'shared-find-probe live\r\n')
 else:
     emit(b'\x1b]133;A\x07$ \x1b]133;B\x07\r\n\x1b]133;C;cmdline_url=previous\x07')
     emit(b'shared-find-probe finished\r\n')
     emit(b'\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07\r\n\x1b]133;C;cmdline_url=current\x07')
     emit(b'shared-find-probe live\r\n')
-    wait_to_enter_alternate_screen()
+    wait_for_trigger('enter-alternate')
     emit(b'\x1b[?1049hfull-screen-find-probe\r\n')
     (root / 'alternate-input').write_bytes(os.read(0, 1))
     emit(b'\x1b[?1049l\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07')
 if root.name == 'vte':
-    deadline = time.monotonic() + 45
-    while not (root / 'extra-output').exists() and time.monotonic() < deadline:
-        time.sleep(0.02)
+    wait_for_trigger('extra-output')
     emit(b'shared-find-probe updated\r\n')
     (root / 'ordinary-input').write_bytes(os.read(0, 1))
     time.sleep(30)
