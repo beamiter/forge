@@ -1,4 +1,4 @@
-use crate::quick_select::QuickSelect;
+use crate::quick_select::{QuickSelect, MAX_QUERY_CHARS};
 use adw::prelude::*;
 use gtk::gdk::{Key, ModifierType};
 use gtk4 as gtk;
@@ -668,7 +668,9 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     body.set_margin_bottom(12);
     let query = gtk::Entry::builder()
         .placeholder_text("Filter, e.g. ext:rs line:7-20")
-        .max_length(2048)
+        // Keep one extra character so a clipped paste cannot be parsed
+        // as a shorter, valid query.
+        .max_length((MAX_QUERY_CHARS + 1) as i32)
         .build();
     query.update_property(&[gtk::accessible::Property::Label(
         "Filter Quick Select results",

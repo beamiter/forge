@@ -6,6 +6,8 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Block marking and copying when a pasted Quick Select filter exceeds 2,048
+  characters so a truncated exclusion cannot change which results are copied.
 - Press F2 to mark all Quick Select matches across successive filters.
   Clear the query to copy the combined set, or press Shift+F2 to unmark all rows.
 - Filter Quick Select links by protocol with `scheme:https,wss` or `协议：https、ssh`.

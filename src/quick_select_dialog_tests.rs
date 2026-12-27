@@ -236,6 +236,25 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         press(Key::Return, ModifierType::SHIFT_MASK);
         assert!(owns_keyboard(&window));
     }
+    // GTK truncates a paste to the entry's character limit. At 2048 the
+    // prefix ends in a different, but still valid, exclusion: -scheme:http.
+    let padding = " ".repeat(MAX_QUERY_CHARS - "-scheme:http".len());
+    owner
+        .clipboard()
+        .set_text(&format!("{padding}-scheme:https extra"));
+    query.set_text("");
+    text.emit_paste_clipboard();
+    wait_for("overlong paste reaches the entry", || {
+        query.text().chars().count() == MAX_QUERY_CHARS + 1
+    });
+    assert!(query.text().ends_with("-scheme:https"));
+    assert!(status.text().starts_with("Filter too long"));
+    assert!(!copy.is_sensitive() && !all.is_sensitive() && !json.is_sensitive());
+    press(Key::F2, ModifierType::empty());
+    assert!(!clear.is_visible());
+    press(Key::Return, ModifierType::CONTROL_MASK);
+    assert!(owns_keyboard(&window));
+    owner.clipboard().set_text("untouched");
     query.set_text("目录：历史/中文项目 col:9876");
     assert!(copy.is_sensitive());
     assert_visible(40);
@@ -337,7 +356,11 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(!copy.is_sensitive());
     query.set_text("类型：网址 host:example.test");
     assert!(copy.is_sensitive());
-    let full = "中".repeat(query.max_length() as usize - 4);
+    let prefix = "中".repeat(MAX_QUERY_CHARS - " host:example.org".len());
+    query.set_text(&prefix);
+    add_host();
+    assert_eq!(query.text(), format!("{prefix} host:example.org"));
+    let full = format!("{prefix}中");
     query.set_text(&full);
     add_host();
     assert_eq!(query.text(), full);

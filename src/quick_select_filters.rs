@@ -27,7 +27,7 @@ fn insert_example(entry: &gtk::Entry, example: &str) {
     let addition = format!("{space}{example}");
     // GtkEntry would otherwise accept just the prefix that still fits.
     // A truncated exclusion could silently broaden the clipboard contents.
-    if end + addition.chars().count() as i32 > entry.max_length() {
+    if end + addition.chars().count() as i32 > MAX_QUERY_CHARS as i32 {
         entry.error_bell();
         return;
     }

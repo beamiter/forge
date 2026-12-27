@@ -7,6 +7,7 @@ use std::{
 };
 
 pub(crate) const MAX_BYTES: usize = 128 * 1024;
+pub(crate) const MAX_QUERY_CHARS: usize = 2048;
 const MAX_ITEMS: usize = 128;
 const _: () = assert!(MAX_ITEMS <= u128::BITS as usize);
 const MAX_VALUE: usize = 2048;
@@ -63,6 +64,7 @@ impl GridLine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FilterError {
     Unavailable,
+    TooLong,
     Type,
     Source,
     Scheme,
@@ -802,6 +804,12 @@ impl QuickSelect {
         if self.error == Some(FilterError::Unavailable) {
             return;
         }
+        // Check the original character count before trimming or folding.
+        // A truncated exclusion can still be valid, e.g. -scheme:http[s].
+        if query.len() > MAX_QUERY_CHARS && query.chars().nth(MAX_QUERY_CHARS).is_some() {
+            self.error = Some(FilterError::TooLong);
+            return;
+        }
         self.error = None;
         if query.trim().is_empty() {
             self.visible.extend(0..self.items.len());
@@ -1107,6 +1115,7 @@ impl QuickSelect {
     pub fn filter_error(&self) -> Option<&'static str> {
         match self.error? {
             FilterError::Unavailable => Some("Snapshot unavailable"),
+            FilterError::TooLong => Some("Filter too long"),
             FilterError::Line => Some("Invalid line"),
             FilterError::Column => Some("Invalid column"),
             FilterError::Directory => Some("Invalid directory"),
@@ -1125,6 +1134,9 @@ impl QuickSelect {
         match self.error? {
             FilterError::Unavailable => {
                 Some("Cannot read the displayed terminal. Press F5 to retry.")
+            }
+            FilterError::TooLong => {
+                Some("Shorten the filter to 2048 characters and check the last term.")
             }
             FilterError::Line => Some("Try line:7,12-20 or -行号：8-10"),
             FilterError::Column => Some("Try col:3,8-12 or -列号：2"),
@@ -1756,6 +1768,38 @@ mod tests {
         assert_eq!(
             picker.copy_all().as_deref(),
             Some("https://example.org:443/")
+        );
+    }
+
+    #[test]
+    fn overlong_filters_never_copy_or_mark_a_valid_prefix() {
+        let mut picker = QuickSelect::new();
+        picker.scan("http://first.test https://second.test");
+        let exact = format!(
+            "{}-scheme:https",
+            "　".repeat(MAX_QUERY_CHARS - "-scheme:https".len())
+        );
+        picker.filter(&exact);
+        assert_eq!(picker.copy_all().as_deref(), Some("http://first.test"));
+        picker.mark_matches();
+
+        // Removing the last character of the overlong input would instead
+        // exclude HTTP and expose the HTTPS result.
+        for query in [format!(" {exact}"), " ".repeat(MAX_QUERY_CHARS + 1)] {
+            picker.filter(&query);
+            assert_eq!(picker.filter_error(), Some("Filter too long"));
+            assert_eq!(picker.copy_at(0), None);
+            assert_eq!(picker.copy_row(0), None);
+            assert_eq!(picker.copy_all(), None);
+            assert_eq!(picker.copy_json(), None);
+            picker.mark_matches();
+            assert_eq!(picker.marked_len(), 1);
+        }
+        picker.filter(&exact);
+        assert_eq!(picker.filter_error(), None);
+        assert_eq!(
+            picker.copy_json().as_deref(),
+            Some(r#"["http://first.test"]"#)
         );
     }
 
