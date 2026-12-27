@@ -1670,16 +1670,26 @@ fn loaded_prefix_for_live(
     loaded[start..].to_vec()
 }
 
+// Snapshot admission counts bytes to clone. The load and save queues
+// own the allocations, including any spare String capacity.
+fn history_content_bytes(block: &BlockData, measure: impl Fn(&String) -> usize) -> usize {
+    [
+        Some(&block.prompt),
+        Some(&block.cmd),
+        block.cmd_markup.as_ref(),
+        Some(&block.output),
+        block.output_notice.as_ref(),
+        block.cwd.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(measure)
+    .fold(block.finished_document_bytes(), usize::saturating_add)
+}
+
 fn estimated_block_payload_bytes(block: &BlockData) -> u64 {
-    let strings = block
-        .prompt
-        .len()
-        .saturating_add(block.cmd.len())
-        .saturating_add(block.cmd_markup.as_ref().map_or(0, String::len))
-        .saturating_add(block.output.len())
-        .saturating_add(block.finished_document_bytes())
-        .saturating_add(block.cwd.as_ref().map_or(0, String::len));
-    (std::mem::size_of::<BlockData>() as u64).saturating_add(strings as u64)
+    (std::mem::size_of::<BlockData>() as u64)
+        .saturating_add(history_content_bytes(block, String::len) as u64)
 }
 
 /// Heap actually retained by a decoded background-load result. Widget/VTE
@@ -1695,12 +1705,7 @@ fn estimated_loaded_block_owned_bytes(block: &BlockData) -> usize {
     std::mem::size_of::<BlockData>()
         .saturating_mul(3)
         .saturating_add(std::mem::size_of::<usize>().saturating_mul(2))
-        .saturating_add(block.prompt.capacity())
-        .saturating_add(block.cmd.capacity())
-        .saturating_add(block.cmd_markup.as_ref().map_or(0, String::capacity))
-        .saturating_add(block.output.capacity())
-        .saturating_add(block.finished_document_bytes())
-        .saturating_add(block.cwd.as_ref().map_or(0, String::capacity))
+        .saturating_add(history_content_bytes(block, String::capacity))
 }
 
 /// Estimate the allocations moved into the persistence closure. Use String
@@ -1712,15 +1717,7 @@ fn estimated_snapshot_retained_bytes(blocks: &[BlockData], capacity: usize) -> u
     let inline = capacity.saturating_mul(std::mem::size_of::<BlockData>());
     blocks.iter().fold(
         std::mem::size_of::<Vec<BlockData>>().saturating_add(inline),
-        |total, block| {
-            total
-                .saturating_add(block.prompt.capacity())
-                .saturating_add(block.cmd.capacity())
-                .saturating_add(block.cmd_markup.as_ref().map_or(0, String::capacity))
-                .saturating_add(block.output.capacity())
-                .saturating_add(block.finished_document_bytes())
-                .saturating_add(block.cwd.as_ref().map_or(0, String::capacity))
-        },
+        |total, block| total.saturating_add(history_content_bytes(block, String::capacity)),
     )
 }
 
@@ -1765,148 +1762,126 @@ fn snapshot_live_blocks_bounded(
     newest_first.into_boxed_slice().into_vec()
 }
 
-#[derive(Clone, Copy)]
+// Keep short sessions in the save worker's existing scratch allowance.
+// A larger snapshot spills once to an unlinked file in the locked directory.
+const HISTORY_SPOOL_BUFFER_BYTES: usize = 64 * 1024;
+
+enum SpoolStorage {
+    Memory(Vec<u8>),
+    Disk(io::BufWriter<File>),
+}
+
 struct SpoolRecord {
-    offset: u64,
     encoded_len: u32,
     decoded_len: u32,
 }
 
-#[derive(Clone, Copy)]
-struct SpoolEntry {
-    record: SpoolRecord,
+struct HistorySpool {
+    storage: SpoolStorage,
+    records: Vec<SpoolRecord>,
+    bytes: u64,
 }
 
-#[derive(Default)]
-struct SpoolCandidateSet {
-    entries: Vec<SpoolEntry>,
-}
-
-fn append_spooled_block(
-    spool: &mut File,
-    block: &BlockData,
-    compress: bool,
-) -> io::Result<Option<SpoolRecord>> {
-    let body = rkyv::to_bytes::<rkyv::rancor::Error>(block)
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let serialized = attach_finished_document(block, &body);
-    if serialized.len() > MAX_DECODED_RECORD_BYTES as usize {
-        log::warn!(
-            "save_history: skipping a {} byte block (decoded record limit {})",
-            serialized.len(),
-            MAX_DECODED_RECORD_BYTES,
-        );
-        return Ok(None);
+impl HistorySpool {
+    fn new() -> Self {
+        Self {
+            storage: SpoolStorage::Memory(Vec::with_capacity(HISTORY_SPOOL_BUFFER_BYTES)),
+            records: Vec::new(),
+            bytes: 0,
+        }
     }
-    let encoded = if compress {
-        zstd::encode_all(serialized.as_ref(), 3)
-            .map_err(|error| io::Error::other(error.to_string()))?
-    } else {
-        serialized.as_ref().to_vec()
-    };
-    if encoded.len() > MAX_ENCODED_RECORD_BYTES || encoded.len() > u32::MAX as usize {
-        log::warn!(
-            "save_history: skipping a {} byte block (encoded record limit {})",
-            encoded.len(),
-            MAX_ENCODED_RECORD_BYTES,
-        );
-        return Ok(None);
-    }
-    let offset = spool.seek(SeekFrom::End(0))?;
-    spool.write_all(&encoded)?;
-    Ok(Some(SpoolRecord {
-        offset,
-        encoded_len: encoded.len() as u32,
-        decoded_len: serialized.len() as u32,
-    }))
-}
 
-impl SpoolCandidateSet {
-    /// Preserve event multiplicity and chronological order. Identical command
-    /// records are distinct terminal events and must not be set-deduplicated.
     fn push_block(
         &mut self,
-        spool: &mut File,
+        directory: &File,
+        path: &Path,
         block: &BlockData,
         compress: bool,
     ) -> io::Result<()> {
-        let Some(record) = append_spooled_block(spool, block, compress)? else {
+        // A record the reader rejects would also block the next strict save.
+        validate_block_fields(block)?;
+        let body = rkyv::to_bytes::<rkyv::rancor::Error>(block)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let serialized = attach_finished_document(block, &body);
+        let decoded_len = serialized.len();
+        if decoded_len > MAX_DECODED_RECORD_BYTES as usize {
+            log::warn!(
+                "save_history: skipping a {decoded_len} byte block (decoded record limit {MAX_DECODED_RECORD_BYTES})"
+            );
             return Ok(());
+        }
+        let encoded = if compress {
+            Cow::Owned(zstd::encode_all(serialized.as_ref(), 3)?)
+        } else {
+            serialized
         };
-        self.entries.push(SpoolEntry { record });
+        if encoded.len() > MAX_ENCODED_RECORD_BYTES || encoded.len() > u32::MAX as usize {
+            log::warn!(
+                "save_history: skipping a {} byte block (encoded record limit {})",
+                encoded.len(),
+                MAX_ENCODED_RECORD_BYTES,
+            );
+            return Ok(());
+        }
+
+        // Stage complete wire frames in chronological order. The newest
+        // records that fit both budgets then form one contiguous byte range.
+        let encoded_len = encoded.len() as u32;
+        let frame_bytes = 4 + u64::from(encoded_len);
+        if let SpoolStorage::Memory(buffer) = &self.storage {
+            if self.bytes + frame_bytes > HISTORY_SPOOL_BUFFER_BYTES as u64 {
+                let file = create_unlinked_spool(directory, path)?;
+                let mut spool = io::BufWriter::with_capacity(HISTORY_SPOOL_BUFFER_BYTES, file);
+                spool.write_all(buffer)?;
+                self.storage = SpoolStorage::Disk(spool);
+            }
+        }
+        let writer: &mut dyn Write = match &mut self.storage {
+            SpoolStorage::Memory(buffer) => buffer,
+            SpoolStorage::Disk(file) => file,
+        };
+        writer.write_all(&encoded_len.to_le_bytes())?;
+        writer.write_all(&encoded)?;
+        self.bytes += frame_bytes;
+        self.records.push(SpoolRecord {
+            encoded_len,
+            decoded_len: decoded_len as u32,
+        });
         Ok(())
     }
-}
 
-fn spool_snapshot_sources(
-    prefix: &[BlockData],
-    blocks: &[BlockData],
-    compress: bool,
-    spool: &mut File,
-) -> io::Result<SpoolCandidateSet> {
-    let mut source = SpoolCandidateSet::default();
-    let skip = prefix
-        .len()
-        .saturating_add(blocks.len())
-        .saturating_sub(MAX_HISTORY_FRAMES);
-    for block in prefix.iter().chain(blocks).skip(skip) {
-        source.push_block(spool, block, compress)?;
-    }
-    Ok(source)
-}
-
-fn selected_spool_entries(candidates: &SpoolCandidateSet) -> io::Result<Vec<usize>> {
-    let mut newest_first = Vec::new();
-    let mut encoded_bytes = 0usize;
-    let mut decoded_bytes = 0u64;
-    for (index, entry) in candidates.entries.iter().enumerate().rev() {
-        if newest_first.len() == MAX_HISTORY_FRAMES {
-            log::warn!("save_history: keeping newer blocks within the record-count limit");
-            break;
+    fn write_suffix(self, target: &mut File, max_encoded: u64, max_decoded: u64) -> io::Result<()> {
+        // At most MAX_HISTORY_FRAMES pairs of u32 lengths are accumulated.
+        let mut start = self.bytes;
+        let mut decoded = 0u64;
+        for record in self.records.iter().rev() {
+            let next = start - (4 + u64::from(record.encoded_len));
+            decoded += u64::from(record.decoded_len);
+            if self.bytes - next > max_encoded || decoded > max_decoded {
+                log::warn!(
+                    "save_history: keeping newer blocks within encoded and decoded byte limits"
+                );
+                break;
+            }
+            start = next;
         }
-        let frame_bytes = 4usize
-            .checked_add(entry.record.encoded_len as usize)
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::FileTooLarge,
-                    "Block history frame size overflow",
-                )
-            })?;
-        let Some(next_encoded) = encoded_bytes.checked_add(frame_bytes) else {
-            break;
-        };
-        let Some(next_decoded) = decoded_bytes.checked_add(entry.record.decoded_len as u64) else {
-            break;
-        };
-        if next_encoded > MAX_HISTORY_FILE_BYTES as usize
-            || next_decoded > MAX_HISTORY_DECODED_BYTES
-        {
-            log::warn!("save_history: keeping newer blocks within encoded and decoded byte limits");
-            break;
-        }
-        encoded_bytes = next_encoded;
-        decoded_bytes = next_decoded;
-        newest_first.push(index);
-    }
-    Ok(newest_first)
-}
 
-fn copy_spooled_record(
-    spool: &mut File,
-    target: &mut File,
-    record: SpoolRecord,
-    buffer: &mut [u8],
-) -> io::Result<()> {
-    target.write_all(&record.encoded_len.to_le_bytes())?;
-    spool.seek(SeekFrom::Start(record.offset))?;
-    let mut remaining = record.encoded_len as usize;
-    while remaining > 0 {
-        let chunk = remaining.min(buffer.len());
-        spool.read_exact(&mut buffer[..chunk])?;
-        target.write_all(&buffer[..chunk])?;
-        remaining -= chunk;
+        match self.storage {
+            SpoolStorage::Memory(buffer) => target.write_all(&buffer[start as usize..]),
+            SpoolStorage::Disk(writer) => {
+                // Flush before seeking and propagate any deferred write error.
+                let mut file = writer.into_inner().map_err(|error| error.into_error())?;
+                file.seek(SeekFrom::Start(start))?;
+                if io::copy(&mut file, target)? != self.bytes - start {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "Block-history spool length changed before publication",
+                    ));
+                }
+                Ok(())
+            }
+        }
     }
-    Ok(())
 }
 
 /// Encode a newest-first budget, then restore chronological order for disk.
@@ -2061,20 +2036,17 @@ fn write_history_snapshot_with_intent_parts(
     }
     validate_history_source(&lock.directory, path, compress, target_revision)?;
 
-    let mut spool = create_unlinked_spool(&lock.directory, path)?;
-    let candidates = spool_snapshot_sources(prefix, blocks, compress, &mut spool)?;
-    let selected = selected_spool_entries(&candidates)?;
+    let mut spool = HistorySpool::new();
+    let skip = prefix
+        .len()
+        .saturating_add(blocks.len())
+        .saturating_sub(MAX_HISTORY_FRAMES);
+    // Identical records can represent distinct terminal events.
+    for block in prefix.iter().chain(blocks).skip(skip) {
+        spool.push_block(&lock.directory, path, block, compress)?;
+    }
     atomic_write_in_directory(&lock.directory, path, |file| {
-        let mut buffer = vec![0u8; 64 * 1024];
-        for &index in selected.iter().rev() {
-            copy_spooled_record(
-                &mut spool,
-                file,
-                candidates.entries[index].record,
-                &mut buffer,
-            )?;
-        }
-        Ok(())
+        spool.write_suffix(file, MAX_HISTORY_FILE_BYTES, MAX_HISTORY_DECODED_BYTES)
     })?;
     let (_, metadata) =
         open_history_file_in_directory(&lock.directory, path)?.ok_or_else(|| {
@@ -3555,6 +3527,31 @@ mod tests {
     }
 
     #[test]
+    fn history_budgets_include_output_notice_contents_and_spare_capacity() {
+        let mut block = sample_block(1, "notice");
+        let admission = super::estimated_block_payload_bytes(&block);
+        let loaded = estimated_loaded_block_owned_bytes(&block);
+        let queued = |block: &BlockData| {
+            super::estimated_snapshot_retained_bytes(std::slice::from_ref(block), 1)
+        };
+        let saved = queued(&block);
+        let mut notice = String::with_capacity(512);
+        notice.push_str("Earlier output not retained");
+        let (len, capacity) = (notice.len(), notice.capacity());
+        block.output_notice = Some(notice);
+
+        assert_eq!(
+            super::estimated_block_payload_bytes(&block),
+            admission + len as u64
+        );
+        assert_eq!(
+            estimated_loaded_block_owned_bytes(&block),
+            loaded + capacity
+        );
+        assert_eq!(queued(&block), saved + capacity);
+    }
+
+    #[test]
     fn failed_load_keeps_reload_intent_after_apply_and_last_save_lease() {
         for leased in [false, true] {
             let shared = Arc::new(HistoryLoadShared::default());
@@ -4931,6 +4928,108 @@ mod tests {
             .map(|record| decode_block_record(record, false).unwrap().0.cmd)
             .collect::<Vec<_>>();
         assert_eq!(commands, ["middle", "newest"]);
+    }
+
+    #[test]
+    fn memory_and_disk_spools_publish_the_same_complete_suffix_under_either_limit() {
+        let dir = TestDir::new("spool-suffix");
+        let directory = fs::File::open(dir.path()).unwrap();
+        let target = dir.path().join("history.bin");
+        let mut blocks = [
+            sample_block(1, "old"),
+            sample_block(2, "middle"),
+            sample_block(3, "new"),
+        ];
+        // Only the raw representation exceeds the in-memory staging limit.
+        blocks[1].output = "x".repeat(super::HISTORY_SPOOL_BUFFER_BYTES + 1);
+
+        for compress in [false, true] {
+            let frames = encode_history_frames_bounded(
+                &blocks,
+                compress,
+                usize::MAX,
+                usize::MAX,
+                usize::MAX,
+            )
+            .unwrap();
+            let mut expected = Vec::new();
+            let mut decoded = 0;
+            for frame in &frames[1..] {
+                expected.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+                expected.extend_from_slice(frame);
+                decoded += decode_block_record(frame, compress).unwrap().1 as u64;
+            }
+            // Include the frame written before the spill, then trim that
+            // same frame independently with each budget.
+            let mut all = (frames[0].len() as u32).to_le_bytes().to_vec();
+            all.extend_from_slice(&frames[0]);
+            all.extend_from_slice(&expected);
+            for (encoded_limit, decoded_limit, retained) in [
+                (u64::MAX, u64::MAX, &all),
+                (expected.len() as u64, u64::MAX, &expected),
+                (u64::MAX, decoded, &expected),
+            ] {
+                let mut spool = super::HistorySpool::new();
+                for block in &blocks {
+                    spool
+                        .push_block(&directory, &target, block, compress)
+                        .unwrap();
+                }
+                assert_eq!(
+                    matches!(spool.storage, super::SpoolStorage::Memory(_)),
+                    compress
+                );
+                atomic_write(&target, |file| {
+                    spool.write_suffix(file, encoded_limit, decoded_limit)
+                })
+                .unwrap();
+                assert_eq!(&fs::read(&target).unwrap(), retained);
+            }
+        }
+    }
+
+    #[test]
+    fn a_truncated_spool_cannot_replace_the_last_good_history() {
+        let dir = TestDir::new("short-spool");
+        let directory = fs::File::open(dir.path()).unwrap();
+        let path = dir.path().join("history.bin");
+        fs::write(&path, "last good").unwrap();
+        let mut spool = super::HistorySpool::new();
+        let mut block = sample_block(1, "large");
+        block.output = "x".repeat(super::HISTORY_SPOOL_BUFFER_BYTES);
+        spool.push_block(&directory, &path, &block, false).unwrap();
+        let super::SpoolStorage::Disk(writer) = &mut spool.storage else {
+            panic!("large raw record did not spill");
+        };
+        writer.flush().unwrap();
+        writer.get_ref().set_len(spool.bytes - 1).unwrap();
+        let error =
+            atomic_write(&path, |file| spool.write_suffix(file, u64::MAX, u64::MAX)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(fs::read(&path).unwrap(), b"last good");
+    }
+
+    #[test]
+    fn save_refuses_a_field_the_next_reader_would_reject() {
+        let dir = TestDir::new("unreadable-field");
+        let path = dir.path().join("history.bin");
+        let revision =
+            write_history_snapshot(&path, &[sample_block(1, "good")], false, None).unwrap();
+        let previous = fs::read(&path).unwrap();
+        let mut invalid = sample_block(2, "too long");
+        invalid.cmd = "x".repeat(MAX_HISTORY_COMMAND_BYTES + 1);
+        for compress in [false, true] {
+            let error = write_history_snapshot(
+                &path,
+                std::slice::from_ref(&invalid),
+                compress,
+                Some(revision),
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(fs::read(&path).unwrap(), previous);
+        }
+        write_history_snapshot(&path, &[sample_block(3, "retry")], true, Some(revision)).unwrap();
     }
 
     #[test]
