@@ -59,6 +59,12 @@ notebook/review windows use the same explicit opt-in.
 
 `UiState` coordinates tabs, panes, sidebars, search, configuration reloads, and actions. The file sidebar uses GTK4's supported model-view stack: `gio::ListStore`, `TreeListModel`, `ListView`, and `TreeExpander`, with a `MultiSelection` driving batch operations (ctrl+click/shift+click come from GTK; right-click on a selected row applies Delete/Copy/Cut/Copy Path to the whole selection, Delete confirms with a count and up to five names, and batch paste/delete continue past per-item failures into a summary toast; a cut deletes only successfully transferred sources). A header toggle opens a type-to-filter row: the tree wraps in a `FilterListModel` whose predicate consults a visible-path set (case-insensitive name matches plus their ancestors) computed from the loaded child stores only — filtering triggers no scans, auto-expands materialized ancestors of matches, and restores prior expansion on clear. Directory scans run on named worker threads; generation checks prevent stale results from repopulating a changed root. Listing and file operations dispatch through `ui::remote_fs`, so the same tree browses the local disk or any configured ssh/docker remote host: a fixed POSIX sh probe script (protocol v3) runs on the far side through the system `ssh`/`docker` binaries (script as one `sh -c` argv element, single-quote-escaped positional parameters, bounded output, hard timeouts) and its NUL-separated listing is parsed back. A header selector switches location; remote start-directory discovery uses the bounded file-op worker rather than GTK's thread, and a terminal button opens a local tab at the visible root or the selected managed SSH/Docker profile. Because `FsLocation::Remote` is index-backed, every settings/reload update reconciles it and the file clipboard by exact full-profile identity: a unique reorder remaps, while removal/replacement/ambiguity clears the old remote state and returns Local. Dropdown model rebuilds suppress their intermediate selection notifications, and every context menu/name/delete intent carries its originating generation plus location, so a dialog left open across a root/target switch cannot apply its old absolute path to the new backend. Copy/Cut also receives a monotonic intent id: a delayed Paste menu resolves that id through the live, already-reconciled clipboard before starting, and a slow cut completion can retire only the same intent, including across a safe profile reorder. Managed-tab OSC 7 following first distinguishes the focused local or remote split leaf, then resolves one validated current profile by full identity (only a restored tab has an explicit per-tab session override), never by display name. A right-click menu offers New File/Folder, Rename, Delete, Copy, Cut, Copy Path, Paste and Refresh on both backends. Paste across locations streams between filesystems without buffering whole payloads (512 MiB cap): `cat`/`put` for files, `tar`/`untar` for directories, and a local-temp relay between two remote hosts; a cut across locations copies first and deletes the source only after the transfer landed. Directory uploads fail closed: the v3 `untar <dir> <name>` refuses an existing `<dir>/<name>` before extracting (a microscopic check-to-extract TOCTOU window remains, documented in the probe header), and a `stat` probe provides the friendly pre-flight refusal. Transfers report throttled progress into a persistent toast (bytes, plus the known total for file uploads) and carry a Cancel action: a shared token kills the in-flight child on the same path as the timeout, partial local temps are unlinked, and the outcome is a neutral "Cancelled" rather than an error. Dropping local files/folders from the OS file manager onto the tree imports them (`gtk4::DropTarget` on `Gdk::FileList` only, hover-highlighting the target row): the drop is planned up-front and refused wholesale beyond 256 items or the 512 MiB byte cap (bounded metadata walk, no symlinked-dir following), then per-item recursive copies (local) or streaming uploads (remote) run on the op worker with the same progress/cancel wiring and a failure summary toast. After a mutation only the affected parent directories are re-listed, with a minimal-diff update that keeps surviving rows' identity so expansion state elsewhere in the tree is preserved; a focused managed remote pane that reports its cwd through OSC 7 pulls the tree onto its uniquely matched current host, while a local sibling follows its own local cwd.
 
+The Files menu locates its target by binary search over the filtered
+model's original tree positions and verifies row identity. Only a click on
+a selected row captures the batch. Callbacks share a single immutable
+snapshot. The popover detaches on the next GTK idle callback so the window
+can first move focus off the dismissed menu.
+
 Delayed file actions validate their targets against the unfiltered
 `TreeListModel`. The check borrows the requested paths, grouped by file type,
 and visits rows until all distinct targets match. A name filter can hide
@@ -128,7 +134,12 @@ times and sizes without parsing their contents. Shell completions call
 inventory order. The scan finishes before writing the first ID, so a failed
 scan cannot produce a partial set of candidates. `--inspect-window ID` opens
 one ready snapshot and runs the same bounded decoder as restore. It checks
-the file identity again after reading and reports only tab and pane counts,
+the file identity again after reading. Each validated tab projects to a
+binary tree of anonymous panes, columns and rows. The text CLI and the
+dialog use this tree, while JSON serializes only its leaf count per tab.
+The diagram weights each side of a split by its pane count, keeping even
+deep splits visible without the original allocation. It retains no titles,
+paths, commands, session IDs or divider positions. The report also records
 the remapped one-based selection, layout omissions and conversation status.
 Inspection neither claims nor reserves the snapshot. An explicit restore accepts
 only the numeric ID from the original or current naming scheme. It reads
@@ -328,6 +339,12 @@ is hidden or ambiguous, the palette stays open so the user can adjust the
 filter or query. The VTE search path counts from the top of the card and
 restores its previous scroll position on a failed jump.
 
+A cross-block continuation finds the requested line by counting line feeds
+in 4 KiB chunks. In the target chunk it bisects the bytes using bulk counts
+until the delimiter is within 16 line feeds of either edge. Only the byte
+after the chosen line feed becomes a string boundary. Resume stores no
+byte offset that could become stale after a record changes.
+
 Quick Select parses locations against the lowercased search key and caches
 parent directory components only when a directory filter needs them.
 `dir:` matches consecutive components. The path-only `parent:` and `tree:`
@@ -365,6 +382,11 @@ batch fallback from expanding the next copy to every matching row.
 Directory copy derives parents from the same coordinate-free paths as
 path copy. It skips inputs without an explicit parent, preserves drive and
 share roots, and deduplicates by exact spelling in first-seen order.
+
+File name copy uses the same parsing and batch as directory copy.
+It keeps bare source names, skips roots and trailing separators, and
+deduplicates by exact base name in first-seen order. All three path
+actions derive their menu counts in one pass.
 
 Shift+F3 adds the visible interval between the most recent manual check
 and the current row. Removing the anchor clears it. Each undo record also

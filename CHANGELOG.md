@@ -6,6 +6,15 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Preview horizontal, vertical and nested pane splits in **Saved windows**.
+  Changing **Start on** updates the diagram. The text output of
+  `--inspect-window` shows the same structure, with no change to JSON.
+- Choose **Copy file names** in Quick Select to copy distinct names
+  without directories or source coordinates, in first-seen order.
+- Open Files context menus without copying unrelated selections. Actions
+  share one selection snapshot and release it when the menu closes.
+- Resume cross-block search in dense logs with fewer individual line-break
+  checks in the target chunk.
 - In Quick Select, press Ctrl+F3 or choose **Keep visible marks** to
   remove hidden marks from a batch. F4 restores the full set in one step.
 - Validate pending file actions in a single pass over the loaded tree,
