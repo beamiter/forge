@@ -118,6 +118,29 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 .filter(|button| button.label().as_deref() == Some("Copy"))
         })
         .unwrap();
+    let button = |label| {
+        widgets
+            .iter()
+            .filter_map(|w| w.downcast_ref::<gtk::Button>())
+            .find(|button| button.label().as_deref() == Some(label))
+            .unwrap()
+    };
+    let all = button("Copy matches");
+    let json = button("Copy JSON");
+    let clear = widgets
+        .iter()
+        .filter_map(|w| w.downcast_ref::<gtk::Button>())
+        .find(|button| button.icon_name().as_deref() == Some("edit-clear-symbolic"))
+        .unwrap();
+    let mark = |id| {
+        list.row_at_index(id)
+            .unwrap()
+            .child()
+            .unwrap()
+            .first_child()
+            .and_downcast::<gtk::CheckButton>()
+            .unwrap()
+    };
     let controllers = dialog.observe_controllers();
     let press = |key: Key, mods: ModifierType| {
         for i in 0..controllers.n_items() {
@@ -191,7 +214,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(!copy.is_sensitive());
     // Editing an exclusion must clear all copy targets, including keyboard
     // shortcuts, until the whole condition is valid again.
-    for invalid in ["dir:历史 -col:2-", "col:9876 -目录："] {
+    for invalid in ["dir:历史 -col:2-", "col:9876 -目录：", "-port:443,65536"] {
         query.set_text(invalid);
         assert!(empty.text().starts_with("Try "));
         assert!(!copy.is_sensitive());
@@ -203,6 +226,32 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     query.set_text("目录：历史/中文项目 col:9876");
     assert!(copy.is_sensitive());
     assert_visible(40);
+    press(Key::Insert, ModifierType::empty());
+    assert!(mark(40).is_active());
+    assert!(clear.is_visible());
+    assert_eq!(all.label().as_deref(), Some("Copy marked"));
+    assert!(status.text().contains("1/1 marked · Limited snapshot"));
+    mark(42).set_active(true);
+    assert_visible(42);
+    assert!(status.text().contains("2/2 marked"));
+    query.set_text("source:grid");
+    assert!(copy.is_sensitive());
+    assert!(!all.is_sensitive() && !json.is_sensitive());
+    assert!(status.text().contains("0/2 marked"));
+    press(Key::Return, ModifierType::CONTROL_MASK);
+    press(Key::Return, ModifierType::SHIFT_MASK);
+    assert!(owns_keyboard(&window));
+    query.set_text("source:history");
+    assert!(mark(40).is_active() && mark(42).is_active());
+    assert!(all.is_sensitive() && json.is_sensitive());
+    query.set_text("source:grid");
+    assert!(clear.grab_focus());
+    clear.emit_clicked();
+    assert!(text.is_focus());
+    assert!(!mark(40).is_active() && !mark(42).is_active());
+    assert!(!clear.is_visible());
+    assert_eq!(all.label().as_deref(), Some("Copy matches"));
+    assert!(all.is_sensitive() && json.is_sensitive());
 
     // A rapid key can arrive before GTK reallocates a changed filter.
     // These two filters keep exactly the same number of rows.
@@ -240,6 +289,8 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         .unwrap()
         .child()
         .unwrap()
+        .last_child()
+        .unwrap()
         .first_child()
         .and_downcast::<gtk::Label>()
         .unwrap();
@@ -269,6 +320,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     for (key, mods) in [
         (Key::F5, ModifierType::empty()),
         (Key::F1, ModifierType::empty()),
+        (Key::Insert, ModifierType::empty()),
         (Key::_1, ModifierType::ALT_MASK),
         (Key::Return, ModifierType::CONTROL_MASK),
     ] {
@@ -276,6 +328,8 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         press(key, mods);
         assert!(text.is_focus());
     }
+    mark(41).set_active(true);
+    assert!(!mark(41).is_active());
     list.selected_row().unwrap().emit_activate();
     copy.emit_clicked();
     assert_eq!(reloads.get(), 0);
@@ -287,7 +341,15 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert_eq!(clipboard, "untouched");
     text.emit_by_name::<()>("preedit-changed", &[&""]);
     assert_visible(41);
+    let old = mark(41);
+    press(Key::Insert, ModifierType::empty());
+    assert!(old.is_active());
+    assert_eq!(all.label().as_deref(), Some("Marked"));
     press(Key::F5, ModifierType::empty());
+    old.set_active(false);
+    old.set_active(true);
+    assert!(!mark(41).is_active() && !clear.is_visible());
+    assert_eq!(all.label().as_deref(), Some("Copy all"));
     press(Key::Page_Down, ModifierType::empty());
     assert_eq!(reloads.get(), 1);
     assert_visible(48);

@@ -6,6 +6,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("Type", "type:path"),
     ("Source", "source:history"),
     ("Host", "host:example.org"),
+    ("Port", "port:443"),
     ("Directory", "dir:src"),
     ("File name", "name:main.rs"),
     ("Extension", "ext:rs,md"),
