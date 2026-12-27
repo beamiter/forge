@@ -12195,7 +12195,7 @@ impl UnifiedBackend {
     fn invalidate_find(&self) {
         #[cfg(any(test, forge_legacy_renderer))]
         let terminal = self.legacy_surface().map(|legacy| &legacy.vte);
-        find::invalidate_live_find_state(
+        find::invalidate_find_state(
             self.find_state_for_cb.as_ref(),
             #[cfg(any(test, forge_legacy_renderer))]
             terminal,
@@ -18118,7 +18118,7 @@ impl TermView {
                     let native = active_vte.as_ref().and_then(glib::WeakRef::upgrade);
                     #[cfg(any(test, forge_legacy_renderer))]
                     let terminal = native.as_ref();
-                    find::clear_find_state(
+                    find::invalidate_find_state(
                         find_state.as_ref(),
                         #[cfg(any(test, forge_legacy_renderer))]
                         terminal,
@@ -22273,7 +22273,13 @@ impl TermView {
 
     /// One layout pass after a filter change, not one per card.
     fn refresh_filtered_layout(&self) {
-        self.clear_find();
+        // The bar stays open. Discard hidden highlights and let its next
+        // navigation key reapply the entry against the new card stream.
+        find::invalidate_find_state(
+            self.find_state.as_ref(),
+            #[cfg(any(test, forge_legacy_renderer))]
+            self.legacy_terminal(),
+        );
         (self.failure_marker_redraw)();
         // Every card's height was just rewritten and the viewport re-resolved
         // from the top, so the set is dropped rather than transitioned from.

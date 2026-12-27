@@ -1180,11 +1180,21 @@ mod tests {
                 .map_or_else(|| card.full_output.borrow().len(), |text| text.len());
             (card.id, card.cmd_text.len() + output_bytes)
         };
+        view.assert_document_hits("needle", false, 2);
         assert_eq!(view.toggle_record_bookmark(second_id), Some(true));
+        // A bookmark outside the Bookmarked filter does not change scope.
+        assert!(matches!(view.find_next(), FindNavigationResult::Progress(p) if p.current == 2));
+        assert_eq!(selection(), Some((12, 18)));
+        assert!(buffer.tag_table().lookup("block-document-find").is_some());
         assert_eq!(
             view.apply_block_filter(super::super::BlockFilterKind::Bookmarked),
             Some((1, 4))
         );
+        assert!(selection().is_none());
+        assert!(buffer.tag_table().lookup("block-document-find").is_none());
+        assert!(view.find_state.borrow().surfaces.is_empty());
+        assert_eq!(view.find_next(), FindNavigationResult::Invalidated);
+        assert_eq!(view.find_next(), FindNavigationResult::Inactive);
         let snapshot = |n| {
             view.render_backend
                 .completed_search_surfaces(n, &mut || false)
@@ -1196,13 +1206,18 @@ mod tests {
         assert!(batch.surfaces.iter().all(|surface| {
             surface.block_id == second_id && surface.block_index == 1 && !surface.window.incomplete
         }));
+        view.assert_document_hits("echo", false, 1);
+        assert_eq!(view.find_state.borrow().surfaces[0].block_id, second_id);
+        assert_eq!(view.toggle_record_bookmark(second_id), Some(false));
+        assert_eq!(view.find_prev(), FindNavigationResult::Invalidated);
+        assert_eq!(view.toggle_record_bookmark(second_id), Some(true));
         assert_eq!(
             view.find_in_blocks("needle", false),
             FindSearchResult::NoMatches
         );
-        view.assert_document_hits("echo", false, 1);
-        assert_eq!(view.find_state.borrow().surfaces[0].block_id, second_id);
+        // Show All must also rearm an empty result, with no cursor to restore.
         view.clear_block_filter();
+        assert_eq!(view.find_next(), FindNavigationResult::Invalidated);
         assert_eq!(view.toggle_record_bookmark(second_id), Some(false));
         settle();
         view.assert_document_hits(r"nee(?:dle)", true, 2);

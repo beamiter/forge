@@ -376,8 +376,8 @@ impl SharedFind {
 
 #[derive(Default)]
 pub(crate) struct FindState {
-    /// An asynchronous exact step failed; the next action must rebuild rather
-    /// than falling through to an unrelated live-terminal search.
+    /// The searched document changed or an asynchronous exact step failed.
+    /// Ask the bar to rebuild on the next action, before any native fallback.
     invalidated: bool,
     #[cfg(any(test, forge_legacy_renderer))]
     replay_repair: Option<Rc<FindReplayRepair>>,
@@ -2117,7 +2117,11 @@ impl TermView {
 
         if surfaces.is_empty() {
             if scan_limited {
-                self.find_state.borrow_mut().deadline_stopped = deadline_stopped;
+                // A narrower filter can put the first hit within budget even
+                // when the previous pass stopped at the byte cap.
+                let mut state = self.find_state.borrow_mut();
+                state.scan_limited = true;
+                state.deadline_stopped = deadline_stopped;
                 return FindSearchResult::ScanLimit;
             }
             // A complete empty pass still belongs to the open Find query.
@@ -3504,25 +3508,29 @@ pub(super) fn clear_find_state(
     }
 }
 
-/// Completion/reset changes the searched document while the user's Find bar
+/// Filtering, completion or reset changes the document while the user's Find bar
 /// remains open. Retire the old regex but request a rebuild on Next/Previous
 /// instead of falling through to a native search whose regex was just removed.
-pub(super) fn invalidate_live_find_state(
+pub(super) fn invalidate_find_state(
     find_state: &std::cell::RefCell<FindState>,
     #[cfg(any(test, forge_legacy_renderer))] active_vte: Option<&vte4::Terminal>,
 ) {
     let active = {
         let state = find_state.borrow();
-        state.query.is_some() || state.invalidated || state.live_stamp.is_some() || {
-            #[cfg(all(forge_shared_terminal, target_os = "linux", not(test)))]
-            {
-                false
+        state.query.is_some()
+            || state.invalidated
+            || state.scan_limited
+            || state.live_stamp.is_some()
+            || {
+                #[cfg(all(forge_shared_terminal, target_os = "linux", not(test)))]
+                {
+                    false
+                }
+                #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
+                {
+                    active_vte.is_some_and(|terminal| terminal.search_get_regex().is_some())
+                }
             }
-            #[cfg(any(not(all(forge_shared_terminal, target_os = "linux")), test))]
-            {
-                active_vte.is_some_and(|terminal| terminal.search_get_regex().is_some())
-            }
-        }
     };
     clear_find_state(
         find_state,
@@ -3706,6 +3714,32 @@ mod tests {
             initial_wrap: false,
             wrap_before: complete.then_some(0),
             render_stamp: crate::block_view::blocks::NEUTRAL_RENDER_STAMP,
+        }
+    }
+
+    #[test]
+    fn filter_changes_rearm_an_empty_or_limited_find_until_close() {
+        use super::{clear_find_state, invalidate_find_state, FindQuery, FindState};
+        for limited in [false, true] {
+            let state = std::cell::RefCell::new(FindState {
+                query: (!limited).then(|| FindQuery {
+                    text: "hidden".into(),
+                    use_regex: false,
+                    case_sensitive: false,
+                }),
+                scan_limited: limited,
+                ..Default::default()
+            });
+            // A second change before the next key must keep the request alive.
+            for _ in 0..2 {
+                invalidate_find_state(&state, None);
+                let cleared = state.borrow();
+                assert!(cleared.invalidated);
+                assert!(cleared.query.is_none() && !cleared.scan_limited);
+            }
+            clear_find_state(&state, None);
+            invalidate_find_state(&state, None);
+            assert!(!state.borrow().invalidated);
         }
     }
 
