@@ -1,7 +1,7 @@
 //! Quick Select works on a frozen, local snapshot. No query or candidate is
 //! a command, an OSC 8 target, a path to resolve, or a request to a provider.
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     sync::Arc,
 };
@@ -10,6 +10,7 @@ pub(crate) const MAX_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_QUERY_CHARS: usize = 2048;
 const MAX_ITEMS: usize = 128;
 const _: () = assert!(MAX_ITEMS <= u128::BITS as usize);
+const MARK_HISTORY_LIMIT: usize = 32;
 const MAX_VALUE: usize = 2048;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -604,12 +605,40 @@ fn quoted_term(text: &str) -> Option<(&str, &str)> {
         .then_some((phrase, after.trim_start()))
 }
 
+/// Iterate stable snapshot indices in display order, skipping unset bits.
+#[derive(Clone)]
+pub(crate) struct RowMask(u128);
+
+impl Iterator for RowMask {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.0 == 0 {
+            return None;
+        }
+        let id = self.0.trailing_zeros() as usize;
+        self.0 &= self.0 - 1;
+        Some(id)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let count = self.0.count_ones() as usize;
+        (count, Some(count))
+    }
+}
+
+impl ExactSizeIterator for RowMask {}
+
 pub(crate) struct QuickSelect {
     items: Vec<Item>,
     seen: HashSet<Arc<str>>,
-    visible: Vec<usize>,
     // One bit per stable snapshot row, independent of its visible position.
+    visible: u128,
     marked: u128,
+    // An XOR mask reverses a whole gesture in either direction. Entries
+    // before the cursor have been applied. No terminal text is retained.
+    mark_history: VecDeque<u128>,
+    mark_cursor: usize,
     remaining: usize,
     limited: bool,
     error: Option<FilterError>,
@@ -620,8 +649,10 @@ impl QuickSelect {
         Self {
             items: Vec::new(),
             seen: HashSet::new(),
-            visible: Vec::new(),
+            visible: 0,
             marked: 0,
+            mark_history: VecDeque::new(),
+            mark_cursor: 0,
             remaining: MAX_BYTES,
             limited: false,
             error: None,
@@ -785,7 +816,7 @@ impl QuickSelect {
                 }
                 let value: Arc<str> = value.into();
                 self.seen.insert(value.clone());
-                self.visible.push(self.items.len());
+                self.visible |= 1 << self.items.len();
                 self.items.push(Item {
                     kind,
                     origin,
@@ -800,7 +831,7 @@ impl QuickSelect {
     /// Only the visible index changes when the user types. Pointer identity
     /// stays attached to the original item through filtering and navigation.
     pub fn filter(&mut self, query: &str) {
-        self.visible.clear();
+        self.visible = 0;
         if self.error == Some(FilterError::Unavailable) {
             return;
         }
@@ -812,7 +843,11 @@ impl QuickSelect {
         }
         self.error = None;
         if query.trim().is_empty() {
-            self.visible.extend(0..self.items.len());
+            self.visible = if self.items.len() == u128::BITS as usize {
+                u128::MAX
+            } else {
+                (1 << self.items.len()) - 1
+            };
             return;
         }
         let mut original_tokens = query.split_whitespace();
@@ -990,8 +1025,11 @@ impl QuickSelect {
             || !lines.is_empty()
             || !columns.is_empty()
             || !directories.is_empty();
-        self.visible
-            .extend(self.items.iter_mut().enumerate().filter_map(|(id, item)| {
+        self.visible = self
+            .items
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(id, item)| {
                 if origins & item.origin as u16 == 0
                     || (allowed != ALL_KINDS
                         && kind_bit(item.kind).is_none_or(|bit| allowed & bit == 0))
@@ -1054,7 +1092,8 @@ impl QuickSelect {
                 (words.iter().all(|word| item.search.contains(*word))
                     && phrases.iter().all(|phrase| value.contains(*phrase)))
                 .then_some(id)
-            }));
+            })
+            .fold(0, |mask, id| mask | (1 << id));
     }
 
     /// Project the marked rows in snapshot order. Keep an empty review
@@ -1063,20 +1102,19 @@ impl QuickSelect {
         if self.error.is_some() {
             return;
         }
-        self.visible.clear();
-        let mut remaining = self.marked;
-        while remaining != 0 {
-            self.visible.push(remaining.trailing_zeros() as usize);
-            remaining &= remaining - 1;
-        }
+        self.visible = self.marked;
     }
 
     pub fn len(&self) -> usize {
-        self.visible.len()
+        self.visible.count_ones() as usize
     }
 
     pub fn results(&self) -> impl ExactSizeIterator<Item = (usize, &Item)> {
-        self.visible.iter().map(|&id| (id, &self.items[id]))
+        RowMask(self.visible).map(|id| (id, &self.items[id]))
+    }
+
+    fn is_visible(&self, id: usize) -> bool {
+        id < self.items.len() && self.visible & (1 << id) != 0
     }
 
     pub fn is_marked(&self, id: usize) -> bool {
@@ -1084,38 +1122,71 @@ impl QuickSelect {
     }
 
     pub fn set_marked(&mut self, id: usize, marked: bool) {
-        if self.visible.binary_search(&id).is_err() {
-            return;
-        }
-        if marked {
-            self.marked |= 1 << id;
-        } else {
-            self.marked &= !(1 << id);
+        if self.is_visible(id) && self.is_marked(id) != marked {
+            self.toggle_marks(1 << id);
         }
     }
 
-    fn matches_mask(&self) -> u128 {
-        self.visible.iter().fold(0, |mask, &id| mask | (1 << id))
+    fn toggle_marks(&mut self, changed: u128) -> RowMask {
+        // An idempotent command must not consume a step or discard redo.
+        if changed != 0 {
+            self.mark_history.truncate(self.mark_cursor);
+            if self.mark_history.len() == MARK_HISTORY_LIMIT {
+                self.mark_history.pop_front();
+            }
+            self.mark_history.push_back(changed);
+            self.mark_cursor = self.mark_history.len();
+            self.marked ^= changed;
+        }
+        RowMask(changed)
+    }
+
+    pub fn can_undo_marks(&self) -> bool {
+        self.error.is_none() && self.mark_cursor > 0
+    }
+
+    pub fn can_redo_marks(&self) -> bool {
+        self.error.is_none() && self.mark_cursor < self.mark_history.len()
+    }
+
+    pub fn undo_marks(&mut self) -> RowMask {
+        if !self.can_undo_marks() {
+            return RowMask(0);
+        }
+        self.mark_cursor -= 1;
+        let changed = self.mark_history[self.mark_cursor];
+        self.marked ^= changed;
+        RowMask(changed)
+    }
+
+    pub fn redo_marks(&mut self) -> RowMask {
+        if !self.can_redo_marks() {
+            return RowMask(0);
+        }
+        let changed = self.mark_history[self.mark_cursor];
+        self.mark_cursor += 1;
+        self.marked ^= changed;
+        RowMask(changed)
     }
 
     /// Add this filter's matches without losing marks from previous queries.
-    pub fn mark_matches(&mut self) {
-        self.marked |= self.matches_mask();
+    pub fn mark_matches(&mut self) -> RowMask {
+        self.toggle_marks(self.visible & !self.marked)
     }
 
     /// Remove only this filter's matches, keeping hidden marks in the batch.
-    pub fn unmark_matches(&mut self) {
-        self.marked &= !self.matches_mask();
+    pub fn unmark_matches(&mut self) -> RowMask {
+        self.toggle_marks(self.visible & self.marked)
     }
 
     /// Toggle only the visible rows. A second inversion of the same
     /// filter restores the batch, including any marks hidden by it.
-    pub fn invert_matches(&mut self) {
-        self.marked ^= self.matches_mask();
+    pub fn invert_matches(&mut self) -> RowMask {
+        self.toggle_marks(self.visible)
     }
 
-    pub fn clear_marks(&mut self) {
-        self.marked = 0;
+    pub fn clear_marks(&mut self) -> RowMask {
+        self.toggle_marks(self.marked)
     }
 
     pub fn marked_len(&self) -> usize {
@@ -1123,20 +1194,21 @@ impl QuickSelect {
     }
 
     pub fn batch_len(&self) -> usize {
-        if self.marked == 0 {
-            self.len()
-        } else {
-            self.batch_values().count()
-        }
+        self.batch_rows().len()
     }
 
     // Hidden marks still restrict bulk copy. Never fall back to copying
     // every match just because the current filter hides all marked rows.
+    fn batch_rows(&self) -> RowMask {
+        RowMask(if self.marked == 0 {
+            self.visible
+        } else {
+            self.visible & self.marked
+        })
+    }
+
     fn batch_values(&self) -> impl Iterator<Item = &str> + Clone {
-        self.visible
-            .iter()
-            .filter(|&&id| self.marked == 0 || self.is_marked(id))
-            .map(|&id| self.items[id].value.as_ref())
+        self.batch_rows().map(|id| self.items[id].value.as_ref())
     }
 
     pub fn filter_error(&self) -> Option<&'static str> {
@@ -1204,12 +1276,14 @@ impl QuickSelect {
     /// A named row must still belong to the filter. Bulk copy is explicit,
     /// bounded by the snapshot budget, and never adds a trailing newline.
     pub fn copy_row(&self, id: usize) -> Option<String> {
-        self.visible.binary_search(&id).ok()?;
-        Some(self.items[id].value.to_string())
+        self.is_visible(id)
+            .then(|| self.items[id].value.to_string())
     }
 
     pub fn copy_at(&self, position: usize) -> Option<String> {
-        self.copy_row(*self.visible.get(position)?)
+        self.results()
+            .nth(position)
+            .map(|(_, item)| item.value.to_string())
     }
 
     /// Only original, visible values belong in the JSON array. Do not
@@ -2983,6 +3057,94 @@ mod tests {
     }
 
     #[test]
+    fn mark_history_reverses_whole_gestures_across_filters_without_retargeting_copy() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./one.rs ./two.md ./three.rs");
+        picker.scan_archive("./four.rs", std::iter::empty());
+        assert!(!picker.can_undo_marks() && !picker.can_redo_marks());
+        picker.set_marked(1, true);
+        picker.filter("ext:rs");
+        assert_eq!(picker.mark_matches().collect::<Vec<_>>(), [0, 2, 3]);
+        picker.filter("source:history");
+        assert_eq!(picker.invert_matches().collect::<Vec<_>>(), [3]);
+        assert_eq!(picker.copy_all(), None);
+        assert_eq!(picker.clear_marks().collect::<Vec<_>>(), [0, 1, 2]);
+
+        picker.filter("no-such-match");
+        assert_eq!(picker.undo_marks().collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(picker.copy_all(), None);
+        assert_eq!(picker.copy_at(0), None);
+        picker.filter_marked();
+        assert_eq!(
+            picker.copy_all().as_deref(),
+            Some("./one.rs\n./two.md\n./three.rs")
+        );
+        picker.redo_marks();
+        picker.filter_marked();
+        assert_eq!(picker.copy_json(), None);
+        picker.undo_marks();
+        picker.filter("source:history");
+        assert_eq!(picker.copy_all(), None);
+        assert_eq!(picker.undo_marks().collect::<Vec<_>>(), [3]);
+        assert_eq!(picker.copy_all().as_deref(), Some("./four.rs"));
+        assert_eq!(picker.undo_marks().collect::<Vec<_>>(), [0, 2, 3]);
+        assert_eq!(picker.copy_all(), None);
+        picker.filter("");
+        assert_eq!(picker.copy_json().as_deref(), Some(r#"["./two.md"]"#));
+        assert_eq!(picker.undo_marks().collect::<Vec<_>>(), [1]);
+        assert!(!picker.can_undo_marks() && picker.can_redo_marks());
+    }
+
+    #[test]
+    fn only_real_mark_edits_branch_history_and_invalid_filters_suspend_it() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./one.rs ./two.md ./three.rs");
+        picker.mark_matches();
+        picker.filter("ext:rs");
+        picker.unmark_matches();
+        assert_eq!(picker.undo_marks().collect::<Vec<_>>(), [0, 2]);
+        picker.set_marked(1, false); // Hidden.
+        picker.set_marked(0, true); // Already marked.
+        assert_eq!(picker.mark_matches().count(), 0);
+        picker.filter("line:9-");
+        assert!(!picker.can_undo_marks() && !picker.can_redo_marks());
+        assert_eq!(picker.undo_marks().count(), 0);
+        assert_eq!(picker.redo_marks().count(), 0);
+        assert_eq!(picker.copy_all(), None);
+        picker.filter("");
+        assert!(picker.can_undo_marks() && picker.can_redo_marks());
+        assert_eq!(picker.redo_marks().collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(picker.copy_all().as_deref(), Some("./two.md"));
+        picker.undo_marks();
+        picker.set_marked(1, false);
+        assert!(!picker.can_redo_marks());
+        assert_eq!(picker.redo_marks().count(), 0);
+        assert_eq!(picker.copy_all().as_deref(), Some("./one.rs\n./three.rs"));
+    }
+
+    #[test]
+    fn mark_history_evicts_only_the_oldest_gestures_and_covers_row_127() {
+        let mut picker = QuickSelect::new();
+        for id in 0..MAX_ITEMS {
+            picker.scan(&format!("./row/{id}"));
+            picker.set_marked(id, true);
+        }
+        for id in (MAX_ITEMS - MARK_HISTORY_LIMIT..MAX_ITEMS).rev() {
+            assert_eq!(picker.undo_marks().collect::<Vec<_>>(), [id]);
+            assert_eq!(picker.marked_len(), id);
+        }
+        assert!(!picker.can_undo_marks());
+        assert_eq!(picker.undo_marks().count(), 0);
+        for id in MAX_ITEMS - MARK_HISTORY_LIMIT..MAX_ITEMS {
+            assert_eq!(picker.redo_marks().collect::<Vec<_>>(), [id]);
+        }
+        assert!(!picker.can_redo_marks());
+        assert_eq!(picker.clear_marks().count(), MAX_ITEMS);
+        assert_eq!(picker.undo_marks().count(), MAX_ITEMS);
+        assert_eq!(picker.marked_len(), MAX_ITEMS);
+    }
+
+    #[test]
     fn marks_cover_the_full_snapshot_without_aliasing_out_of_bounds_ids() {
         let mut picker = QuickSelect::new();
         for id in 0..MAX_ITEMS {
@@ -2991,9 +3153,21 @@ mod tests {
         }
         assert_eq!(picker.marked_len(), MAX_ITEMS);
         assert_eq!(picker.batch_len(), MAX_ITEMS);
+        picker.filter(&format!("name:{}", MAX_ITEMS - 1));
+        assert_eq!(picker.results().len(), 1);
+        assert_eq!(picker.copy_at(0), Some(format!("./row/{}", MAX_ITEMS - 1)));
+        assert_eq!(picker.copy_row(0), None);
+        picker.filter("");
+        assert_eq!(picker.results().len(), MAX_ITEMS);
+        assert_eq!(
+            picker.copy_at(MAX_ITEMS - 1),
+            picker.copy_row(MAX_ITEMS - 1)
+        );
         for id in [MAX_ITEMS, usize::MAX] {
             picker.set_marked(id, false);
             assert!(!picker.is_marked(id));
+            assert_eq!(picker.copy_row(id), None);
+            assert_eq!(picker.copy_at(id), None);
         }
         assert!(picker.is_marked(0));
         assert!(picker.is_marked(MAX_ITEMS - 1));

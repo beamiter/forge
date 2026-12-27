@@ -174,6 +174,12 @@ pub(super) fn install_mark_menu(query: &gtk::Entry, results: &Rc<Results>) {
     });
     let show = action("Show marked", "F3", Results::toggle_review);
     let back = action("Back to filter", "F3", Results::toggle_review);
+    let undo = action("Undo marks", "F4", |results| {
+        results.update_marks(QuickSelect::undo_marks)
+    });
+    let redo = action("Redo marks", "Shift+F4", |results| {
+        results.update_marks(QuickSelect::redo_marks)
+    });
     popup.connect_show({
         let results = Rc::downgrade(results);
         move |_| {
@@ -185,6 +191,8 @@ pub(super) fn install_mark_menu(query: &gtk::Entry, results: &Rc<Results>) {
                 back.set_visible(reviewing);
                 invert.set_sensitive(snapshot.len() != 0);
                 unmark.set_sensitive(snapshot.marked_len() != 0 && snapshot.batch_len() != 0);
+                undo.set_sensitive(snapshot.can_undo_marks());
+                redo.set_sensitive(snapshot.can_redo_marks());
             }
         }
     });

@@ -1,4 +1,4 @@
-use crate::quick_select::{QuickSelect, MAX_QUERY_CHARS};
+use crate::quick_select::{QuickSelect, RowMask, MAX_QUERY_CHARS};
 use adw::prelude::*;
 use gtk::gdk::{Key, ModifierType};
 use gtk4 as gtk;
@@ -351,6 +351,7 @@ struct Results {
     all: gtk::Button,
     json: gtk::Button,
     clear: gtk::Button,
+    mark_matches: gtk::Button,
     mark_menu: gtk::MenuButton,
     // The entry retains the original filter and caret during review.
     return_row: Cell<Option<i32>>,
@@ -634,24 +635,29 @@ impl Results {
         } else {
             self.status.set_text(&snapshot.status());
         }
-        self.copy.set_sensitive(snapshot.len() != 0);
-        self.mark_menu.set_sensitive(
-            reviewing
-                || snapshot.len() != 0
-                || (snapshot.marked_len() != 0 && snapshot.filter_error().is_none()),
-        );
         let can_copy = snapshot.batch_len() != 0;
-        self.all.set_sensitive(can_copy);
-        self.json.set_sensitive(can_copy);
         let marked = snapshot.marked_len() != 0;
-        if !marked && self.clear.is_focus() {
-            // The button is about to disappear. Return typing to the entry
-            // without allowing a held confirmation key to copy a result.
+        if (!marked && self.clear.is_focus())
+            || (!can_copy && (self.all.is_focus() || self.json.is_focus()))
+            || (snapshot.len() == 0 && (self.copy.is_focus() || self.mark_matches.is_focus()))
+        {
+            // A mark change can hide Clear or disable the focused action.
+            // Keep a held confirmation from activating the entry.
             crate::enter_ownership::claim_pressed();
             if let Some(query) = self.query.upgrade() {
                 query.grab_focus_without_selecting();
             }
         }
+        self.copy.set_sensitive(snapshot.len() != 0);
+        self.mark_menu.set_sensitive(
+            reviewing
+                || snapshot.len() != 0
+                || (marked && snapshot.filter_error().is_none())
+                || snapshot.can_undo_marks()
+                || snapshot.can_redo_marks(),
+        );
+        self.all.set_sensitive(can_copy);
+        self.json.set_sensitive(can_copy);
         self.clear.set_visible(marked);
         self.update_batch_label();
     }
@@ -689,18 +695,23 @@ impl Results {
         }
     }
 
-    fn update_marks(self: &Rc<Self>, update: fn(&mut QuickSelect)) {
+    fn update_marks(self: &Rc<Self>, update: fn(&mut QuickSelect) -> RowMask) {
         if self.input.resume_preedit() {
             return;
         }
-        update(&mut self.snapshot.borrow_mut());
-        // Update the model first. The toggled handlers can then ignore
-        // every programmatic change and leave the current row in place.
-        let snapshot = self.snapshot.borrow();
-        for (index, result) in self.rows.borrow().iter().enumerate() {
-            result.mark.set_active(snapshot.is_marked(index));
+        let changed = update(&mut self.snapshot.borrow_mut());
+        if changed.len() == 0 {
+            return;
         }
-        drop(snapshot);
+        // Update the model first. The toggled handlers can then ignore
+        // programmatic changes. Undo may also affect hidden rows.
+        {
+            let snapshot = self.snapshot.borrow();
+            let rows = self.rows.borrow();
+            for index in changed {
+                rows[index].mark.set_active(snapshot.is_marked(index));
+            }
+        }
         if self.return_row.get().is_some() {
             let row = self.list.selected_row().map_or(0, |row| row.index());
             self.snapshot.borrow_mut().filter_marked();
@@ -816,7 +827,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     body.append(&footer);
     // Keep each shortcut and its description on the same line.
     let help = gtk::Label::builder()
-        .label("F1 Filters   F2 Mark matches   F3 Review marks   F5 Refresh   ↑ ↓ Navigate   Insert Mark   Enter Copy   Alt+1–\u{2060}9 Copy   Ctrl+Enter Batch copy   Shift+Enter JSON   Esc Cancel")
+        .label("F1 Filters   F2 Mark matches   F3 Review marks   F4 Undo marks   F5 Refresh   ↑ ↓ Navigate   Insert Mark   Enter Copy   Alt+1–\u{2060}9 Copy   Ctrl+Enter Batch copy   Shift+Enter JSON   Esc Cancel")
         .wrap(true)
         .build();
     help.add_css_class("caption");
@@ -864,6 +875,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         all: all.clone(),
         json: json.clone(),
         clear: clear.clone(),
+        mark_matches: mark_matches.clone(),
         mark_menu: mark_menu.clone(),
         return_row: Cell::new(None),
     });
@@ -1007,8 +1019,10 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     let weak_query = query.downgrade();
     let weak_filters = filters.downgrade();
     let weak_mark_menu = mark_menu.downgrade();
-    // Releasing modifiers while holding F2 must not trigger another action.
-    let held = Rc::new([Key::F2, Key::F3, Key::F5, Key::Insert].map(|key| (key, Cell::new(false))));
+    // Releasing a modifier while holding F2 or F4 must not change the action.
+    let held = Rc::new(
+        [Key::F2, Key::F3, Key::F4, Key::F5, Key::Insert].map(|key| (key, Cell::new(false))),
+    );
     let track = move |key: Key, pressed: bool| {
         held.iter()
             .find(|(tracked, _)| *tracked == key)
@@ -1068,7 +1082,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             }
         }
         if key == Key::F2 {
-            let update: fn(&mut QuickSelect) = if mods.is_empty() {
+            let update: fn(&mut QuickSelect) -> RowMask = if mods.is_empty() {
                 QuickSelect::mark_matches
             } else if mods == ModifierType::CONTROL_MASK {
                 QuickSelect::unmark_matches
@@ -1085,6 +1099,14 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         } else if key == Key::F3 && mods.is_empty() {
             if !repeat {
                 results.toggle_review();
+            }
+        } else if key == Key::F4 && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
+            if !repeat {
+                results.update_marks(if mods.is_empty() {
+                    QuickSelect::undo_marks
+                } else {
+                    QuickSelect::redo_marks
+                });
             }
         } else if key == Key::F5 && mods.is_empty() {
             if !repeat {

@@ -152,7 +152,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             .unwrap()
     };
     let controllers = dialog.observe_controllers();
-    let press = |key: Key, mods: ModifierType| {
+    let gesture = |key: Key, mods: ModifierType, repeat: Option<ModifierType>| {
         for i in 0..controllers.n_items() {
             if let Some(keys) = controllers
                 .item(i)
@@ -161,6 +161,9 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 if keys.propagation_phase() == gtk::PropagationPhase::Capture
                     && keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &mods])
                 {
+                    if let Some(repeat) = repeat {
+                        assert!(keys.emit_by_name::<bool>("key-pressed", &[&key, &0u32, &repeat]));
+                    }
                     keys.emit_by_name::<()>("key-released", &[&key, &0u32, &mods]);
                     // Signal emission has no GDK KeyRelease event. End the
                     // synthetic press explicitly between independent gestures.
@@ -172,6 +175,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         }
         panic!("unhandled picker key {key:?}");
     };
+    let press = |key, mods| gesture(key, mods, None);
     let filters = widgets
         .iter()
         .filter_map(|w| w.downcast_ref::<gtk::MenuButton>())
@@ -325,7 +329,9 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
 
     query.set_text("-port:443-");
     press(Key::F3, ModifierType::empty());
+    press(Key::F4, ModifierType::empty());
     assert!(!marks.is_sensitive() && !copy.is_sensitive());
+    assert!(mark(40).is_active() && mark(42).is_active());
     assert!(status.text().starts_with("Invalid port"));
     query.set_text("no-such-result");
     assert!(marks.is_sensitive() && !mark_matches.is_sensitive());
@@ -340,6 +346,24 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::Insert, ModifierType::empty());
     assert!(!copy.is_sensitive() && !all.is_sensitive() && !json.is_sensitive());
     assert!(empty.text().starts_with("No marks left."));
+    // A review can recover its last row without exposing the filter's
+    // matches. Redo also returns focus from the now-disabled copy button.
+    gesture(Key::F4, ModifierType::empty(), Some(ModifierType::empty()));
+    assert_visible(42);
+    assert!(mark(42).is_active() && !mark(40).is_active());
+    assert!(mark_matches.grab_focus());
+    // Releasing Shift during a held redo must not undo the change again.
+    gesture(
+        Key::F4,
+        ModifierType::SHIFT_MASK,
+        Some(ModifierType::empty()),
+    );
+    assert!(text.is_focus() && !mark(42).is_active());
+    press(Key::F4, ModifierType::empty());
+    assert!(copy.grab_focus());
+    press(Key::F4, ModifierType::SHIFT_MASK);
+    assert!(text.is_focus());
+    assert!(!copy.is_sensitive() && !all.is_sensitive() && !json.is_sensitive());
     press(Key::Return, ModifierType::CONTROL_MASK);
     press(Key::Return, ModifierType::SHIFT_MASK);
     assert!(owns_keyboard(&window));
@@ -347,7 +371,24 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     mark_action("Back to filter").emit_clicked();
     back_from_marks();
     assert_eq!(query.text(), "no-such-result");
-    assert!(!marks.is_sensitive());
+    // No matches and no marks, but undo remains reachable by pointer.
+    assert!(marks.is_sensitive());
+    open_marks();
+    assert!(!mark_action("Redo marks").is_sensitive());
+    assert!(mark_action("Undo marks").is_sensitive());
+    mark_action("Undo marks").emit_clicked();
+    back_from_marks();
+    assert!(mark(42).is_active());
+    assert!(!copy.is_sensitive() && !all.is_sensitive() && !json.is_sensitive());
+    query.set_text("line:9-");
+    press(Key::F4, ModifierType::SHIFT_MASK);
+    assert!(!marks.is_sensitive() && mark(42).is_active());
+    query.set_text("no-such-result");
+    open_marks();
+    assert!(mark_action("Redo marks").is_sensitive());
+    mark_action("Redo marks").emit_clicked();
+    back_from_marks();
+    assert!(!mark(42).is_active());
 
     query.set_text("source:history");
     mark(40).set_active(true);
@@ -400,6 +441,15 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(!clear.is_visible());
     assert_eq!(all.label().as_deref(), Some("Copy matches"));
     assert!(all.is_sensitive() && json.is_sensitive());
+    assert!(all.grab_focus());
+    press(Key::F4, ModifierType::empty());
+    assert!(text.is_focus());
+    assert_eq!(query.text(), "source:grid");
+    assert!(mark(40).is_active() && mark(42).is_active());
+    assert!(!all.is_sensitive() && !json.is_sensitive());
+    press(Key::F4, ModifierType::SHIFT_MASK);
+    assert!(all.is_sensitive() && json.is_sensitive());
+    assert!(!clear.is_visible());
 
     // Build a batch across multiple filters without moving the active row.
     query.set_text("协议：https");
@@ -522,6 +572,8 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         (Key::F5, ModifierType::empty()),
         (Key::F1, ModifierType::empty()),
         (Key::F3, ModifierType::empty()),
+        (Key::F4, ModifierType::empty()),
+        (Key::F4, ModifierType::SHIFT_MASK),
         (Key::F2, ModifierType::empty()),
         (Key::F2, ModifierType::CONTROL_MASK),
         (Key::F2, ModifierType::SHIFT_MASK),
@@ -556,7 +608,14 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::F5, ModifierType::empty());
     old.set_active(false);
     old.set_active(true);
+    press(Key::F4, ModifierType::empty());
+    press(Key::F4, ModifierType::SHIFT_MASK);
     assert!(!mark(41).is_active() && !clear.is_visible());
+    open_marks();
+    assert!(!mark_action("Undo marks").is_sensitive());
+    assert!(!mark_action("Redo marks").is_sensitive());
+    press(Key::Escape, ModifierType::empty());
+    back_from_marks();
     assert_eq!(all.label().as_deref(), Some("Copy all"));
     press(Key::Page_Down, ModifierType::empty());
     assert_eq!(reloads.get(), 1);
