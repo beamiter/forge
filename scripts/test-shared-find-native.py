@@ -1144,7 +1144,7 @@ os.read(0, 1)
         wait_for('review of one URL', lambda: choices((ready,)))
         xdotool('key', '--clearmodifiers', 'ctrl+F2')
         wait_for('empty review', lambda: first_named(process.pid, 'No marks left. Press F3 to return to your filter.'))
-        xdotool('key', '--clearmodifiers', 'ctrl+Return', 'shift+Return', 'alt+1', 'F3')
+        xdotool('key', '--clearmodifiers', 'ctrl+Return', 'shift+Return', 'alt+1', 'alt+n', 'F3')
         rows = wait_for('still open with the original matches', choices)
         assert not marked()
         xdotool('key', '--clearmodifiers', 'Insert')
@@ -1195,8 +1195,8 @@ os.read(0, 1)
         back = wait_for('return to the saved filter', lambda: first_named(process.pid, 'Back to filter'))
         assert back.do_action(0)
         wait_for('original result after review', lambda: focused(field) and choices((middle,)))
-        # With the remaining marks hidden neither shortcut may copy or close.
-        xdotool('key', '--clearmodifiers', 'ctrl+Return', 'shift+Return', 'ctrl+a')
+        # With the remaining marks hidden no batch shortcut may copy or close.
+        xdotool('key', '--clearmodifiers', 'ctrl+Return', 'shift+Return', 'alt+n', 'ctrl+a')
         type_query(url_query)
         rows = wait_for('all three URLs return after blocked batch copy', choices)
         wait_for('only the hidden marks survived Ctrl+F2', lambda: marked() == [ready, health])
@@ -1212,12 +1212,42 @@ os.read(0, 1)
         wait_for('focus after copying marked URLs', lambda: focused('Shared terminal screen'))
         copied = subprocess.check_output(['xclip', '-selection', 'clipboard', '-out'], timeout=3)
         assert json.loads(copied) == [ready, health], copied
+        # Verify the full opening prefix and the exact marked subset on a
+        # bottom sheet. Repeats of N after Alt comes up cannot reach the PTY.
+        xdotool('key', '--clearmodifiers', 'ctrl+shift+space')
+        type_query(query)
+        wait_for('opening query prefix', lambda: accessible_text(focused(field)) == query)
+        xdotool('key', '--clearmodifiers', 'Insert')
+        wait_for('one marked file', lambda: first_named(process.pid, 'Copy marked'))
+        type_query(' a.rs')
+        wait_for('the only visible file is unmarked', lambda: choices(('./src/ui/a.rs:7:2',)))
+        xdotool('key', '--clearmodifiers', 'alt+n', 'ctrl+a')
+        type_query(query)
+        wait_for('the hidden mark survived', lambda:
+                 accessible_text(focused(field)) == query and first_named(process.pid, 'Copy marked'))
+        assert subprocess.check_output(['xclip', '-selection', 'clipboard', '-out'], timeout=3) == copied
+        xdotool('windowsize', '--sync', window_for(process.pid), '320', '410')
+
+        def compact_query():
+            node = focused(field)
+            return (accessible_text(node) == query and
+                    0 < node.get_component_iface().get_extents(Atspi.CoordType.WINDOW).width <= 320)
+
+        wait_for('compact query with both paths', compact_query)
+        xdotool('key', '--clearmodifiers', 'ctrl+F1')
+        wait_for('compact shortcuts guide', lambda: first_named(process.pid, 'Keyboard shortcuts'))
+        xdotool('key', '--clearmodifiers', 'Page_Down', 'Escape')
+        wait_for('filter after shortcuts', compact_query)
+        xdotool('keydown', 'Alt_L', 'keydown', 'n', 'keyup', 'Alt_L', 'sleep', '1.3', 'keyup', 'n')
+        wait_for('focus after copying one file name', lambda: focused('Shared terminal screen'))
+        copied = subprocess.check_output(['xclip', '-selection', 'clipboard', '-out'], timeout=3)
+        assert copied == b'b.rs', copied
         receipt = root / 'receipt'
         xdotool('key', '--clearmodifiers', 'k', 'Return')
         wait_for('the shell receives a fresh Return after copying',
                  lambda: receipt.exists() and receipt.stat().st_size == 2)
         assert receipt.read_bytes() == b'k\r'
-    print('Forge native Quick Select copies locations and marked URLs without typing into the PTY.')
+    print('Forge native Quick Select copies locations, marked URLs and file names without typing into the PTY.')
 
 
 def run_workspace_find_reveals_original_terminal(binary, root):
