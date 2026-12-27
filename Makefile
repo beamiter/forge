@@ -1,7 +1,7 @@
 # forge Makefile
 # Convenience wrapper for common development tasks
 
-.PHONY: help build run test test-display check fmt clippy privacy security verify package support-bundle clean install dev watch benchmark debug
+.PHONY: help build run test test-display check fmt clippy privacy security verify package support-bundle clean install dev watch benchmark benchmark-search debug
 
 help:
 	@echo "forge Development Commands"
@@ -27,6 +27,7 @@ help:
 	@echo "  make dev        - Run dev script"
 	@echo "  make watch      - Watch for changes and rebuild"
 	@echo "  make benchmark  - Run performance benchmarks"
+	@echo "  make benchmark-search - Measure GTK Find navigation under Xvfb"
 	@echo "  make debug      - Show debug information"
 	@echo "  make support-bundle - Create a privacy-preserving support archive"
 	@echo ""
@@ -84,6 +85,15 @@ watch:
 
 benchmark:
 	@./scripts/benchmark.sh
+
+benchmark-search:
+	@mkdir -p target
+	@set -eu; report=$$(mktemp target/find-navigation.XXXXXX); \
+	trap 'rm -f "$$report"' EXIT; status=0; \
+	FORGE_FIND_REPORT="$$report" GTK_A11Y=none GDK_BACKEND=x11 GSK_RENDERER=cairo \
+	dbus-run-session -- xvfb-run -a cargo test --locked --test document_highlights \
+		search_benchmark::mapped_find_navigation -- --ignored --exact --nocapture || status=$$?; \
+	test -s "$$report"; mv "$$report" target/find-navigation.json; exit "$$status"
 
 debug:
 	@./scripts/debug.sh info

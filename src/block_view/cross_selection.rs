@@ -1138,6 +1138,23 @@ mod tests {
             );
         }
         assert!(!command.is_editable());
+        // A replacement character expands a one-byte control in the
+        // sanitized command. The raw text fits, but the GTK document does
+        // not. Crossing the deadline after materialization must not expose a
+        // partial prefix to end-anchored queries either.
+        let original = std::mem::replace(
+            &mut view.finished_blocks.borrow_mut()[0].cmd_text,
+            "x\u{7}".to_owned(),
+        );
+        for expire in [false, true] {
+            let mut checks = 0;
+            let batch = view.render_backend.completed_search_surfaces(2, &mut || {
+                checks += 1;
+                expire && checks == 2
+            });
+            assert!(batch.incomplete && batch.surfaces.is_empty());
+        }
+        view.finished_blocks.borrow_mut()[0].cmd_text = original;
         let buffer = command.buffer();
         assert_eq!(
             buffer.text(&buffer.start_iter(), &buffer.end_iter(), true),
@@ -1172,6 +1189,19 @@ mod tests {
         assert_eq!(copied, "needle");
         view.clear_find();
         assert!(selection().is_none());
+
+        // Simulate another card losing its scanned text before painting.
+        // The valid first index must not leave a phantom total or selection.
+        let original = std::mem::replace(
+            &mut view.finished_blocks.borrow_mut()[1].cmd_text,
+            "stale needle".to_owned(),
+        );
+        let result = view.find_in_blocks("needle", false);
+        view.finished_blocks.borrow_mut()[1].cmd_text = original;
+        assert_eq!(result, FindSearchResult::ScanLimit);
+        assert!(view.find_state.borrow().surfaces.is_empty());
+        assert!(selection().is_none());
+        assert!(buffer.tag_table().lookup("block-document-find").is_none());
 
         // A completed card uses the palette's Rust regex, including syntax
         // such as (?u:...) that a native VTE search need not understand.

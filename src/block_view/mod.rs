@@ -10653,7 +10653,8 @@ impl RenderBackend for BlockBackend {
                 };
             }
             if let Some(command_surface) = block.command_surface() {
-                if !command_surface.is_native() && block.cmd_text.len() > remaining {
+                let native = command_surface.is_native();
+                if !native && block.cmd_text.len() > remaining {
                     // A partial immutable command would change anchored regex matches.
                     return BackendSearchBatch {
                         surfaces,
@@ -10683,22 +10684,21 @@ impl RenderBackend for BlockBackend {
                         }],
                         scanned_bytes: command_prefix.len(),
                         reset_cursor: true,
-                        render_stamp: if command_surface.is_native() {
+                        render_stamp: if native {
                             block.render_stamp()
                         } else {
                             blocks::NEUTRAL_RENDER_STAMP
                         },
                         presentation: command_surface,
                     }
-                }) {
-                    return BackendSearchBatch {
-                        surfaces,
-                        incomplete: true,
-                        #[cfg(any(test, forge_legacy_renderer))]
-                        native_fallback: None,
-                    };
-                }
-                if command_incomplete {
+                }) || command_incomplete
+                {
+                    // A control byte may expand to a three-byte replacement
+                    // character during safe display. Never scan a partial GTK
+                    // document, even if the raw command fit the byte budget.
+                    if command_incomplete && !native {
+                        surfaces.pop();
+                    }
                     return BackendSearchBatch {
                         surfaces,
                         incomplete: true,
