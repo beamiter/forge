@@ -244,9 +244,23 @@ impl FileParts {
             |line| span.first == span.last || matches_lines(Some(LineRange::single(line)));
         let first = included(span.first);
         let last = included(span.last);
+        // Separate line groups can each hit a different end of the span.
+        // An exclusion must still apply to every explicitly requested end.
+        let requested = |line| {
+            lines
+                .iter()
+                .any(|g| !g.exclude && g.overlaps(LineRange::single(line)))
+        };
+        let check_first = first || requested(span.first);
+        let check_last = last || requested(span.last);
         columns.iter().all(|g| {
-            ((first && g.overlaps(LineRange::single(a)))
-                || (last && g.overlaps(LineRange::single(b))))
+            let (start, end) = if g.exclude {
+                (check_first, check_last)
+            } else {
+                (first, last)
+            };
+            ((start && g.overlaps(LineRange::single(a)))
+                || (end && g.overlaps(LineRange::single(b))))
                 != g.exclude
         })
     }
@@ -1462,6 +1476,10 @@ mod tests {
             ("dir:src line:7 -col:4", &[1, 2]),
             ("line:7 -col:2", &[2, 3]),
             ("line:9 -col:2", &[1, 3, 5]),
+            ("line:7 line:9 -col:2", &[3]),
+            ("line:7 line:9 -col:4", &[2, 3]),
+            ("line:7 line:9 col:2", &[]),
+            ("line:7,9 col:2", &[0, 1, 2, 4]),
             ("line:7 col:5", &[4]),
             ("line:7 col:3", &[]),
             ("-line:8 col:2", &[0, 4]),

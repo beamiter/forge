@@ -210,7 +210,9 @@ parent directory components only when a directory filter needs them. Clipboard
 output always uses the original snapshot value. Directory and column filters
 share the existing validation path for both single and batch copying. A
 source link stores an inclusive line range and optional endpoint columns.
-Column filters only consider endpoints that also satisfy the line filters.
+An included column must belong to an endpoint satisfying all line filters.
+Column exclusions apply to either endpoint requested by a positive line
+filter, or to both endpoints if no positive line filter is present.
 The Shell picker skips potentially clipped lines and exposes snapshot
 limits through both the status tooltip and its accessible description.
 
