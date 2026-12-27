@@ -163,6 +163,7 @@ pub(super) fn install_mark_menu(
     results: &Rc<Results>,
     copy_paths: impl Fn() + 'static,
     copy_directories: impl Fn() + 'static,
+    copy_file_names: impl Fn() + 'static,
 ) {
     let menu = &results.mark_menu;
     menu.set_icon_name("pan-down-symbolic");
@@ -216,6 +217,10 @@ pub(super) fn install_mark_menu(
     on_choice(&directories, &popup, query, &results.input, move |_| {
         copy_directories()
     });
+    let names = choice("Copy file names", "");
+    on_choice(&names, &popup, query, &results.input, move |_| {
+        copy_file_names()
+    });
     popup.connect_show({
         let results = Rc::downgrade(results);
         move |_| {
@@ -244,26 +249,31 @@ pub(super) fn install_mark_menu(
                 keep.update_property(&[gtk::accessible::Property::Description(&help)]);
                 undo.set_sensitive(snapshot.can_undo_marks());
                 redo.set_sensitive(snapshot.can_redo_marks());
-                let (count, directory_count) = snapshot.path_counts();
+                let (count, directory_count, name_count) = snapshot.path_counts();
                 let scope = if snapshot.marked_len() != 0 {
                     "visible marks"
                 } else {
                     "matches"
                 };
-                let noun = if count == 1 { "path" } else { "paths" };
-                let help = format!(
-                    "Copy {count} unique {noun} from {scope}, one per line. Remove line and column numbers and skip URLs and other non-path items."
+                let describe = |button: &gtk::Button, count: usize, noun: &str, detail: &str| {
+                    let help = format!("Copy {count} unique {noun} from {scope}, one per line. {detail}");
+                    button.set_sensitive(count != 0);
+                    button.set_tooltip_text(Some(&help));
+                    button.update_property(&[gtk::accessible::Property::Description(&help)]);
+                };
+                describe(
+                    &paths, count, if count == 1 { "path" } else { "paths" },
+                    "Remove line and column numbers and skip URLs and other non-path items.",
                 );
-                paths.set_sensitive(count != 0);
-                paths.set_tooltip_text(Some(&help));
-                paths.update_property(&[gtk::accessible::Property::Description(&help)]);
-                let noun = if directory_count == 1 { "directory" } else { "directories" };
-                let help = format!(
-                    "Copy {directory_count} unique parent {noun} from {scope}, one per line. Skip URLs and paths without an explicit parent."
+                describe(
+                    &directories, directory_count,
+                    if directory_count == 1 { "parent directory" } else { "parent directories" },
+                    "Skip URLs and paths without an explicit parent.",
                 );
-                directories.set_sensitive(directory_count != 0);
-                directories.set_tooltip_text(Some(&help));
-                directories.update_property(&[gtk::accessible::Property::Description(&help)]);
+                describe(
+                    &names, name_count, if name_count == 1 { "file name" } else { "file names" },
+                    "Remove directories and source positions. Skip URLs and paths without a file name.",
+                );
             }
         }
     });
