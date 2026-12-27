@@ -8,6 +8,7 @@ use gtk4::pango::FontDescription;
 use gtk4::GestureClick;
 use gtk4::{Adjustment, Label, ListBox, Orientation, Scale, ScrolledWindow};
 use gtk4::{EventControllerKey, SearchEntry};
+use jterm_gtk_view::search_results::{ResultList, ResultRow};
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -2002,9 +2003,12 @@ fn cross_block_search_is_bookmark_shortcut(key: Key, state: ModifierType) -> boo
 
 fn cross_block_bookmark_copy(active: bool) -> (&'static str, &'static str) {
     if active {
-        ("★", "Remove bookmark from this block")
+        ("starred-symbolic", "Remove bookmark from this block")
     } else {
-        ("☆", "Bookmark this block for this running session")
+        (
+            "non-starred-symbolic",
+            "Bookmark this block for this running session",
+        )
     }
 }
 
@@ -2021,9 +2025,11 @@ fn cross_block_bookmark_unavailable_status() -> &'static str {
 }
 
 fn update_cross_block_bookmark_button(button: &gtk4::ToggleButton, active: bool) {
-    let (label, description) = cross_block_bookmark_copy(active);
+    let (icon, description) = cross_block_bookmark_copy(active);
     button.set_active(active);
-    button.set_label(label);
+    // GTK 4.14 exposes a literal star as the button's name even with
+    // an explicit accessible label. An icon leaves the action name intact.
+    button.set_icon_name(icon);
     button.set_tooltip_text(Some(description));
     // Ctrl+Shift+B targets the selected result, which can differ from the
     // suffix button that currently owns keyboard focus. Do not advertise that
@@ -2031,14 +2037,10 @@ fn update_cross_block_bookmark_button(button: &gtk4::ToggleButton, active: bool)
     button.update_property(&[gtk4::accessible::Property::Label(description)]);
 }
 
-fn update_cross_block_bookmark_buttons(
-    buttons: &[(u64, gtk4::ToggleButton)],
-    record_id: u64,
-    active: bool,
-) {
-    for (_, button) in buttons.iter().filter(|(id, _)| *id == record_id) {
-        update_cross_block_bookmark_button(button, active);
-    }
+fn update_cross_block_bookmark_buttons(list: &ResultList, record_id: u64, active: bool) {
+    list.for_bookmarks(record_id, |button| {
+        update_cross_block_bookmark_button(button, active)
+    });
 }
 
 /// CSS class for [`hit_outcome_label`]: an interrupt or a stop is neutral, as
@@ -2076,80 +2078,61 @@ fn hit_outcome_label(hit: &crate::block_view::CrossBlockHit) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// Palette widgets and bookmark state shared by the initial and continued rows.
-struct CrossBlockHitRowContext<'a> {
-    list_box: &'a gtk4::ListBox,
-    term_view: &'a Rc<crate::block_view::TermView>,
-    row_bookmark_buttons: &'a Rc<RefCell<Vec<(u64, gtk4::ToggleButton)>>>,
-    status_label: &'a gtk4::Label,
-    filter_entry: &'a SearchEntry,
-    observed_version: &'a Rc<Cell<crate::block_view::CrossBlockSearchVersion>>,
-    schedule_rebuild_slot: &'a CrossBlockScheduleRebuildSlot,
-    bookmarked_toggle: &'a gtk4::ToggleButton,
-}
-
-/// Append one palette hit row, including the bookmark suffix. Shared by the
-/// initial rebuild and `pending_scan_continue` idle slices so continued hits
-/// stay bookmarkable (parity with anvil's append_hit_row).
-fn append_cross_block_hit_row(
-    context: &CrossBlockHitRowContext<'_>,
+fn cross_block_result_row(
     hit: &crate::block_view::CrossBlockHit,
     jumpable: &std::collections::HashSet<(u64, bool)>,
-) {
-    let list_box = context.list_box;
-    let term_view = context.term_view;
-    let row_bookmark_buttons = context.row_bookmark_buttons;
-    let status_label = context.status_label;
-    let filter_entry = context.filter_entry;
-    let observed_version = context.observed_version;
-    let schedule_rebuild_slot = context.schedule_rebuild_slot;
-    let bookmarked_toggle = context.bookmarked_toggle;
+) -> ResultRow {
     let can_jump = jumpable.contains(&(hit.block_id, hit.is_output));
     let surface = if hit.is_output { "out" } else { "cmd" };
-    let mut subtitle = format!(
-        "{surface} L{}: {}",
-        hit.line_no,
-        glib::markup_escape_text(&hit.line_text)
-    );
+    let mut subtitle = format!("{surface} L{}: {}", hit.line_no, hit.line_text);
     if !can_jump {
         subtitle.push_str(" — location unavailable");
     }
-    let row = adw::ActionRow::builder()
-        .title(glib::markup_escape_text(&hit.cmd_preview).as_str())
-        .subtitle(&subtitle)
-        .activatable(can_jump)
-        .build();
-    if hit.matched_line.as_ref().is_some_and(|line| line.clipped()) {
-        row.set_tooltip_text(Some(
-            "Shortened preview. Copy match uses the full line up to 64 KiB.",
-        ));
+    let tooltip = if hit.matched_line.as_ref().is_some_and(|line| line.clipped()) {
+        Some("Shortened preview. Copy match uses the full line up to 64 KiB.".to_string())
+    } else {
+        Some(format!("{}\n{subtitle}", hit.cmd_preview))
+    };
+    ResultRow {
+        block_id: hit.block_id,
+        title: hit.cmd_preview.clone(),
+        subtitle,
+        tooltip,
+        badge: hit_outcome_label(hit).map(|label| (label, hit_outcome_class(hit.exit_code))),
+        activatable: can_jump,
     }
-    let bookmark_button = gtk4::ToggleButton::new();
-    bookmark_button.add_css_class("flat");
-    bookmark_button.set_valign(gtk4::Align::Center);
-    update_cross_block_bookmark_button(
-        &bookmark_button,
-        term_view.is_record_bookmarked(hit.block_id),
-    );
-    row_bookmark_buttons
-        .borrow_mut()
-        .push((hit.block_id, bookmark_button.clone()));
-    {
-        let term_view = term_view.clone();
-        let filter_entry = filter_entry.clone();
-        let status_label = status_label.clone();
-        let observed_version = observed_version.clone();
-        let schedule_rebuild_slot = schedule_rebuild_slot.clone();
-        let row_bookmark_buttons = row_bookmark_buttons.clone();
-        let bookmarked_toggle = bookmarked_toggle.clone();
-        let record_id = hit.block_id;
-        bookmark_button.connect_clicked(move |button| {
+}
+
+fn cross_block_results(
+    term_view: &Rc<crate::block_view::TermView>,
+    status_label: &gtk4::Label,
+    filter_entry: &SearchEntry,
+    observed_version: Rc<Cell<crate::block_view::CrossBlockSearchVersion>>,
+    schedule_rebuild_slot: CrossBlockScheduleRebuildSlot,
+    bookmarked_toggle: &gtk4::ToggleButton,
+) -> ResultList {
+    let bind_view = Rc::downgrade(term_view);
+    let click_view = bind_view.clone();
+    let status = status_label.downgrade();
+    let entry = filter_entry.downgrade();
+    let filter = bookmarked_toggle.downgrade();
+    ResultList::new(
+        move |record_id, button| {
+            if let Some(view) = bind_view.upgrade() {
+                update_cross_block_bookmark_button(button, view.is_record_bookmarked(record_id));
+            }
+        },
+        move |list, record_id, button| {
+            let (Some(term_view), Some(status_label), Some(filter_entry), Some(bookmarked_toggle)) = (
+                click_view.upgrade(),
+                status.upgrade(),
+                entry.upgrade(),
+                filter.upgrade(),
+            ) else {
+                return;
+            };
             if let Some(active) = term_view.toggle_record_bookmark(record_id) {
-                update_cross_block_bookmark_buttons(
-                    &row_bookmark_buttons.borrow(),
-                    record_id,
-                    active,
-                );
+                update_cross_block_bookmark_buttons(list, record_id, active);
                 observed_version.set(
                     observed_version
                         .get()
@@ -2170,31 +2153,15 @@ fn append_cross_block_hit_row(
                 );
             } else {
                 let active = term_view.is_record_bookmarked(record_id);
-                update_cross_block_bookmark_buttons(
-                    &row_bookmark_buttons.borrow(),
-                    record_id,
-                    active,
-                );
-                // Keep the clicked widget authoritative even if a
-                // defensive stale row was not present in the index.
+                update_cross_block_bookmark_buttons(list, record_id, active);
                 update_cross_block_bookmark_button(button, active);
                 let message = cross_block_bookmark_unavailable_status();
                 status_label.set_text(message);
                 status_label.announce(message, gtk4::AccessibleAnnouncementPriority::Medium);
             }
             filter_entry.grab_focus();
-        });
-    }
-    row.add_suffix(&bookmark_button);
-    // Outcome at a glance: telling the failing `cargo build` from the passing
-    // ones should not require visiting each (parity with anvil).
-    if let Some(outcome) = hit_outcome_label(hit) {
-        let label = gtk4::Label::new(Some(&outcome));
-        label.add_css_class(hit_outcome_class(hit.exit_code));
-        label.set_valign(gtk4::Align::Center);
-        row.add_suffix(&label);
-    }
-    list_box.append(&row);
+        },
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2234,17 +2201,13 @@ fn cross_block_enter_key_route(key: Key, confirmation_focused: bool) -> CrossBlo
 fn cross_block_focus_confirms_result(
     focused: Option<&gtk4::Widget>,
     query: &gtk4::SearchEntry,
-    results: &gtk4::ListBox,
+    results: &ResultList,
 ) -> bool {
     let Some(focused) = focused else {
         return false;
     };
     let query = query.upcast_ref::<gtk4::Widget>();
-    let results = results.upcast_ref::<gtk4::Widget>();
-    focused == query
-        || focused.is_ancestor(query)
-        || focused == results
-        || (focused.is::<gtk4::ListBoxRow>() && focused.is_ancestor(results))
+    focused == query || focused.is_ancestor(query) || results.owns_row_focus(focused)
 }
 
 /// Claim an action-like physical B press through release. A valid chord toggles
@@ -2674,8 +2637,8 @@ impl CrossBlockSelectionAnchor {
         }
     }
 
-    fn selected(list: &ListBox, hits: &[crate::block_view::CrossBlockHit]) -> Option<Self> {
-        let index = list.selected_row()?.index() as usize;
+    fn selected(list: &ResultList, hits: &[crate::block_view::CrossBlockHit]) -> Option<Self> {
+        let index = list.selected_index()?;
         Some(Self::new(hits.get(index)?, index))
     }
 }
@@ -2707,18 +2670,17 @@ fn cross_block_refresh_selection_index(
 }
 
 fn restore_cross_block_row(
-    list: &ListBox,
+    list: &ResultList,
     hits: &RefCell<Vec<crate::block_view::CrossBlockHit>>,
     anchor: Option<&CrossBlockSelectionAnchor>,
     incomplete: bool,
 ) {
     // The user may already have moved in the first slice.
-    if list.selected_row().is_some() {
+    if list.selected_index().is_some() {
         return;
     }
-    let selected = cross_block_refresh_selection_index(&hits.borrow(), anchor, incomplete);
-    if let Some(row) = selected.and_then(|index| list.row_at_index(index as i32)) {
-        list.select_row(Some(&row));
+    if let Some(index) = cross_block_refresh_selection_index(&hits.borrow(), anchor, incomplete) {
+        list.select(index);
     }
 }
 
@@ -2823,12 +2785,6 @@ fn record_snapshot_status_line(view: &crate::block_view::RecordSnapshotView) -> 
         ));
     }
     status
-}
-
-fn clear_list_box(list_box: &ListBox) {
-    while let Some(child) = list_box.first_child() {
-        list_box.remove(&child);
-    }
 }
 
 impl UiState {
@@ -3353,13 +3309,6 @@ impl UiState {
         let restore_query =
             crate::find_input::prepare_search_query(&dialog, &self.window, &filter_entry);
 
-        let list_box = ListBox::new();
-        list_box.set_selection_mode(gtk4::SelectionMode::Single);
-        list_box.add_css_class("boxed-list");
-        list_box.set_margin_start(12);
-        list_box.set_margin_end(12);
-        list_box.set_margin_bottom(12);
-
         let status_label = Label::new(Some(cross_block_search_idle_status()));
         status_label.add_css_class("dim-label");
         status_label.set_accessible_role(gtk4::AccessibleRole::Status);
@@ -3381,10 +3330,24 @@ impl UiState {
         status_label.set_margin_end(12);
         status_label.set_margin_bottom(6);
 
+        let observed_version = Rc::new(Cell::new(term_view.cross_block_search_version()));
+        let schedule_rebuild_slot: CrossBlockScheduleRebuildSlot = Rc::new(RefCell::new(None));
+        let result_list = cross_block_results(
+            &term_view,
+            &status_label,
+            &filter_entry,
+            observed_version.clone(),
+            schedule_rebuild_slot.clone(),
+            &bookmarked_toggle,
+        );
+        result_list.widget().set_margin_start(12);
+        result_list.widget().set_margin_end(12);
+        result_list.widget().set_margin_bottom(12);
         let scrolled = ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
             .hexpand(true)
             .vexpand(true)
-            .child(&list_box)
+            .child(result_list.widget())
             .build();
 
         let search_box = gtk4::Box::new(Orientation::Vertical, 0);
@@ -3433,8 +3396,6 @@ impl UiState {
         let hits: Rc<RefCell<Vec<crate::block_view::CrossBlockHit>>> =
             Rc::new(RefCell::new(Vec::new()));
         let scan_incomplete = Rc::new(Cell::new(false));
-        let row_bookmark_buttons: Rc<RefCell<Vec<(u64, gtk4::ToggleButton)>>> =
-            Rc::new(RefCell::new(Vec::new()));
         let retained_hit: Rc<RefCell<Option<CrossBlockSelectionAnchor>>> =
             Rc::new(RefCell::new(None));
         let pending_rebuild: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
@@ -3443,10 +3404,8 @@ impl UiState {
         let pending_manual_refresh: Rc<RefCell<Option<gtk4::TickCallbackId>>> =
             Rc::new(RefCell::new(None));
         let search_generation = Rc::new(Cell::new(0u64));
-        let observed_version = Rc::new(Cell::new(term_view.cross_block_search_version()));
         let result_lease = Rc::new(Cell::new(None));
         let result_query = Rc::new(RefCell::new(None));
-        let schedule_rebuild_slot: CrossBlockScheduleRebuildSlot = Rc::new(RefCell::new(None));
         let current_options = {
             let regex = regex_toggle.downgrade();
             let case = case_toggle.downgrade();
@@ -3488,18 +3447,18 @@ impl UiState {
             let context = context_button.downgrade();
             let copy = copy_button.downgrade();
             let copy_all = copy_matches_button.downgrade();
-            move |list: &ListBox| {
+            move |list: &ResultList| {
                 let (Some(copy), Some(copy_all), Some(entry)) =
                     (copy.upgrade(), copy_all.upgrade(), entry.upgrade())
                 else {
                     return;
                 };
                 let ready = !incomplete.get()
-                    && list.row_at_index(0).is_some()
+                    && !list.is_empty()
                     && !entry.text().is_empty()
                     && current_options()
                         .is_some_and(|options| results_current(&entry.text(), options));
-                let selected = ready && list.selected_row().is_some();
+                let selected = ready && list.selected_index().is_some();
                 copy.set_sensitive(selected);
                 if let Some(context) = context.upgrade() {
                     context.set_sensitive(selected);
@@ -3514,15 +3473,12 @@ impl UiState {
             let filter_entry = filter_entry.clone();
             let status_label = status_label.clone();
             let update_actions = update_actions.clone();
-            list_box.connect_row_selected(move |list, row| {
+            result_list.connect_selected(move |list, selected| {
                 update_actions(list);
-                if let Some(row) = row {
-                    reveal_dialog_selection(list, row);
-                }
                 let total = hits.borrow().len();
                 status_label.set_text(&cross_block_search_status_for_query(
                     total,
-                    row.map(|row| row.index() as usize),
+                    selected,
                     scan_incomplete.get(),
                     filter_entry.text().as_str(),
                 ));
@@ -3534,10 +3490,9 @@ impl UiState {
             let result_lease = result_lease.clone();
             let result_query = result_query.clone();
             let term_view = term_view.clone();
-            let list_box = list_box.clone();
+            let result_list = result_list.clone();
             let hits = hits.clone();
             let scan_incomplete = scan_incomplete.clone();
-            let row_bookmark_buttons = row_bookmark_buttons.clone();
             let status_label = status_label.clone();
             let filter_entry = filter_entry.clone();
             let regex_toggle = regex_toggle.clone();
@@ -3550,7 +3505,6 @@ impl UiState {
             let bookmarked_toggle = bookmarked_toggle.clone();
             let retained_hit = retained_hit.clone();
             let observed_version = observed_version.clone();
-            let schedule_rebuild_slot = schedule_rebuild_slot.clone();
             let search_generation = search_generation.clone();
             let pending_scan_continue = pending_scan_continue.clone();
             Rc::new(move || {
@@ -3567,7 +3521,7 @@ impl UiState {
                 // debounce runs. Re-snapshot at execution time so a Down/Up
                 // pressed during that window wins over the earlier anchor.
                 let retained_hit = retained_hit.borrow_mut().take().map(|scheduled| {
-                    CrossBlockSelectionAnchor::selected(&list_box, &hits.borrow())
+                    CrossBlockSelectionAnchor::selected(&result_list, &hits.borrow())
                         .unwrap_or(scheduled)
                 });
                 let options = crate::block_view::CrossBlockSearchOptions {
@@ -3584,9 +3538,8 @@ impl UiState {
                     slow_threshold_ms: crate::block_view::SLOW_BLOCK_THRESHOLD_MS,
                     ..Default::default()
                 };
-                clear_list_box(&list_box);
-                row_bookmark_buttons.borrow_mut().clear();
-                update_actions(&list_box);
+                result_list.clear();
+                update_actions(&result_list);
                 if let Some(message) = cross_block_search_query_error(&query) {
                     hits.borrow_mut().clear();
                     scan_incomplete.set(false);
@@ -3619,47 +3572,31 @@ impl UiState {
                         );
                         status_label.set_text(&status);
                         let jumpable = term_view.jumpable_search_hits(&results);
-                        for hit in results.iter() {
-                            append_cross_block_hit_row(
-                                &CrossBlockHitRowContext {
-                                    list_box: &list_box,
-                                    term_view: &term_view,
-                                    row_bookmark_buttons: &row_bookmark_buttons,
-                                    status_label: &status_label,
-                                    filter_entry: &filter_entry,
-                                    observed_version: &observed_version,
-                                    schedule_rebuild_slot: &schedule_rebuild_slot,
-                                    bookmarked_toggle: &bookmarked_toggle,
-                                },
-                                hit,
-                                &jumpable,
-                            );
-                        }
+                        result_list.append(
+                            results
+                                .iter()
+                                .map(|hit| cross_block_result_row(hit, &jumpable)),
+                        );
                         *hits.borrow_mut() = results;
                         restore_cross_block_row(
-                            &list_box,
+                            &result_list,
                             &hits,
                             retained_hit.as_ref(),
                             report.scan_incomplete,
                         );
-                        update_actions(&list_box);
+                        update_actions(&result_list);
 
                         if let Some(initial_resume) = resume {
                             let update_actions = update_actions.clone();
                             let cursor = Rc::new(RefCell::new(Some(initial_resume)));
                             let term_view = term_view.clone();
-                            let list_box = list_box.clone();
+                            let result_list = result_list.clone();
                             let hits = hits.clone();
                             let scan_incomplete = scan_incomplete.clone();
                             let status_label = status_label.clone();
                             let search_generation = search_generation.clone();
                             let pending_scan_continue = pending_scan_continue.clone();
                             let pending_scan_continue_idle = pending_scan_continue.clone();
-                            let row_bookmark_buttons = row_bookmark_buttons.clone();
-                            let filter_entry = filter_entry.clone();
-                            let observed_version = observed_version.clone();
-                            let schedule_rebuild_slot = schedule_rebuild_slot.clone();
-                            let bookmarked_toggle = bookmarked_toggle.clone();
                             let query = query.clone();
                             let source = glib::idle_add_local(move || {
                                 if !crate::block_view::cross_block_search_continue_is_current(
@@ -3686,15 +3623,15 @@ impl UiState {
                                 if already >= CROSS_BLOCK_SEARCH_LIMIT {
                                     scan_incomplete.set(false);
                                     restore_cross_block_row(
-                                        &list_box,
+                                        &result_list,
                                         &hits,
                                         retained_hit.as_ref(),
                                         false,
                                     );
-                                    update_actions(&list_box);
+                                    update_actions(&result_list);
                                     status_label.set_text(&cross_block_search_status_for_query(
                                         already,
-                                        list_box.selected_row().map(|row| row.index() as usize),
+                                        result_list.selected_index(),
                                         false,
                                         &query,
                                     ));
@@ -3712,35 +3649,24 @@ impl UiState {
                                 ) {
                                     Ok(more) => {
                                         let jumpable = term_view.jumpable_search_hits(&more.hits);
-                                        for hit in more.hits.iter() {
-                                            append_cross_block_hit_row(
-                                                &CrossBlockHitRowContext {
-                                                    list_box: &list_box,
-                                                    term_view: &term_view,
-                                                    row_bookmark_buttons: &row_bookmark_buttons,
-                                                    status_label: &status_label,
-                                                    filter_entry: &filter_entry,
-                                                    observed_version: &observed_version,
-                                                    schedule_rebuild_slot: &schedule_rebuild_slot,
-                                                    bookmarked_toggle: &bookmarked_toggle,
-                                                },
-                                                hit,
-                                                &jumpable,
-                                            );
-                                        }
+                                        result_list.append(
+                                            more.hits
+                                                .iter()
+                                                .map(|hit| cross_block_result_row(hit, &jumpable)),
+                                        );
                                         hits.borrow_mut().extend(more.hits);
                                         let total = hits.borrow().len();
                                         scan_incomplete.set(more.scan_incomplete);
                                         restore_cross_block_row(
-                                            &list_box,
+                                            &result_list,
                                             &hits,
                                             retained_hit.as_ref(),
                                             more.scan_incomplete,
                                         );
-                                        update_actions(&list_box);
+                                        update_actions(&result_list);
                                         status_label.set_text(&overlay_scan_status(
                                             total,
-                                            list_box.selected_row().map(|row| row.index() as usize),
+                                            result_list.selected_index(),
                                             more.scan_incomplete,
                                             term_view
                                                 .bookmarked_search_empty_reason(
@@ -3769,7 +3695,7 @@ impl UiState {
                     Err(e) => {
                         hits.borrow_mut().clear();
                         scan_incomplete.set(false);
-                        clear_list_box(&list_box);
+                        result_list.clear();
                         status_label.set_text(&format!("Bad regex: {e}"));
                     }
                 }
@@ -3784,14 +3710,14 @@ impl UiState {
             let search_generation = search_generation.clone();
             let rebuild = rebuild.clone();
             let hits = hits.clone();
-            let list_box = list_box.clone();
+            let result_list = result_list.clone();
             let status_label = status_label.clone();
             let filter_entry = filter_entry.clone();
             let retained_hit = retained_hit.clone();
             Rc::new(move |preserve_selection: bool| {
                 let generation = search_generation.get().wrapping_add(1);
                 search_generation.set(generation);
-                update_actions(&list_box);
+                update_actions(&result_list);
                 if let Some(source) = pending_rebuild.borrow_mut().take() {
                     source.remove();
                 }
@@ -3803,13 +3729,13 @@ impl UiState {
                 }
 
                 *retained_hit.borrow_mut() = if preserve_selection {
-                    CrossBlockSelectionAnchor::selected(&list_box, &hits.borrow())
+                    CrossBlockSelectionAnchor::selected(&result_list, &hits.borrow())
                 } else {
                     None
                 };
                 if let Some(message) = cross_block_search_query_error(filter_entry.text().as_str())
                 {
-                    clear_list_box(&list_box);
+                    result_list.clear();
                     hits.borrow_mut().clear();
                     status_label.set_text(message);
                     return;
@@ -3817,7 +3743,7 @@ impl UiState {
                 if preserve_selection {
                     status_label.set_text(cross_block_search_refresh_status());
                 } else {
-                    clear_list_box(&list_box);
+                    result_list.clear();
                     hits.borrow_mut().clear();
                     status_label.set_text(cross_block_search_pending_status());
                 }
@@ -3946,7 +3872,7 @@ impl UiState {
             let pending_manual_refresh = pending_manual_refresh.clone();
             let search_generation = search_generation.clone();
             let retained_hit = retained_hit.clone();
-            let list_box = list_box.clone();
+            let result_list = result_list.clone();
             let hits = hits.clone();
             let status_label = status_label.clone();
             let filter_entry = filter_entry.clone();
@@ -3959,7 +3885,7 @@ impl UiState {
                 // rebuilding synchronously.
                 observed_version.set(term_view.cross_block_search_version());
                 search_generation.set(search_generation.get().wrapping_add(1));
-                update_actions(&list_box);
+                update_actions(&result_list);
                 if let Some(source) = pending_rebuild.borrow_mut().take() {
                     source.remove();
                 }
@@ -3970,7 +3896,7 @@ impl UiState {
                     tick.remove();
                 }
                 *retained_hit.borrow_mut() =
-                    CrossBlockSelectionAnchor::selected(&list_box, &hits.borrow());
+                    CrossBlockSelectionAnchor::selected(&result_list, &hits.borrow());
                 let refresh_status = cross_block_search_refresh_status();
                 status_label.set_text(refresh_status);
                 status_label.announce(refresh_status, gtk4::AccessibleAnnouncementPriority::Medium);
@@ -4080,8 +4006,7 @@ impl UiState {
 
         let jump_for_activate = jump.clone();
         let apply_for_activate = apply_jump_outcome.clone();
-        list_box.connect_row_activated(move |_, row| {
-            let idx = row.index() as usize;
+        result_list.connect_activated(move |idx| {
             apply_for_activate(jump_for_activate(idx));
         });
 
@@ -4131,7 +4056,7 @@ impl UiState {
             let dialog = dialog.downgrade();
             let query = filter_entry.downgrade();
             let view = Rc::downgrade(&term_view);
-            let list = list_box.downgrade();
+            let list = result_list.downgrade();
             let bindings = self.keybinding_map.clone();
             let status = status_label.clone();
             let hits = hits.clone();
@@ -4148,12 +4073,12 @@ impl UiState {
                 ) else {
                     return;
                 };
-                let Some(row) = list.selected_row() else {
+                let Some(index) = list.selected_index() else {
                     return;
                 };
                 let context = {
                     let hits = hits.borrow();
-                    let Some(hit) = hits.get(row.index() as usize) else {
+                    let Some(hit) = hits.get(index) else {
                         return;
                     };
                     view.cross_block_match_context(hit)
@@ -4168,7 +4093,7 @@ impl UiState {
         });
         let copy_lines = {
             let view = Rc::downgrade(&term_view);
-            let list = list_box.downgrade();
+            let list = result_list.downgrade();
             let hits = hits.clone();
             let status = status_label.clone();
             move |button: &gtk4::Button, all: bool| {
@@ -4184,10 +4109,11 @@ impl UiState {
                     let selected = if all {
                         &hits[..]
                     } else {
-                        let Some(row) = list.upgrade().and_then(|list| list.selected_row()) else {
+                        let Some(index) = list.upgrade().and_then(|list| list.selected_index())
+                        else {
                             return;
                         };
-                        let Some(hit) = hits.get(row.index() as usize) else {
+                        let Some(hit) = hits.get(index) else {
                             return;
                         };
                         std::slice::from_ref(hit)
@@ -4216,9 +4142,8 @@ impl UiState {
         let key_controller = EventControllerKey::new();
         key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let dialog_ref = self.cross_block_search_dialog.clone();
-        let list_box_for_key = list_box.clone();
+        let result_list_for_key = result_list.clone();
         let hits_for_key = hits.clone();
-        let row_bookmark_buttons_for_key = row_bookmark_buttons.clone();
         let filter_entry_for_key = filter_entry.clone();
         let jump_for_key = jump.clone();
         let apply_for_key = apply_jump_outcome.clone();
@@ -4297,7 +4222,7 @@ impl UiState {
                 } else if (cross_block_focus_confirms_result(
                     focus.as_ref(),
                     &filter_entry_for_key,
-                    &list_box_for_key,
+                    &result_list_for_key,
                 ) || copy_button.has_focus())
                     && copy_button.is_sensitive()
                 {
@@ -4330,14 +4255,14 @@ impl UiState {
                 .press(keyval, keycode, state)
             {
                 CrossBlockBookmarkKeyDecision::Toggle => {
-                    if let Some(hit) = list_box_for_key
-                        .selected_row()
-                        .and_then(|row| hits_for_key.borrow().get(row.index() as usize).cloned())
+                    if let Some(hit) = result_list_for_key
+                        .selected_index()
+                        .and_then(|index| hits_for_key.borrow().get(index).cloned())
                     {
                         match term_view_for_key.toggle_record_bookmark(hit.block_id) {
                             Some(active) => {
                                 update_cross_block_bookmark_buttons(
-                                    &row_bookmark_buttons_for_key.borrow(),
+                                    &result_list_for_key,
                                     hit.block_id,
                                     active,
                                 );
@@ -4356,7 +4281,7 @@ impl UiState {
                             }
                             None => {
                                 update_cross_block_bookmark_buttons(
-                                    &row_bookmark_buttons_for_key.borrow(),
+                                    &result_list_for_key,
                                     hit.block_id,
                                     term_view_for_key.is_record_bookmarked(hit.block_id),
                                 );
@@ -4407,13 +4332,12 @@ impl UiState {
             let confirmation_focused = cross_block_focus_confirms_result(
                 focused.as_ref(),
                 &filter_entry_for_key,
-                &list_box_for_key,
+                &result_list_for_key,
             );
             match cross_block_enter_key_route(keyval, confirmation_focused) {
                 CrossBlockEnterKeyRoute::Propagate => return false.into(),
                 CrossBlockEnterKeyRoute::ConfirmResult => {
-                    if let Some(row) = list_box_for_key.selected_row() {
-                        let idx = row.index() as usize;
+                    if let Some(idx) = result_list_for_key.selected_index() {
                         let outcome = jump_for_key(idx);
                         if cross_block_should_step(
                             outcome,
@@ -4424,9 +4348,7 @@ impl UiState {
                                 hits_for_key.borrow().len(),
                                 CrossBlockSelectionMove::Next,
                             ) {
-                                if let Some(next_row) = list_box_for_key.row_at_index(next as i32) {
-                                    list_box_for_key.select_row(Some(&next_row));
-                                }
+                                result_list_for_key.select(next);
                             }
                             filter_entry_for_key.grab_focus();
                         } else {
@@ -4460,15 +4382,11 @@ impl UiState {
                 Key::End | Key::KP_End if edge => CrossBlockSelectionMove::Last,
                 _ => return false.into(),
             };
-            let current = list_box_for_key
-                .selected_row()
-                .map(|row| row.index() as usize);
+            let current = result_list_for_key.selected_index();
             if let Some(next) =
                 cross_block_selection_index(current, hits_for_key.borrow().len(), movement)
             {
-                if let Some(row) = list_box_for_key.row_at_index(next as i32) {
-                    list_box_for_key.select_row(Some(&row));
-                }
+                result_list_for_key.select(next);
             }
             true.into()
         });
@@ -4510,7 +4428,6 @@ impl UiState {
         let bookmarked_toggle_for_close = bookmarked_toggle.clone();
         dialog.connect_closed(move |closed_dialog| {
             closing.set(true);
-            row_bookmark_buttons.borrow_mut().clear();
             search_generation_for_close.set(search_generation_for_close.get().wrapping_add(1));
             if let Some(source) = refresh_source_for_close.borrow_mut().take() {
                 source.remove();
@@ -7314,6 +7231,17 @@ mod tests {
         );
     }
 
+    fn sample_match(index: u64) -> super::ResultRow {
+        super::ResultRow {
+            block_id: index,
+            title: format!("编译 error {index}"),
+            subtitle: "out L1".into(),
+            badge: None,
+            tooltip: None,
+            activatable: true,
+        }
+    }
+
     #[test]
     #[ignore = "requires DISPLAY"]
     fn cross_block_enter_focus_classifier_allows_query_and_row_but_not_nested_or_header_controls() {
@@ -7321,11 +7249,15 @@ mod tests {
 
         gtk4::init().expect("GTK display");
         let query = gtk4::SearchEntry::new();
-        let results = gtk4::ListBox::new();
-        let row = gtk4::ListBoxRow::new();
-        let bookmark = gtk4::ToggleButton::new();
-        row.set_child(Some(&bookmark));
-        results.append(&row);
+        let results = super::ResultList::new(|_, _| {}, |_, _, _| {});
+        results.append([sample_match(0)]);
+        let window = gtk4::Window::builder().child(results.widget()).build();
+        window.present();
+        let row = results.widget().first_child().expect("bound result");
+        let mut bookmark = None;
+        results.for_bookmarks(0, |button| bookmark = Some(button.clone()));
+        let bookmark = bookmark.expect("bound bookmark");
+        assert!(bookmark.is_ancestor(&row));
         let close = gtk4::Button::from_icon_name("window-close-symbolic");
         let query_delegate = query.first_child().expect("SearchEntry text delegate");
 
@@ -7355,6 +7287,7 @@ mod tests {
             &results
         ));
         assert!(!cross_block_focus_confirms_result(None, &query, &results));
+        window.close();
     }
 
     #[test]
@@ -7465,11 +7398,14 @@ mod tests {
     fn cross_block_search_bookmark_copy_exposes_both_actions() {
         assert_eq!(
             cross_block_bookmark_copy(false),
-            ("☆", "Bookmark this block for this running session")
+            (
+                "non-starred-symbolic",
+                "Bookmark this block for this running session"
+            )
         );
         assert_eq!(
             cross_block_bookmark_copy(true),
-            ("★", "Remove bookmark from this block")
+            ("starred-symbolic", "Remove bookmark from this block")
         );
         assert_eq!(
             cross_block_bookmark_confirmation(false),
