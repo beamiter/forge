@@ -380,8 +380,7 @@ impl Results {
         self.status
             .update_property(&[gtk::accessible::Property::Description("")]);
         let Some(source) = source else {
-            self.populate(QuickSelect::unavailable());
-            self.filter(&query.text());
+            self.populate(QuickSelect::unavailable(), query);
             return;
         };
         self.empty.set_text("Reading terminal…");
@@ -392,8 +391,7 @@ impl Results {
                 return;
             };
             if results.generation.get() == generation {
-                results.populate(picker);
-                results.filter(&query.text());
+                results.populate(picker, &query);
             }
         });
     }
@@ -434,7 +432,7 @@ impl Results {
         });
     }
 
-    fn populate(self: &Rc<Self>, picker: QuickSelect) {
+    fn populate(self: &Rc<Self>, mut picker: QuickSelect, query: &gtk::Entry) {
         if picker.is_limited() {
             self.status.set_tooltip_text(Some(LIMITED_HELP));
             self.status
@@ -515,17 +513,30 @@ impl Results {
             });
         }
         *self.rows.borrow_mut() = rows;
+        // A new snapshot must initialize the UI even if the filter shows
+        // every row or the snapshot is unavailable.
+        picker.filter(&query.text());
         *self.snapshot.borrow_mut() = picker;
         self.loading.set(false);
+        self.display_at(0);
     }
 
     fn filter(self: &Rc<Self>, text: &str) {
         if self.loading.get() {
             return;
         }
-        self.return_row.set(None);
-        self.snapshot.borrow_mut().filter(text);
-        self.display_at(0);
+        let left_review = self.return_row.take().is_some();
+        let changed = self.snapshot.borrow_mut().filter(text);
+        if changed || left_review {
+            self.display_at(0);
+            return;
+        }
+        // Marks and rows are unchanged. An edit still resets navigation,
+        // but needs no new labels, button updates or deferred layout pass.
+        let first = self.snapshot.borrow().results().next().map(|(id, _)| id);
+        let rows = self.rows.borrow();
+        self.list.select_row(first.map(|id| &rows[id].row));
+        self.scroll.vadjustment().set_value(0.0);
     }
 
     fn toggle_review(self: &Rc<Self>) {
@@ -938,7 +949,10 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     });
     let Source { initial, reload } = source;
     results.load(&query, Some(initial));
-    query.connect_changed({
+    // Replacing an entry can emit "changed" for the deletion and then for
+    // the insertion. Text notification delivers the final value synchronously
+    // without briefly restoring every row and hidden copy target.
+    query.connect_text_notify({
         let results = results.clone();
         move |entry| results.filter(&entry.text())
     });

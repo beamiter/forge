@@ -365,6 +365,26 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(status.text().contains("0/2 marked"));
     assert!(!all.is_sensitive() && !json.is_sensitive());
 
+    // Replacing the query with an equivalent one must not briefly expose
+    // hidden marks. An incremental edit still returns to the first match.
+    let hidden = list.row_at_index(40).unwrap();
+    let toggled = Rc::new(Cell::new(false));
+    let watch = hidden.connect_visible_notify({
+        let toggled = toggled.clone();
+        move |_| toggled.set(true)
+    });
+    query.set_text("exampl");
+    assert_visible(0);
+    press(Key::Page_Down, ModifierType::empty());
+    assert_visible(8);
+    query.insert_text("e", &mut 6);
+    assert_visible(0);
+    hidden.disconnect(watch);
+    assert!(!toggled.get());
+    assert!(text.is_focus() && mark(40).is_active() && mark(42).is_active());
+    assert!(status.text().contains("0/2 marked"));
+    assert!(!all.is_sensitive() && !json.is_sensitive());
+
     query.set_text("-port:443-");
     press(Key::F3, ModifierType::empty());
     press(Key::F4, ModifierType::empty());
@@ -496,6 +516,12 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::F2, ModifierType::empty());
     assert_eq!(list.selected_row().unwrap().index(), 1);
     assert!(status.text().contains("40/40 marked"));
+    // Editing leaves review even when the same marks remain visible.
+    press(Key::F3, ModifierType::empty());
+    assert!(status.text().starts_with("Showing 40 marked"));
+    query.set_text("source:grid");
+    assert!(status.text().contains("40/40 marked"));
+    assert_visible(0);
     query.set_text("source:history");
     assert!(status.text().contains("0/40 marked"));
     assert!(mark_matches.is_sensitive());

@@ -839,7 +839,14 @@ impl QuickSelect {
 
     /// Only the visible index changes when the user types. Pointer identity
     /// stays attached to the original item through filtering and navigation.
-    pub fn filter(&mut self, query: &str) {
+    /// Return whether the displayed rows or validation feedback changed.
+    pub fn filter(&mut self, query: &str) -> bool {
+        let previous = (self.visible, self.error);
+        self.apply_filter(query);
+        previous != (self.visible, self.error)
+    }
+
+    fn apply_filter(&mut self, query: &str) {
         self.visible = 0;
         if self.error == Some(FilterError::Unavailable) {
             return;
@@ -1864,6 +1871,25 @@ fn classify(value: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filter_changes_include_row_identity_and_errors_even_when_counts_agree() {
+        let mut picker = QuickSelect::new();
+        picker.scan("./one.rs:2 ./two.md:4");
+        picker.set_marked(0, true);
+        assert!(picker.filter("one"));
+        assert!(!picker.filter("EXT:rs"));
+        assert!(picker.filter("two"));
+        assert!(!picker.filter("name:two.md"));
+        assert_eq!(picker.copy_all(), None);
+        assert!(picker.filter("no-match"));
+        assert!(picker.filter("line:0"));
+        assert!(!picker.filter("line:0-"));
+        assert!(picker.filter("col:0"));
+        assert!(picker.filter("no-match"));
+        assert!(picker.filter("one"));
+        assert_eq!(picker.copy_all().as_deref(), Some("./one.rs:2"));
+    }
 
     #[test]
     fn scheme_filters_match_only_the_leading_scheme_of_scanned_urls() {
