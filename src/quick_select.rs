@@ -8,6 +8,7 @@ use std::{
 
 pub(crate) const MAX_BYTES: usize = 128 * 1024;
 const MAX_ITEMS: usize = 128;
+const _: () = assert!(MAX_ITEMS <= u128::BITS as usize);
 const MAX_VALUE: usize = 2048;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -604,6 +605,8 @@ pub(crate) struct QuickSelect {
     items: Vec<Item>,
     seen: HashSet<Arc<str>>,
     visible: Vec<usize>,
+    // One bit per stable snapshot row, independent of its visible position.
+    marked: u128,
     remaining: usize,
     limited: bool,
     error: Option<FilterError>,
@@ -615,6 +618,7 @@ impl QuickSelect {
             items: Vec::new(),
             seen: HashSet::new(),
             visible: Vec::new(),
+            marked: 0,
             remaining: MAX_BYTES,
             limited: false,
             error: None,
@@ -1033,6 +1037,46 @@ impl QuickSelect {
         self.visible.iter().map(|&id| (id, &self.items[id]))
     }
 
+    pub fn is_marked(&self, id: usize) -> bool {
+        id < self.items.len() && self.marked & (1 << id) != 0
+    }
+
+    pub fn set_marked(&mut self, id: usize, marked: bool) {
+        if self.visible.binary_search(&id).is_err() {
+            return;
+        }
+        if marked {
+            self.marked |= 1 << id;
+        } else {
+            self.marked &= !(1 << id);
+        }
+    }
+
+    pub fn clear_marks(&mut self) {
+        self.marked = 0;
+    }
+
+    pub fn marked_len(&self) -> usize {
+        self.marked.count_ones() as usize
+    }
+
+    pub fn batch_len(&self) -> usize {
+        if self.marked == 0 {
+            self.len()
+        } else {
+            self.batch_values().count()
+        }
+    }
+
+    // Hidden marks still restrict bulk copy. Never fall back to copying
+    // every match just because the current filter hides all marked rows.
+    fn batch_values(&self) -> impl Iterator<Item = &str> + Clone {
+        self.visible
+            .iter()
+            .filter(|&&id| self.marked == 0 || self.is_marked(id))
+            .map(|&id| self.items[id].value.as_ref())
+    }
+
     pub fn filter_error(&self) -> Option<&'static str> {
         match self.error? {
             FilterError::Unavailable => Some("Snapshot unavailable"),
@@ -1070,15 +1114,23 @@ impl QuickSelect {
     }
 
     pub fn status(&self) -> String {
-        let scope = if self.is_limited() {
-            " · Limited snapshot"
-        } else {
-            ""
+        use std::fmt::Write;
+        let mut status = match self.filter_error() {
+            Some(error) => error.to_owned(),
+            None => format!("{} of {}", self.len(), self.items.len()),
         };
-        if let Some(error) = self.filter_error() {
-            return format!("{error}{scope}");
+        if self.marked != 0 {
+            let _ = write!(
+                status,
+                " · {}/{} marked",
+                self.batch_len(),
+                self.marked_len()
+            );
         }
-        format!("{} of {}{scope}", self.len(), self.items.len())
+        if self.is_limited() {
+            status.push_str(" · Limited snapshot");
+        }
+        status
     }
 
     /// A named row must still belong to the filter. Bulk copy is explicit,
@@ -1095,28 +1147,22 @@ impl QuickSelect {
     /// Only original, visible values belong in the JSON array. Do not
     /// overwrite the clipboard with [] while a filter is incomplete.
     pub fn copy_json(&self) -> Option<String> {
-        if self.visible.is_empty() {
+        let values: Vec<&str> = self.batch_values().collect();
+        if values.is_empty() {
             return None;
         }
-        let values: Vec<&str> = self
-            .results()
-            .map(|(_, item)| item.value.as_ref())
-            .collect();
         serde_json::to_string(&values).ok()
     }
 
     pub fn copy_all(&self) -> Option<String> {
-        let separators = self.visible.len().checked_sub(1)?;
-        let bytes = self
-            .results()
-            .map(|(_, item)| item.value.len())
-            .sum::<usize>();
-        let mut text = String::with_capacity(bytes + separators);
-        for (pos, (_, item)) in self.results().enumerate() {
-            if pos != 0 {
-                text.push('\n');
-            }
-            text.push_str(&item.value);
+        let mut values = self.batch_values();
+        let first = values.next()?;
+        let bytes = first.len() + values.clone().map(|value| value.len() + 1).sum::<usize>();
+        let mut text = String::with_capacity(bytes);
+        text.push_str(first);
+        for value in values {
+            text.push('\n');
+            text.push_str(value);
         }
         Some(text)
     }
@@ -2517,6 +2563,98 @@ mod tests {
         let mut picker = QuickSelect::new();
         picker.scan(text);
         assert_eq!(picker.copy_all().unwrap(), expected.join("\n"));
+    }
+
+    #[test]
+    fn marks_follow_rows_across_filters_and_limit_only_batch_copy() {
+        let mut picker = QuickSelect::new();
+        let values = [
+            "https://API.example.org:8443/x",
+            "./src/one.rs:7",
+            "./src/two.rs:8",
+            r"C:\历史\old.rs",
+        ];
+        picker.scan(&values[..3].join(" "));
+        picker.scan_archive(values[3], std::iter::empty());
+        assert_eq!(picker.batch_len(), 4);
+        assert_eq!(picker.marked_len(), 0);
+        picker.set_marked(3, true);
+        picker.set_marked(1, true);
+        picker.set_marked(1, true);
+        assert_eq!(picker.status(), "4 of 4 · 2/2 marked");
+        let marked = [values[1], values[3]];
+        assert_eq!(picker.copy_all(), Some(marked.join("\n")));
+        assert_eq!(
+            picker.copy_json(),
+            Some(serde_json::to_string(&marked).unwrap())
+        );
+        assert_eq!(picker.copy_at(0).as_deref(), Some(values[0]));
+        assert_eq!(picker.copy_row(2).as_deref(), Some(values[2]));
+
+        picker.filter("dir:src");
+        picker.set_marked(3, false); // Hidden marks cannot be toggled by stale row callbacks.
+        picker.set_marked(0, true);
+        assert!(picker.is_marked(3));
+        assert!(!picker.is_marked(0));
+        assert_eq!(picker.status(), "2 of 4 · 1/2 marked");
+        assert_eq!(picker.batch_len(), 1);
+        assert_eq!(picker.copy_all().as_deref(), Some(values[1]));
+        assert_eq!(picker.copy_json().as_deref(), Some(r#"["./src/one.rs:7"]"#));
+        assert_eq!(picker.copy_row(3), None);
+        picker.set_marked(1, false);
+        assert_eq!(picker.status(), "2 of 4 · 0/1 marked");
+        assert_eq!(picker.batch_len(), 0);
+        assert_eq!(picker.copy_all(), None);
+        assert_eq!(picker.copy_json(), None);
+        assert_eq!(picker.copy_at(1).as_deref(), Some(values[2]));
+
+        picker.mark_limited();
+        picker.filter("-port:443-");
+        assert_eq!(
+            picker.status(),
+            "Invalid port · 0/1 marked · Limited snapshot"
+        );
+        assert_eq!(picker.batch_len(), 0);
+        assert_eq!(picker.copy_all(), None);
+        assert_eq!(picker.copy_json(), None);
+        picker.filter("");
+        assert_eq!(picker.status(), "4 of 4 · 1/1 marked · Limited snapshot");
+        assert_eq!(picker.copy_all().as_deref(), Some(values[3]));
+        picker.filter("source:grid");
+        picker.clear_marks();
+        assert_eq!(picker.status(), "3 of 4 · Limited snapshot");
+        assert_eq!(picker.batch_len(), 3);
+        assert_eq!(picker.copy_all(), Some(values[..3].join("\n")));
+        picker.filter("");
+        assert!(!picker.is_marked(3));
+        assert_eq!(
+            picker.copy_json(),
+            Some(serde_json::to_string(&values).unwrap())
+        );
+    }
+
+    #[test]
+    fn marks_cover_the_full_snapshot_without_aliasing_out_of_bounds_ids() {
+        let mut picker = QuickSelect::new();
+        for id in 0..MAX_ITEMS {
+            picker.scan(&format!("./row/{id}"));
+            picker.set_marked(id, true);
+        }
+        assert_eq!(picker.marked_len(), MAX_ITEMS);
+        assert_eq!(picker.batch_len(), MAX_ITEMS);
+        for id in [MAX_ITEMS, usize::MAX] {
+            picker.set_marked(id, false);
+            assert!(!picker.is_marked(id));
+        }
+        assert!(picker.is_marked(0));
+        assert!(picker.is_marked(MAX_ITEMS - 1));
+        for id in 0..MAX_ITEMS - 1 {
+            picker.set_marked(id, false);
+        }
+        assert_eq!(picker.copy_all(), Some(format!("./row/{}", MAX_ITEMS - 1)));
+        picker.set_marked(MAX_ITEMS - 1, false);
+        assert_eq!(picker.marked_len(), 0);
+        assert_eq!(picker.batch_len(), MAX_ITEMS);
     }
 
     #[test]
