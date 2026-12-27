@@ -288,3 +288,29 @@ fn resuming_lines_matches_str_lines_across_split_scalars_and_crlf() {
         }
     }
 }
+
+#[test]
+fn dense_resume_seeks_the_exact_source_row_at_every_break() {
+    use cross_block_matches::lines_from;
+
+    // Include empty halves, UTF-8 scalars and CRLF split at a midpoint,
+    // then move the same bytes around without changing the total length.
+    let sparse = "x".repeat(2047);
+    let dense = "\n".repeat(4095);
+    let mixed = "甲\n\r\n🙂\n".repeat(127);
+    for text in [
+        format!("{sparse}🙂\n{dense}\r\n{mixed}tail\r"),
+        format!("{dense}\r\n{mixed}{sparse}🙂\ntail\r"),
+    ] {
+        for (index, expected) in text.lines().enumerate() {
+            let (row, actual) = lines_from(&text, index).next().unwrap();
+            assert_eq!((row, actual), (index, expected));
+            // Equal text alone cannot distinguish adjacent blank rows.
+            assert!(
+                std::ptr::eq(actual, expected),
+                "wrong offset for row {index}"
+            );
+        }
+        assert!(lines_from(&text, text.lines().count()).next().is_none());
+    }
+}

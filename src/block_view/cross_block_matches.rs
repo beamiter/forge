@@ -6,6 +6,37 @@ use std::ops::Range;
 
 const PREVIEW_CHARS: usize = 240;
 
+/// Locate a zero-based LF within a chunk whose LF count is already known.
+/// For dense logs even a 4 KiB chunk can contain thousands of rows. Bisect
+/// using bulk counts until the target is near either edge, then visit at
+/// most 16 individual delimiters. Only slice the string at the chosen LF.
+fn line_break_in_chunk(mut bytes: &[u8], mut index: usize, mut count: usize) -> usize {
+    const EDGE: usize = 16;
+    let mut base = 0;
+    loop {
+        if index < EDGE {
+            let mut breaks = memchr::memchr_iter(b'\n', bytes);
+            return base + breaks.nth(index).expect("counted line break");
+        }
+        let from_end = count - index - 1;
+        if from_end < EDGE {
+            let mut breaks = memchr::memrchr_iter(b'\n', bytes);
+            return base + breaks.nth(from_end).expect("counted line break");
+        }
+        let (left, right) = bytes.split_at(bytes.len() / 2);
+        let left_count = memchr::memchr_iter(b'\n', left).count();
+        if index < left_count {
+            bytes = left;
+            count = left_count;
+        } else {
+            bytes = right;
+            base += left.len();
+            index -= left_count;
+            count -= left_count;
+        }
+    }
+}
+
 /// Resume at a logical line without walking every preceding row individually.
 /// A few million short rows can otherwise spend an entire idle slice in skip().
 pub(super) fn lines_from(text: &str, start_line: usize) -> impl Iterator<Item = (usize, &str)> {
@@ -15,10 +46,9 @@ pub(super) fn lines_from(text: &str, start_line: usize) -> impl Iterator<Item = 
         // Count delimiters in bulk. Chunks may split CRLF or UTF-8, but the
         // final string slice starts only after an LF or at the end of text.
         for bytes in text.as_bytes().chunks(4096) {
-            let mut breaks = memchr::memchr_iter(b'\n', bytes);
-            let count = breaks.clone().count();
+            let count = memchr::memchr_iter(b'\n', bytes).count();
             if count >= remaining {
-                offset += breaks.nth(remaining - 1).expect("counted line break") + 1;
+                offset += line_break_in_chunk(bytes, remaining - 1, count) + 1;
                 break;
             }
             remaining -= count;
