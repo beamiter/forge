@@ -1415,6 +1415,30 @@ pub(super) fn palette_controller(
 ) -> EventControllerKey {
     let keys = EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    // A compact sheet can select all text and move focus from the
+    // unmapped editor to a row as it opens. Repair only this first
+    // handoff. Keep the caret and any selection from early edits.
+    let opening_selection = Rc::new(Cell::new(None));
+    filter.add_tick_callback({
+        let list = list.downgrade();
+        let selection = opening_selection.clone();
+        move |filter, _| {
+            if !filter.is_mapped() {
+                return gtk4::glib::ControlFlow::Continue;
+            }
+            if let Some(list) = list.upgrade() {
+                let focus = filter.root().and_then(|root| root.focus());
+                if focus.is_none_or(|widget| widget.is_ancestor(&list)) && filter.grab_focus() {
+                    if let Some((anchor, cursor)) = selection.get() {
+                        filter.select_region(anchor, cursor);
+                    } else {
+                        filter.set_position(-1);
+                    }
+                }
+            }
+            gtk4::glib::ControlFlow::Break
+        }
+    });
     let list = list.clone();
     let dialog = dialog.downgrade();
     let release_filter = filter.downgrade();
@@ -1476,7 +1500,14 @@ pub(super) fn palette_controller(
             }
             return true.into();
         }
-        forward_opening_key(controller, &filter).into()
+        let forwarded = forward_opening_key(controller, &filter);
+        if forwarded {
+            // SearchEntry's delegate retains the selection direction.
+            if let Some(text) = filter.delegate().and_downcast::<gtk4::Text>() {
+                opening_selection.set(Some((text.selection_bound(), text.position())));
+            }
+        }
+        forwarded.into()
     });
     keys
 }
