@@ -873,23 +873,23 @@ fn inspect_window(id: &crate::state::SavedWindowId, format: ReportFormat) -> boo
     if format == ReportFormat::Json {
         println!("{}", serde_json::json!({"id":id, "window":report}));
     } else {
-        let panes: usize = report.panes_per_tab.iter().sum();
+        let panes: usize = report.tabs.iter().map(crate::state::PaneShape::count).sum();
         println!(
             "Window {} · Tabs {} · Panes {panes}",
             id.as_str(),
-            report.panes_per_tab.len()
+            report.tabs.len()
         );
-        for (index, count) in report.panes_per_tab.iter().enumerate() {
+        for (index, shape) in report.tabs.iter().enumerate() {
             let tab = index + 1;
             let selected = if report.selected_tab == Some(tab as u32) {
                 " (selected)"
             } else {
                 ""
             };
-            println!(
-                "  Tab {tab}{selected} · {count} {}",
-                if *count == 1 { "pane" } else { "panes" }
-            );
+            match shape.count() {
+                1 => println!("  Tab {tab}{selected} · 1 pane"),
+                count => println!("  Tab {tab}{selected} · {count} panes · {shape}"),
+            }
         }
         println!("Conversation data  {}", report.conversation);
         if report.omitted_layouts {
@@ -897,7 +897,7 @@ fn inspect_window(id: &crate::state::SavedWindowId, format: ReportFormat) -> boo
         }
         if report.restorable {
             println!("Restore with forge --restore-window {}", id.as_str());
-            if report.panes_per_tab.len() > 1 {
+            if report.tabs.len() > 1 {
                 println!("Add --restore-tab N to start on a different tab and keep all tabs.");
             }
         } else {

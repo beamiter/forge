@@ -531,6 +531,44 @@ fn saved_window_cli_lists_metadata_without_a_display_or_a_restore() {
         })
     );
     assert_eq!(fs::read_to_string(&source).unwrap(), private);
+
+    // The text preview exposes only split axes. JSON clients still receive
+    // the original field set with counts in surviving tab order.
+    let leaf =
+        serde_json::json!({"type":"leaf", "dir":"/private/location", "sid":"private-session"});
+    let split = serde_json::json!({
+        "type":"split", "orientation":"h", "position":321456,
+        "start":leaf, "end":{
+            "type":"split", "orientation":"v", "position":111222, "start":leaf, "end":leaf
+        }
+    });
+    let nested =
+        format!("current_page=2\ntab=/private\ntab=invalid\t{{}}\ntab=private-title\t{split}\n");
+    fs::write(&source, &nested).unwrap();
+    let preview = run(&["--inspect-window", "1-2-3"]);
+    assert!(
+        preview.status.success() && preview.stderr.is_empty(),
+        "{preview:?}"
+    );
+    let text = String::from_utf8(preview.stdout).unwrap();
+    assert!(
+        text.contains("Tab 2 (selected) · 3 panes · columns(pane, rows(pane, pane))"),
+        "{text}"
+    );
+    for hidden in ["private", "321456", "111222", "invalid"] {
+        assert!(!text.contains(hidden), "{text}");
+    }
+    let (rc, report) = inspect("1-2-3");
+    assert_eq!(rc, Some(0));
+    assert_eq!(
+        report,
+        serde_json::json!({
+            "id":"1-2-3", "window":{"restorable":true,"panes_per_tab":[1,3],
+            "selected_tab":2,"omitted_layouts":true,"conversation":"absent"}
+        })
+    );
+    assert_eq!(fs::read_to_string(&source).unwrap(), nested);
+
     fs::write(&source, "current_page=0").unwrap();
     let (rc, report) = inspect("1-2-3");
     assert_eq!(rc, Some(1));
