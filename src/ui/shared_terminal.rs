@@ -248,7 +248,7 @@ impl SharedTerminal {
     }
 
     #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-    pub(super) fn quick_select(&self) -> Option<crate::quick_select_dialog::Snapshot> {
+    pub(super) fn quick_select(&self) -> Option<crate::quick_select_dialog::Source> {
         crate::quick_select_dialog::screen(&self.pane)
     }
 

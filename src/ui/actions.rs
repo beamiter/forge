@@ -212,12 +212,12 @@ impl UiState {
             ));
             return;
         };
-        let snapshot = match self.current_pane_leaf() {
-            Some(PaneLeaf::Block(view)) => Some(view.quick_select().into()),
+        let source = match self.current_pane_leaf() {
+            Some(PaneLeaf::Block(view)) => Some(crate::quick_select_dialog::block(&view)),
             #[cfg(all(forge_shared_terminal, target_os = "linux"))]
             Some(PaneLeaf::Shared(view)) => view
                 .terminal_pane()
-                .and_then(|pane| crate::quick_select_dialog::screen(pane)),
+                .and_then(crate::quick_select_dialog::screen),
             #[cfg(any(test, not(all(forge_shared_terminal, target_os = "linux"))))]
             Some(PaneLeaf::Vte(_)) => None,
             #[cfg(all(forge_shared_terminal, target_os = "linux"))]
@@ -227,8 +227,8 @@ impl UiState {
             #[cfg(not(all(forge_shared_terminal, target_os = "linux")))]
             None => None,
         };
-        if let Some(snapshot) = snapshot {
-            crate::quick_select_dialog::present(&self.window, &owner, snapshot);
+        if let Some(source) = source {
+            crate::quick_select_dialog::present(&self.window, &owner, source);
         } else {
             self.toast_overlay
                 .add_toast(adw::Toast::new("Quick Select needs an attached terminal."));

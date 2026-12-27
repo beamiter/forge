@@ -46,7 +46,7 @@ fn empty_query_browse_does_not_spend_output_budget_for_command_rows() {
             &BlockFilters::default(),
             &crate::block_view::BookmarkState::default(),
             &mut budget,
-            0,
+            None,
         );
         if scope == CrossBlockSearchScope::Output {
             assert_eq!(hits.len(), 1);
