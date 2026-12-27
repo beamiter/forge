@@ -6759,8 +6759,8 @@ pub struct TermView {
     /// history merely because its controller is being rolled back.
     persist_history_on_drop: Cell<bool>,
     history_checkpoint: jterm_gtk_view::HistoryCheckpoint,
-    /// Main-thread poll applying a completed history load to GTK widgets.
-    history_load_poll_id: RefCell<Option<glib::SourceId>>,
+    /// Await the disk worker without keeping the pane alive or polling GTK.
+    history_apply_task: RefCell<Option<glib::JoinHandle<()>>>,
     /// Sticky Retry ReloadFirst: after the async reload reaches Loaded (or an
     /// early sync restore path finishes), enqueue a labeled save so live blocks
     /// are not left unsaved while the bar hides optimistically. Cleared on
@@ -6827,8 +6827,8 @@ impl Drop for TermView {
                 log::warn!("save block history on close: {err}");
             }
         }
-        if let Some(id) = self.history_load_poll_id.borrow_mut().take() {
-            id.remove();
+        if let Some(task) = self.history_apply_task.borrow_mut().take() {
+            task.abort();
         }
         if let Some(id) = self.resize_tick_id.borrow_mut().take() {
             id.remove();
@@ -19704,7 +19704,7 @@ impl TermView {
             history_load: Arc::new(history::HistoryLoadShared::default()),
             persist_history_on_drop: Cell::new(true),
             history_checkpoint: jterm_gtk_view::HistoryCheckpoint::default(),
-            history_load_poll_id: RefCell::new(None),
+            history_apply_task: RefCell::new(None),
             retry_save_after_history_load: Cell::new(false),
             resize_tick_id: Rc::new(RefCell::new(None)),
             sticky_timer_id: RefCell::new(Some(sticky_timer_id)),
@@ -21693,6 +21693,12 @@ impl TermView {
         // just-deleted history, and its shutdown merge must not prepend it to
         // the empty replacement snapshot.
         self.history_load.discard_for_explicit_clear();
+        let pending_apply = self.history_apply_task.borrow_mut().take();
+        if let Some(task) = pending_apply {
+            task.abort();
+            self.retry_save_after_history_load.set(false);
+            self.block_onboarding.history_resolved(false);
+        }
         self.clear_find();
         #[cfg(any(test, forge_legacy_renderer))]
         if let Some(terminal) = &self.active_vte {

@@ -2433,16 +2433,20 @@ impl TermView {
             }
         };
 
-        if let Some(source) = self.history_load_poll_id.borrow_mut().take() {
-            source.remove();
+        if let Some(task) = self.history_apply_task.borrow_mut().take() {
+            task.abort();
         }
         self.history_load.begin();
+        // Only the notification crosses this channel. A close or checkpoint
+        // can still lease the shared result before GTK applies it.
+        let (notify, ready) = futures_channel::oneshot::channel();
         let target = block_history_path(&base, sid);
         let load_for_job = Arc::clone(&self.history_load);
         let key = PersistenceKey::unique_for_path("block-history-load", &target);
         if let Err(error) = persistence::enqueue(key, "Load Block history", move || {
             let result = read_history_snapshot_reserved(&target, compress, load_limit);
             load_for_job.complete(&result);
+            let _ = notify.send(());
             if load_for_job.discarded.load(Ordering::Acquire) {
                 Ok(())
             } else {
@@ -2458,59 +2462,52 @@ impl TermView {
         }
 
         let weak_view = Rc::downgrade(self);
-        let load_for_poll = Arc::clone(&self.history_load);
-        let source = glib::timeout_add_local(Duration::from_millis(16), move || {
+        let task = glib::MainContext::default().spawn_local(async move {
+            // The worker publishes its outcome before signaling. Queue
+            // refusal drops the sender and records Failed synchronously.
+            let interrupted = ready.await.is_err();
             let Some(view) = weak_view.upgrade() else {
-                return glib::ControlFlow::Break;
+                return;
             };
-            if load_for_poll.discarded.load(Ordering::Acquire) {
+            view.history_apply_task.borrow_mut().take();
+            let load = &view.history_load;
+            if load.discarded.load(Ordering::Acquire) {
                 view.retry_save_after_history_load.set(false);
                 view.resolve_block_onboarding_after_history();
-                view.history_load_poll_id.borrow_mut().take();
-                return glib::ControlFlow::Break;
+                return;
             }
-            match load_for_poll.outcome() {
-                HistoryLoadOutcome::Idle
-                    if load_for_poll.applied.load(Ordering::Acquire)
-                        || load_for_poll.discarded.load(Ordering::Acquire) =>
-                {
-                    view.retry_save_after_history_load.set(false);
-                    view.resolve_block_onboarding_after_history();
-                    view.history_load_poll_id.borrow_mut().take();
-                    glib::ControlFlow::Break
-                }
-                HistoryLoadOutcome::Idle | HistoryLoadOutcome::Pending => {
-                    glib::ControlFlow::Continue
-                }
+            // A panicking/dropped job also closes the channel. Preserve the
+            // last good file and allow Retry to restart the read.
+            if interrupted && matches!(load.outcome(), HistoryLoadOutcome::Pending) {
+                load.complete(&Err(io::Error::other("Block history read interrupted")));
+            }
+            match load.outcome() {
                 HistoryLoadOutcome::Loaded(loaded) => {
-                    if !load_for_poll.discarded.load(Ordering::Acquire) {
-                        view.apply_loaded_history(&loaded);
-                    }
+                    view.apply_loaded_history(&loaded);
                     view.resolve_block_onboarding_after_history();
-                    load_for_poll.mark_applied_and_consume();
-                    view.history_load_poll_id.borrow_mut().take();
+                    load.mark_applied_and_consume();
                     view.finish_reload_first_labeled_save();
-                    glib::ControlFlow::Break
                 }
                 HistoryLoadOutcome::Failed { message, .. } => {
                     log::warn!("load Block history: {message}");
                     // Report an explicit retry through the ordinary save key.
                     // Its pre-apply lease refuses the failed load; a later Clear
                     // can cancel/replace it and successful saves clear its event.
-                    // A discarded load never reaches this branch.
                     if view.retry_save_after_history_load.take() {
                         if let Err(error) = view.save_history_with_failure_report(true) {
                             log::warn!("report Block history retry failure: {error}");
                         }
                     }
                     view.resolve_block_onboarding_after_history();
-                    load_for_poll.mark_applied_and_consume();
-                    view.history_load_poll_id.borrow_mut().take();
-                    glib::ControlFlow::Break
+                    load.mark_applied_and_consume();
+                }
+                HistoryLoadOutcome::Idle | HistoryLoadOutcome::Pending => {
+                    view.retry_save_after_history_load.set(false);
+                    view.resolve_block_onboarding_after_history();
                 }
             }
         });
-        *self.history_load_poll_id.borrow_mut() = Some(source);
+        *self.history_apply_task.borrow_mut() = Some(task);
     }
 
     /// Complete a sticky ReloadFirst by enqueueing labeled save once the load
@@ -2840,9 +2837,21 @@ mod tests {
         let release = hold_history_worker(&path);
         view.start_history_load();
 
+        // Drive the task once with a blocked worker. It must suspend
+        // without applying an empty result, then wake on completion.
+        let context = gtk4::glib::MainContext::default();
+        while context.pending() {
+            context.iteration(false);
+        }
+        assert!(view.history_apply_task.borrow().is_some());
         let state = pending(&view);
         release.send(()).unwrap();
-        wait_for_history_worker(&view);
+        wait_for_disk_queue();
+        // No timer or sleep is needed after the worker barrier.
+        while context.pending() {
+            context.iteration(false);
+        }
+        assert!(view.history_apply_task.borrow().is_none());
         restored(&view, state);
         close_native_history_view(window, view);
         wait_for_disk_queue();
@@ -3149,7 +3158,10 @@ mod tests {
             let release_tx = hold_history_worker(&path);
             view.retry_history_persistence().unwrap();
             if clear_retry {
+                assert!(view.history_apply_task.borrow().is_some());
                 view.clear_blocks();
+                assert!(view.history_apply_task.borrow().is_none());
+                assert!(!view.retry_save_after_history_load.get());
             }
             release_tx.send(()).unwrap();
             wait_for_history_worker(&view);
@@ -5252,7 +5264,7 @@ mod tests {
         let loaded_arm = source
             .split("HistoryLoadOutcome::Loaded(loaded) => {")
             .nth(1)
-            .expect("Loaded poll arm")
+            .expect("Loaded notification arm")
             .split("HistoryLoadOutcome::Failed")
             .next()
             .expect("Loaded arm ends before Failed");
