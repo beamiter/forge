@@ -6,6 +6,14 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Choose **Saved windows** in the command palette to inspect a snapshot
+  and restore it in a separate window. The current workspace stays open.
+- Match one recorded working directory with `dir:/work/app` or include
+  descendants with `tree:/work/app`. Use `-tree:/work/app/build` to exclude a subtree.
+- Exclude literal phrases in Quick Select with `-"generated"`. Press F1 and
+  choose **Exclude text** to edit an example.
+- Rebuild an open Find query on the next navigation after changing the
+  Block or Chat card filter, including when the previous search had no matches.
 - Complete saved window IDs for `--inspect-window` and `--restore-window`
   in Bash, Zsh, fish and PowerShell. Use `forge --list-windows --ids` for
   a newline-separated list, newest first.

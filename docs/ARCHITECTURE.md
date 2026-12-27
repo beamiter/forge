@@ -76,6 +76,10 @@ case-sensitive substrings. History mode keeps the sorted scores and indices
 for the current query. Switching pages builds up to 100 rows from that list
 without rescoring. A new query resets the page. A background refresh rebuilds
 the index and follows the full selected command across page boundaries.
+Directory conditions operate only on the stored path. The `cwd:` operator
+matches a substring, `dir:` compares whole paths and `tree:` also allows
+descendants at a separator boundary. No condition resolves symlinks or
+reads the filesystem.
 Rows share the full command text with the snapshot. The footer shows page
 buttons only for multiple pages and disables each at its boundary. Clicks
 and keyboard shortcuts consult the same input method composition state.
@@ -95,6 +99,13 @@ Each process owns one active window snapshot. A snapshot becomes available to a 
 The entire compact AI collection, not each chat independently, has an 8 MiB JSON ceiling. Collection compaction preserves chat metadata and removes only the oldest complete user/assistant pairs, never an in-flight trailing user turn, while marking affected chats `truncated` so data loss is visible. The line-oriented state envelope keeps the existing 20 MiB Pane/Tab budget and adds a dedicated 64 KiB metadata reserve; exact escaped-size compaction uses that headroom and fails closed against the last known-good file if invariants cannot be met. Persistence redaction is collection-wide and includes active, non-active, archived, and draft/context data. In-flight questions are represented as recoverable drafts, never completed turns, and final window close flushes the draft debounce. Safe mode neither restores nor publishes the collection; `--no-restore` retains its existing fresh, persistable-workspace behavior.
 
 Window-state parsing records whether complete layouts were omitted without changing the public parser or selected-tab remapping. The startup loader combines this signal with AI-payload rejection and moves the source aside once before autosave. A failed recovery move blocks session writes for the process's immutable active path; normal saves, preserved-workspace AI refreshes, and publication recheck this gate when they execute. Successful actual reload or a genuinely missing source restores write authority. Recovery copies retain the existing eight-file pruning policy; this is bounded recovery, not indefinite archival.
+
+The **Saved windows** dialog uses the same inventory and inspection routines
+as the CLI. Both run off the GTK thread. Only a restorable, inspected ID
+enables opening. Reloading the inventory or changing selection clears the
+review. Opening runs the current executable with `--restore-window` and the
+validated numeric ID as separate arguments. The child owns the claim and
+the new active file. Safe mode blocks both discovery and dispatch.
 
 The read-only `--list-windows` inventory returns ready file IDs, modification
 times and sizes without parsing their contents. Shell completions call
@@ -280,6 +291,9 @@ Chat share immutable rendered output with each finished card. The search
 iterator keeps the original indices for navigation and skips filtered cards
 before charging bytes or checking whether another card remains. Folding or
 scrolling a card out of view does not remove it from the search.
+Changing the filter clears stale highlights and invalidates the active
+search. Navigation then retries the current query against the new card set.
+Closing Find clears the pending invalidation.
 Filtered text is copied only after it fits the remaining scan budget.
 The full displayed byte count still applies to a shared document.
 Completed native surfaces install their regex after scanning so selection

@@ -444,7 +444,10 @@ forge --safe-mode
 
 `--safe-mode` 不读取指定或默认配置，也不采用 `FORGE_*` 外观/行为覆盖；它使用内置终端主题与默认快捷键，并禁用配置重载、恢复、持久化、远程主机、历史、仓库探测、AI/Agent 与 Notebook 执行，适合排查损坏配置或启动环境。
 
-要打开之前保存的窗口，先用 `forge --list-windows` 查看编号、保存时间和大小。
+在 Forge 中按 `Ctrl+Shift+P`，搜索“已保存窗口”或 `Saved windows`。按保存时间或编号选择快照，
+点击 **Inspect** 检查标签、窗格和对话状态，再点击 **Open in New Window** 在独立窗口恢复。当前工作区会保留。
+
+在命令行中，先用 `forge --list-windows` 查看编号、保存时间和大小。
 用 `forge --inspect-window ID` 检查可恢复的标签、窗格数与对话状态。检查保留原快照，输出不含目录、命令或对话正文。
 确认后运行 `forge --restore-window ID`。若该快照已被另一个进程领取，Forge 会报告失败并保留其余快照。
 
@@ -725,6 +728,8 @@ Static 模式只限制动画，仍支持用户明确开启的文字提醒。
 搜索 `类型：路径 “本月 报告”` 要求文字连续出现，空格数量也须一致。
 可用英文双引号、中文双引号、`「」` 或 `『』`，多个条件用空格隔开。
 引号内只匹配待复制的内容。引号未闭合或内容为空时，界面会显示 `Invalid phrase` 并暂停复制。
+在起引号前紧贴 `-` 可排除连续文字。例如 `ext:rs -"generated" -“临时 文件”` 会排除含这两段文字中任一段的路径。
+按 `F1` 选择 **Exclude text** 可插入示例。`-v` 和 `--release` 这类普通搜索词仍按原文匹配。
 
 用 `后缀：rs、md` 或 `ext:rs,md` 按路径和网址中的文件名筛选，支持 `.rs` 和 `tar.gz` 等写法。
 输入 `类型：路径 ext:rs -后缀：test.rs` 可排除以 `.test.rs` 结尾的文件。
@@ -809,6 +814,9 @@ AI provider、model、endpoint 和 API key 均可在 Settings 的 **AI & Agent**
 按 `Ctrl+Shift+H` 后输入 `status:failed cwd:/project cargo`，即可查找在路径含 `/project` 的目录中运行失败的 Cargo 命令。
 也可以在 `Ctrl+Shift+P` 中输入 `@状态：失败 目录：/project cargo`。用 `exit:127` 查找特定退出码，用 `status:interrupted` 找回被停止的命令。
 用 `cmd:"cargo test" -cmd:--doc -cwd:/tmp` 匹配含连续文本 `cargo test` 的命令，并排除含 `--doc` 的命令和工作目录含 `/tmp` 的记录。
+只查在 `/app` 目录中运行的命令，用 `dir:/app`。要包含子目录并排除缓存目录，用 `tree:/app -tree:/app/cache`。
+这两种写法都不会匹配 `/apple`。也可输入 `精确目录：/app` 或 `目录树：/app -目录树：/app/cache`。
+
 每条命令只检查最新记录，当前窗格优先。历史模式最多搜索 2,000 条命令，每页最多显示 100 条。
 有多页结果时，点击页脚计数两侧的箭头，或按 `Alt+PgDn`、`Alt+PgUp` 翻页。
 单按 `PgDn` 或 `PgUp` 在本页内移动 8 行。修改查询会回到第一页。
@@ -936,6 +944,8 @@ AI / Agent / 命令面板的建议仍然只 **Insert for review**，永不自行
 或 **Show only bookmarked blocks**。不匹配的卡片会隐藏，不再占用滚动空间，方向键也会跳过它们。
 按 `Ctrl+Shift+F` 查找已完成的命令和输出时，隐藏的卡片不计入结果。符合筛选条件的卡片即使折叠
 或滚出屏幕也能搜到。按 `Ctrl+Shift+N`（**Show all blocks**）可清除筛选，未筛选时会跳到最早的卡片。
+查找栏打开时，切换或清除卡片筛选会移除旧高亮。下次查找上一处或下一处时，Forge 会用原搜索词
+在新的范围内重新查找并更新计数，无需重新输入。
 新完成的命令和后台载入的历史记录也会按当前条件筛选。若此时全屏程序仍在运行，退出全屏后才显示匹配的卡片。
 
 **Collapse all blocks** / **Expand all blocks** / **Collapse or expand block** 同样在命令面板里，
