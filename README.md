@@ -658,6 +658,11 @@ Static 模式只限制动画，仍支持用户明确开启的文字提醒。
 再次按 `F3` 或选择 **Back to filter** 可返回原筛选和选中行，编辑筛选词也会退出查看。
 在此视图中取消最后一项勾选后，列表会保持为空，批量复制也会停用。
 
+按 `F4` 撤销上一次勾选变更，按 `Shift+F4` 重做，也可在下拉菜单中选择 **Undo marks** 或 **Redo marks**。
+每个快照最多保留 32 步，批量勾选、反选或清空各算一步。切换筛选后仍能恢复隐藏项的勾选，筛选词保持不变。
+筛选条件无效或正在用输入法选字时，撤销和重做暂停。撤销后再改变勾选会清除可重做的步骤。
+按 `F5` 刷新或关闭 Quick Select 会清空勾选记录。
+
 筛选词合计最多 2,048 个字符。粘贴超长文本时会显示 `Filter too long` 并暂停复制，
 请缩短内容并核对最后一个条件是否完整。
 
@@ -779,9 +784,12 @@ AI provider、model、endpoint 和 API key 均可在 Settings 的 **AI & Agent**
 
 命令面板先显示当前 pane 的命令，磁盘历史随后在后台合并；慢盘不再阻塞窗口打开，加载失败仍保留当前命令，关闭重开不会接收旧窗口的结果。历史回填、工作流与 AI 建议绑定打开时的 pane；确认时该 pane 已退出或不再活动，会拒绝回填。
 
-历史命令即使预览被截短，命令面板仍检索完整保留文本，选中后回填原始命令。
+按 `Ctrl+Shift+H` 后输入 `status:failed cwd:/project cargo`，即可查找在路径含 `/project` 的目录中运行失败的 Cargo 命令。
+也可以在 `Ctrl+Shift+P` 中输入 `@状态：失败 目录：/project cargo`。用 `exit:127` 查找特定退出码，用 `status:interrupted` 找回被停止的命令。
+每条命令只检查最新记录，当前窗格优先。历史面板最多搜索 2,000 条命令，显示前 100 条。
+即使预览被截短，仍检索完整保留命令，按 `Enter` 仅回填原文。[更多筛选示例](docs/USER_GUIDE.md#6-统一命令面板历史与-workflow)
 
-命令面板使用模糊匹配；输入 `>` 只看动作、`@` 只看 JSONL 历史、`:` 只看 workflow、`?` 提交自然语言命令请求。历史和 workflow 只写入当前编辑行；`?` 请求会绑定当前 Block pane，在块流中显示可 Stop/Retry/Regenerate 的审阅卡，并携带可见的 selected Block 不可信上下文。它与命令纠正、Shell Agent proposal 共用可编辑、复制、动态风险提示的审阅逻辑，主操作只会 **Insert for review**，不会执行。所有审阅式插入都拒绝 CR、LF、Tab、NUL 和终端控制字符，避免多行条目越过“不提交”边界。`Ctrl+Alt+G` 或顶部栏的 **Agent** 开关会打开绑定当前 Block pane 的 Shell Agent；若打开时已选中 finished Block，它会作为可见、可移除的不可信上下文附加。Agent 显示目标、provider/model、shell、回合进度、activity 与实时 prompt readiness，可单独 Stop/Retry 当前模型请求，并可切换持久化的 typo-like 命令纠正。严格 JSON proposal 可复制、编辑、Reject、**Insert only** 或逐条 **Approve & Run**；Insert only 只回填普通 shell 编辑行并在 Agent 上下文记录“未执行”，危险命令执行仍需第二次确认。完成块的退出码和截断输出随后回灌到下一轮；`done` 后可用 **Follow up** 保留上下文追问，回合耗尽后可用 **New task** 在同一 pane 重置 Agent transcript 与预算。
+命令面板使用模糊匹配；输入 `>` 只看动作、`@` 只看当前窗格和 JSONL 命令历史、`:` 只看 workflow、`?` 提交自然语言命令请求。历史和 workflow 只写入当前编辑行；`?` 请求会绑定当前 Block pane，在块流中显示可 Stop/Retry/Regenerate 的审阅卡，并携带可见的 selected Block 不可信上下文。它与命令纠正、Shell Agent proposal 共用可编辑、复制、动态风险提示的审阅逻辑，主操作只会 **Insert for review**，不会执行。所有审阅式插入都拒绝 CR、LF、Tab、NUL 和终端控制字符，避免多行条目越过“不提交”边界。`Ctrl+Alt+G` 或顶部栏的 **Agent** 开关会打开绑定当前 Block pane 的 Shell Agent；若打开时已选中 finished Block，它会作为可见、可移除的不可信上下文附加。Agent 显示目标、provider/model、shell、回合进度、activity 与实时 prompt readiness，可单独 Stop/Retry 当前模型请求，并可切换持久化的 typo-like 命令纠正。严格 JSON proposal 可复制、编辑、Reject、**Insert only** 或逐条 **Approve & Run**；Insert only 只回填普通 shell 编辑行并在 Agent 上下文记录“未执行”，危险命令执行仍需第二次确认。完成块的退出码和截断输出随后回灌到下一轮；`done` 后可用 **Follow up** 保留上下文追问，回合耗尽后可用 **New task** 在同一 pane 重置 Agent transcript 与预算。
 
 workflow 是 `~/.config/forge/workflows/` 下的 `.toml` / `.yaml` / `.yml` 「保存的带参命令」，四个 jterm 终端共用同一份格式与同一个加载器（`jterm_core::workflows`），因此同一个文件在 anvil / ember / forge / frost 里含义相同。**没有声明 `default` 的参数不能留空**：留空或只填空白时插入被拒绝并报 `missing values: <名字>`，参数对话框在按 Insert 之前就用 “Still needs a value: …” 列出仍然空着的行——`kill -9 {pid}` 不会再插入 `kill -9 `。每行的 **Reset** 会恢复文件声明的默认值；没有默认值的行则回到真正的“未填写”状态。声明了 `default` 的参数（包括 `default = ""`）仍可渲染成空值：**「空值有没有意义」由文件说了算**，手动清空一个有默认值的字段是有意的空值，Reset 才会恢复默认值；清空一个没有默认值的字段是缺值。模板支持 `{name}` 与 `{{name}}` 两种占位符，占位符名两侧的空格会被忽略（`{{ service }}` 等同于 `{{service}}`），`{{ }}` 是字面花括号转义且零参数 workflow 也走同一条渲染路径，未闭合的 `{{` 原样保留。字段类型必须正确：`default = 3000` 这类忘了加引号的值、tags 里的非字符串元素、缺 `name` 的 `[[args]]` 都会连带整份文件被拒绝，并留下 `workflows: skipping <路径>: <原因>` 日志（超限、符号链接、非 UTF-8 同理）。用户目录优先于 `FORGE_WORKFLOW_DIR`、已安装示例和源码树示例，同名先到先得；用户配置目录解析不到绝对路径时该层直接跳过，绝不相对当前工作目录解析。
 
@@ -796,6 +804,7 @@ pane 重播。它是不可点击且不参与测量
 
 跨块搜索（`Ctrl+Shift+G`）会在长行中显示第一次匹配附近的文字，用省略号标记截断处。
 已完成的文本卡片按行匹配正则，跳转和高亮遵循相同的匹配顺序。修改查询时立即清除旧结果。
+如果卡片的输出筛选隐藏了目标行，或筛选后无法区分重复行，面板会保持打开并提示清除输出筛选。
 未开启 **Bookmarked** 筛选时，添加或取消书签后仍可直接在结果中跳转。
 
 跨块搜索现统一提供 `Aa`（区分大小写）、`.*`（正则）和 `W`（整词）三个可组合开关；
@@ -968,6 +977,7 @@ forge 以 **MIT OR Apache-2.0** 双许可证发布，使用者可任选其一；
 - Unified 历史解码会校验所有条目，但只保留最新 64 条记录，避免大量微小条目撑大临时数组；不完整恢复仍保留原文件。
 - Unified 历史恢复失败后会保留原文件，空 pane 关闭和后续保存都不会覆盖它；pane 内常驻提示会说明修复或移走文件后需重新打开。更换历史路径也必须先恢复该路径，不能继承旧路径的写入许可。
 - 恢复上限舍弃标签或拆分布局时，原始窗口快照会先保留为恢复副本；若无法保留，窗口会报告并暂停会话保存。恢复副本沿用最多 8 份的既有保留策略。
+- 窗口快照目录读取出错或超过 4,096 项时，Forge 跳过本次清理，`forge --doctor` 将快照数量标为 `unknown`。
 - 每个窗口使用独立的原子会话快照；并发窗口互不覆盖，崩溃遗留快照会在下次启动回收。恢复时跳过无效或超限布局不会把活动选择移到其他标签；选中布局无法恢复时，选择其前方最近的保留标签，没有则选择第一个。
 - 配置、会话快照、JSONL 命令历史和 Block 历史使用 owner-only 权限；关键替换路径使用同步写入与原子 rename，降低信息泄露和断电损坏风险。
 - `forge-support-bundle` 不读取或打包上述内容，只报告脱敏诊断与文件元数据，并以 `0600` 创建归档。

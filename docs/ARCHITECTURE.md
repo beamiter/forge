@@ -65,6 +65,14 @@ metadata can shrink without changing grid, exit or tab segment allocation.
 
 The unified palette keeps fuzzy ranking in a pure data layer and combines actions, metadata-only JSONL command history, YAML/TOML workflows, and the review-first natural-language command entry. Prefixes select one source without creating separate search implementations. A `?` request captures one Block `TermView`, shell/cwd and optional selected Block, sends bounded JSON-encoded untrusted context through a cancellable provider request, and renders Stop/Retry/Regenerate plus the result inline instead of mutating AI Chat history or opening a modal.
 
+Each palette opening captures the active pane's recent commands and merges
+the JSONL tail in the background when disk history is enabled. The snapshot
+holds up to 2,000 validated commands keyed by exact text, with pane records
+taking precedence. History mode can filter by working directory and either
+status or exact exit code before fuzzy ranking. The ranker scores full
+commands, breaks ties by snapshot order and builds labels only for visible results.
+Those results share the full command text with the snapshot.
+
 The native Shell Agent captures one active Block `TermView` as its target and surfaces its cwd, provider/model, shell, safety state, turn budget, transcript, and the persistent review-first command-correction toggle. Selected Block data and pane environment metadata are byte-bounded, JSON-encoded, and carried only as explicitly untrusted user-role context; truncation is visible in the context chip. A pure bounded state machine accepts only strict JSON `say`, `run`, or `done` actions and compacts its own transcript to 128 KiB/128 entries; unknown fields, prose, stale proposal IDs, invalid transitions, multi-line/control-character commands, and malformed transitions fail closed. Natural-language suggestions, corrections and Agent proposals share one GTK command-review component for edit validation, live risk presentation, copy and primary-action semantics. Only an explicit **Approve & Run** may enter the execution transition; **Insert only** instead records a non-executed manual-review transition and writes no Enter. Execution preserves the exact approved visible text, recomputes risk after edits and common shell wrappers, requires a second exact-command confirmation for recognized dangerous operations, refuses approval unless the pinned prompt is idle and empty, then correlates the resulting finished block before feeding its bounded observation back into the next turn.
 
 The AI panel presents one reusable, 1 MiB-bounded visible transcript/composer and a searchable Chats library rather than retaining a GTK widget tree per conversation. A stable chat ID selects the model rendered into that surface. **New chat** inserts and selects a new record without mutating older chats; automatic titles and explicit rename, archive/unarchive, and confirmed-delete transitions are model operations. Draft text, provider-bound Block context, archive state, request generation, cancellation and retry payloads belong to each chat, not to the shared widgets. Active and pending-retry Block context is always represented by a clearable chip; shutdown promotes memory-only Block retry state into durable draft/context.
@@ -80,6 +88,13 @@ Each process owns one active window snapshot. A snapshot becomes available to a 
 The entire compact AI collection, not each chat independently, has an 8 MiB JSON ceiling. Collection compaction preserves chat metadata and removes only the oldest complete user/assistant pairs, never an in-flight trailing user turn, while marking affected chats `truncated` so data loss is visible. The line-oriented state envelope keeps the existing 20 MiB Pane/Tab budget and adds a dedicated 64 KiB metadata reserve; exact escaped-size compaction uses that headroom and fails closed against the last known-good file if invariants cannot be met. Persistence redaction is collection-wide and includes active, non-active, archived, and draft/context data. In-flight questions are represented as recoverable drafts, never completed turns, and final window close flushes the draft debounce. Safe mode neither restores nor publishes the collection; `--no-restore` retains its existing fresh, persistable-workspace behavior.
 
 Window-state parsing records whether complete layouts were omitted without changing the public parser or selected-tab remapping. The startup loader combines this signal with AI-payload rejection and moves the source aside once before autosave. A failed recovery move blocks session writes for the process's immutable active path; normal saves, preserved-workspace AI refreshes, and publication recheck this gate when they execute. Successful actual reload or a genuinely missing source restores write authority. Recovery copies retain the existing eight-file pruning policy; this is bounded recovery, not indefinite archival.
+
+Window snapshot scans inspect at most 4,096 directory entries. Restore orders
+candidates by a single sample of each modification time, breaking ties by
+path. Retention checks ready snapshots and recovery copies in one pass and
+rechecks each removal candidate's device, inode and change time. Retention
+skips pruning if its scan is incomplete, and `--doctor` reports unknown
+counts if its own scan is incomplete.
 
 The Block history worker publishes its result to the shared load state before
 signalling a one-shot channel. A GLib task holds a weak pane reference and
@@ -237,6 +252,13 @@ bound to the original text buffer. A change signal or replacement invalidates
 selection, even when the new text has the same length. Each index disconnects
 its signal handler on drop.
 
+Cross-block search numbers occurrences in retained output. For a filtered
+GTK text buffer, activation matches whole lines in order from both ends and
+maps a hit only when both passes identify the same source line. If the line
+is hidden or ambiguous, the palette stays open so the user can adjust the
+filter or query. The VTE search path counts from the top of the card and
+restores its previous scroll position on a failed jump.
+
 Quick Select parses locations against the lowercased search key and caches
 parent directory components only when a directory filter needs them. Clipboard
 output always uses the original snapshot value. Directory and column filters
@@ -253,12 +275,17 @@ before `://`. A separate bit keeps non-URL rows eligible under exclusions.
 The example menu appends a complete filter or leaves the query untouched if the
 entry lacks space.
 
-The 128-row snapshot uses one bit per original index to track marks across
-filter edits. F2 adds the current matches to that set. Ctrl+F2 removes
-only the current matches. Ctrl+Shift+F2 toggles each matching bit once
-per key press, preserving hidden marks. Shift+F2 clears the set,
+Quick Select tracks visibility and marks in two 128-bit masks indexed by
+the original snapshot row. F2 adds the current matches to the marked set.
+Ctrl+F2 removes only the current matches. Ctrl+Shift+F2 toggles each
+matching bit once per key press, preserving hidden marks. Shift+F2 clears the set,
 including hidden rows. Both batch formats use the same ordered intersection
 of visible rows and marks. Hidden marks prevent fallback to copying every match.
+
+Each gesture that changes marks records one XOR mask in a 32-step history.
+F4 and Shift+F4 undo and redo the entire gesture across filter changes, including
+changes to hidden rows. A mark operation that changes nothing preserves
+redo, while refreshing the snapshot discards the entire mark history.
 
 F3 limits the result list to all marked indices in snapshot order, independent
 of the current filter. Removing the last mark leaves this list empty and

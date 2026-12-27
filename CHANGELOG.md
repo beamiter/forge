@@ -6,6 +6,18 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Filter command history with `@status:failed cwd:/project cargo` or
+  `@exit:127`. Keep the current pane’s working directory and reported
+  outcome. Treat interruptions separately and preserve exact command text.
+- Undo and redo Quick Select marks with F4 and Shift+F4, including a batch
+  or a cleared selection. Each snapshot retains up to 32 changes.
+- Locate the original output hit after filtering a Block or Chat card. Keep
+  search open when the line is hidden or ambiguous. Resume Unified scans
+  without looking up snapshots for previously scanned records.
+- Read each window snapshot timestamp once when sorting. If enumeration
+  fails or exceeds 4,096 entries, skip retention and report the incomplete
+  count in `forge --doctor`.
+
 - Press F3 in Quick Select to review and copy all marked rows across filters.
   Press F3 again to return to the previous filter and selected row.
 - Wake GTK when Block history finishes loading, defer fold previews and skip
