@@ -2533,76 +2533,73 @@ fn invalidate_removed_subtrees_parts(
 
 /// Replace a store's contents with the minimal set of removals/insertions so
 /// surviving rows keep their `TreeListRow` identity — and with it their
-/// expansion state and cached child models. Both the old and new contents
-/// are sorted by the same comparator, so after vanished paths are removed
-/// the survivors already stand at their final positions and newcomers slot
-/// in at their sorted index. A path whose name/type changed is deliberately
-/// replaced so a directory that became a symlink cannot retain expandable
-/// state. This is what lets a mutation refresh exactly one directory without
-/// collapsing unrelated expansion anywhere in the tree.
+/// expansion state and cached child models. Local and remote scans both use
+/// `remote_fs::sort_entries` before display sanitization. Thus surviving
+/// paths have the same sequence of sort keys (directory first, then lowercase
+/// name). Ties can arrive in a different order and keep their old row order.
+/// Replace a row when its name or type changes so a directory that became
+/// a symlink cannot retain expandable state.
 fn update_store_in_place(store: &gio::ListStore, entries: Vec<FileEntry>) -> StoreReconcileDelta {
-    clear_directory_status(store);
     let mut delta = StoreReconcileDelta::default();
-    let store_entry = |index: u32| -> Option<FileEntry> {
-        store
-            .item(index)
-            .and_then(|item| item.downcast::<glib::BoxedAnyObject>().ok())
-            .and_then(|boxed| {
-                boxed
-                    .try_borrow::<FileEntry>()
-                    .ok()
-                    .map(|entry| (*entry).clone())
-            })
-    };
-    let new_entries: std::collections::HashMap<&Path, (&str, bool)> = entries
+    let positions: HashMap<&Path, usize> = entries
         .iter()
-        .filter(|entry| entry.is_item())
-        .map(|entry| (entry.path.as_path(), (entry.name.as_str(), entry.is_dir)))
+        .enumerate()
+        .filter(|(_, entry)| entry.is_item())
+        .map(|(position, entry)| (entry.path.as_path(), position))
         .collect();
-
-    // Remove vanished rows back-to-front so earlier indices stay valid.
-    let mut index = store.n_items();
-    while index > 0 {
-        index -= 1;
-        let old_entry = store_entry(index);
-        let keep = old_entry.as_ref().is_some_and(|entry| {
-            new_entries
-                .get(entry.path.as_path())
-                .is_some_and(|(name, is_dir)| *name == entry.name && *is_dir == entry.is_dir)
-        });
-        if !keep {
-            if let Some(entry) = old_entry.filter(|entry| entry.is_item() && entry.is_dir) {
-                delta.removed_directories.push(entry.path);
+    let mut retained = vec![false; entries.len()];
+    // Count gaps between surviving rows before notifying GTK. No row
+    // borrows may span a splice, which can call the filter synchronously.
+    let mut gaps = Vec::new();
+    let mut removed = 0;
+    for index in (0..store.n_items()).rev() {
+        let boxed = store.item(index).and_downcast::<glib::BoxedAnyObject>();
+        if let Some(old) = boxed
+            .as_ref()
+            .and_then(|row| row.try_borrow::<FileEntry>().ok())
+        {
+            if !old.is_item() {
+                // Remove transient status with its neighbours, but don't
+                // count it as a deleted file or invalidate its directory.
+                removed += 1;
+                continue;
             }
-            store.remove(index);
-            delta.removed_rows += 1;
+            if let Some(&position) = positions.get(old.path.as_path()) {
+                let new = &entries[position];
+                if !retained[position] && old.name == new.name && old.is_dir == new.is_dir {
+                    retained[position] = true;
+                    gaps.push(std::mem::take(&mut removed));
+                    continue;
+                }
+            }
+            if old.is_dir {
+                delta.removed_directories.push(old.path.clone());
+            }
         }
+        removed += 1;
+        delta.removed_rows += 1;
     }
+    gaps.push(removed);
 
-    let survivors: std::collections::HashSet<PathBuf> = (0..store.n_items())
-        .filter_map(store_entry)
-        .map(|entry| entry.path)
-        .collect();
-    // Group adjacent additions so GTK can update the tree once per run while
-    // keeping existing rows, their selections, and expanded subtrees alive.
-    let mut insertion_at = 0;
+    // Publish each changed gap once, including a replacement of the entire
+    // listing. Skip the unchanged row separating it from the next gap.
+    let mut incoming = entries.into_iter().enumerate();
+    let mut position = 0;
     let mut pending = Vec::new();
-    for (position, entry) in entries.into_iter().enumerate() {
-        if survivors.contains(&entry.path) {
-            if !pending.is_empty() {
-                store.splice(insertion_at, 0, &pending);
-                pending.clear();
+    for removed in gaps.into_iter().rev() {
+        for (index, entry) in incoming.by_ref() {
+            if retained[index] {
+                break;
             }
-            continue;
+            pending.push(glib::BoxedAnyObject::new(entry));
         }
-        if pending.is_empty() {
-            insertion_at = position as u32;
+        if removed != 0 || !pending.is_empty() {
+            store.splice(position, removed, &pending);
+            delta.inserted_rows += pending.len();
+            position += pending.len() as u32;
+            pending.clear();
         }
-        pending.push(glib::BoxedAnyObject::new(entry));
-        delta.inserted_rows += 1;
-    }
-    if !pending.is_empty() {
-        store.splice(insertion_at, 0, &pending);
+        position += 1;
     }
     delta
 }
@@ -7813,6 +7810,43 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn in_place_update_keeps_survivors_stable_across_reordered_sort_ties() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let entry = |bytes: &[u8], is_dir| {
+            let path = Path::new(std::ffi::OsStr::from_bytes(bytes));
+            FileEntry {
+                path: path.to_path_buf(),
+                name: path.to_string_lossy().into_owned(),
+                is_dir,
+                status: None,
+            }
+        };
+        let upper = entry(b"A", true);
+        let lower = entry(b"a", true);
+        let first = entry(b"file-\xfe", false);
+        let second = entry(b"file-\xff", false);
+        assert_eq!(first.name, second.name);
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        append_entries(
+            &store,
+            vec![upper.clone(), lower.clone(), first.clone(), second.clone()],
+        );
+        let original = [0, 1, 2, 3].map(|i| store.item(i).unwrap());
+
+        // Both tied pairs arrived reversed, with a new file between groups.
+        let delta = update_store_in_place(
+            &store,
+            vec![lower, upper, entry(b"b", false), second, first],
+        );
+        assert_eq!(delta.inserted_rows, 1);
+        assert_eq!(delta.removed_rows, 0);
+        assert_eq!([0, 1, 3, 4].map(|i| store.item(i).unwrap()), original);
+        assert_eq!(store_entry_for_test(&store, 2).path, Path::new("b"));
+    }
+
+    #[test]
     fn in_place_update_handles_empty_and_full_replacement() {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         update_store_in_place(&store, Vec::new());
@@ -7839,6 +7873,65 @@ mod tests {
         assert_eq!(
             store_paths(&store),
             vec![PathBuf::from("/p/dir"), PathBuf::from("/p/file")]
+        );
+
+        changes.borrow_mut().clear();
+        let listing = || {
+            (0..MAX_DIRECTORY_ENTRIES)
+                .map(|i| test_entry(&format!("/p/{i:04}"), false))
+                .collect()
+        };
+        let delta = update_store_in_place(&store, listing());
+        let count = MAX_DIRECTORY_ENTRIES as u32;
+        assert_eq!(*changes.borrow(), [(0, 2, count)]);
+        assert_eq!(delta.removed_directories, [PathBuf::from("/p/dir")]);
+        assert_eq!(delta.removed_rows, 2);
+        assert_eq!(delta.inserted_rows, MAX_DIRECTORY_ENTRIES);
+
+        changes.borrow_mut().clear();
+        assert_eq!(
+            update_store_in_place(&store, listing()),
+            StoreReconcileDelta::default()
+        );
+        assert!(changes.borrow().is_empty());
+        let delta = update_store_in_place(&store, Vec::new());
+        assert_eq!(*changes.borrow(), [(0, count, 0)]);
+        assert_eq!(delta.removed_rows, MAX_DIRECTORY_ENTRIES);
+        assert_eq!(store.n_items(), 0);
+    }
+
+    #[test]
+    fn in_place_update_splices_only_changed_ranges_around_survivors() {
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let entries = |names: &str| {
+            names
+                .split_whitespace()
+                .map(|name| test_entry(name, true))
+                .collect()
+        };
+        append_entries(&store, entries("a b c d e f g h"));
+        set_directory_status(&store, Path::new("root"), DirectoryRowStatus::Loading);
+        let c = store.item(2).unwrap();
+        let g = store.item(6).unwrap();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        store.connect_items_changed({
+            let changes = changes.clone();
+            move |_, position, removed, added| changes.borrow_mut().push((position, removed, added))
+        });
+
+        let delta = update_store_in_place(&store, entries("bb c dd ee g"));
+        assert_eq!(*changes.borrow(), [(0, 2, 1), (2, 3, 2), (5, 2, 0)]);
+        assert_eq!(store.item(1).unwrap(), c);
+        assert_eq!(store.item(4).unwrap(), g);
+        assert_eq!(
+            store_paths(&store),
+            ["bb", "c", "dd", "ee", "g"].map(PathBuf::from)
+        );
+        assert_eq!(delta.removed_rows, 6, "status is not a deleted item");
+        assert_eq!(delta.inserted_rows, 3);
+        assert_eq!(
+            delta.removed_directories,
+            ["h", "f", "e", "d", "b", "a"].map(PathBuf::from)
         );
     }
 
@@ -8732,6 +8825,23 @@ mod tests {
             &targets[..1],
             materialized_rows(&model)
         ));
+
+        // Refresh both sides of the still-expanded public subtree.
+        let expanded = model.row(1).unwrap();
+        let child = model.row(2).unwrap();
+        assert!(expanded.is_expanded());
+        update_store_in_place(
+            &root,
+            vec![
+                filter_test_entry("/fixture/a", true),
+                filter_test_entry("/fixture/public", true),
+                filter_test_entry("/fixture/z", true),
+            ],
+        );
+        assert_eq!(model.row(1).unwrap(), expanded);
+        assert!(expanded.is_expanded());
+        assert_eq!(model.row(2).unwrap(), child);
+        assert_eq!(shown.n_items(), 0, "the root status was cleared");
     }
 
     #[test]
