@@ -20,7 +20,7 @@ mod terminal_remote_gtk;
 mod cli_tab;
 mod codex_presentation;
 #[cfg(all(forge_shared_terminal, target_os = "linux"))]
-mod codex_preview;
+use jterm_core::codex_preview;
 #[cfg(all(forge_shared_terminal, target_os = "linux"))]
 mod codex_preview_gtk;
 mod composer_geometry;
