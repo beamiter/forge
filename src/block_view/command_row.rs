@@ -86,10 +86,8 @@ mod imp {
                     } else {
                         self.columns.get()
                     };
-                    let rows = super::super::blocks::output_visual_row_count(
-                        &self.command.borrow(),
-                        columns,
-                    );
+                    let (_, rows) =
+                        super::super::blocks::command_grid_size(&self.command.borrow(), columns);
                     let height = super::super::alt_screen::finished_vte_height_px(
                         rows,
                         terminal.char_height().max(1) as i32,
@@ -170,13 +168,11 @@ mod imp {
                         .columns
                         .get()
                         .min(i64::from(((width - other).max(0) / cell).max(2)));
-                    let rows = super::super::blocks::output_visual_row_count(
-                        &self.command.borrow(),
-                        columns,
-                    );
+                    let (columns, rows) =
+                        super::super::blocks::command_grid_size(&self.command.borrow(), columns);
                     // This is a read-only snapshot. Reflow its native grid
                     // before the child box queries the preceding narrow grid.
-                    terminal.set_size(columns, rows.max(1));
+                    terminal.set_size(columns, rows);
                 }
             }
             // Native snapshot updates also invalidate this cache without a
@@ -253,10 +249,10 @@ impl CommandRow {
 }
 
 #[cfg(any(test, forge_legacy_renderer))]
-pub(super) fn fit(row: &CommandRow, terminal: &Terminal, columns: i64, command: &str) {
+pub(super) fn fit(row: &CommandRow, terminal: &Terminal, columns: i64, command: String) {
     row.imp().terminal.set(Some(terminal));
     row.imp().columns.set(columns.max(2));
-    *row.imp().command.borrow_mut() = command.to_owned();
+    *row.imp().command.borrow_mut() = command;
     row.set_halign(gtk::Align::Start);
     row.set_hexpand(false);
     row.set_overflow(gtk::Overflow::Hidden);

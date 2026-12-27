@@ -6,6 +6,8 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Preserve leading and trailing line breaks in Chat commands when the
+  VTE renderer first lays out a card or resizes it.
 - Preview horizontal, vertical and nested pane splits in **Saved windows**.
   Changing **Start on** updates the diagram. The text output of
   `--inspect-window` shows the same structure, with no change to JSON.
