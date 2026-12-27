@@ -10773,7 +10773,14 @@ impl RenderBackend for BlockBackend {
         let mut remaining = max_bytes;
         let mut surfaces = Vec::new();
         let mut capture_incomplete = false;
-        for (block_index, block) in finished.iter().enumerate() {
+        // Find follows the narrowed card stream. Keep folded and offscreen
+        // cards searchable, with their original indices for reveal/navigation.
+        let mut searchable = finished
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| !block.is_filtered_out())
+            .peekable();
+        while let Some((block_index, block)) = searchable.next() {
             capture_incomplete |= block.output_notice.is_visible();
             if remaining == 0 {
                 return BackendSearchBatch {
@@ -10845,7 +10852,7 @@ impl RenderBackend for BlockBackend {
                         !resolved_finished_output(full_output.as_str(), &display_override)
                             .is_empty()
                     };
-                    let has_more = has_output || block_index + 1 < finished.len();
+                    let has_more = has_output || searchable.peek().is_some();
                     surfaces
                         .last_mut()
                         .expect("the command surface was just appended")
@@ -10853,7 +10860,7 @@ impl RenderBackend for BlockBackend {
                         .incomplete = has_more;
                     return BackendSearchBatch {
                         surfaces,
-                        incomplete: has_more,
+                        incomplete: capture_incomplete || has_more,
                         #[cfg(any(test, forge_legacy_renderer))]
                         native_fallback: None,
                     };
@@ -10943,7 +10950,7 @@ impl RenderBackend for BlockBackend {
                     native_fallback: None,
                 };
             }
-            if remaining == 0 && block_index + 1 < finished.len() {
+            if remaining == 0 && searchable.peek().is_some() {
                 surfaces
                     .last_mut()
                     .expect("the output surface was just appended")

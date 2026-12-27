@@ -1170,6 +1170,41 @@ mod tests {
         view.completed_scan_clock
             .fixture
             .set(super::super::find::FixtureClock::Frozen);
+        // Only the second card is bookmarked. Neither the larger first
+        // card nor the hidden tail may consume the visible card's budget.
+        let (second_id, bytes) = {
+            let cards = view.finished_blocks.borrow();
+            let card = &cards[1];
+            let output_bytes = second
+                .document_text()
+                .map_or_else(|| card.full_output.borrow().len(), |text| text.len());
+            (card.id, card.cmd_text.len() + output_bytes)
+        };
+        assert_eq!(view.toggle_record_bookmark(second_id), Some(true));
+        assert_eq!(
+            view.apply_block_filter(super::super::BlockFilterKind::Bookmarked),
+            Some((1, 4))
+        );
+        let snapshot = |n| {
+            view.render_backend
+                .completed_search_surfaces(n, &mut || false)
+        };
+        assert!(snapshot(bytes - 1).incomplete);
+        let batch = snapshot(bytes);
+        assert!(!batch.incomplete);
+        assert_eq!(batch.surfaces.len(), 2);
+        assert!(batch.surfaces.iter().all(|surface| {
+            surface.block_id == second_id && surface.block_index == 1 && !surface.window.incomplete
+        }));
+        assert_eq!(
+            view.find_in_blocks("needle", false),
+            FindSearchResult::NoMatches
+        );
+        view.assert_document_hits("echo", false, 1);
+        assert_eq!(view.find_state.borrow().surfaces[0].block_id, second_id);
+        view.clear_block_filter();
+        assert_eq!(view.toggle_record_bookmark(second_id), Some(false));
+        settle();
         view.assert_document_hits(r"nee(?:dle)", true, 2);
         assert_eq!(selection(), Some((5, 11)));
         assert!(matches!(view.find_next(), FindNavigationResult::Progress(p) if p.current == 2));
