@@ -1177,7 +1177,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     }
     let weak_keyboard = keyboard.downgrade();
     let key_closing = closing.clone();
-    keys.connect_key_pressed(move |controller, key, _, state| {
+    keys.connect_key_pressed(move |controller, key, code, state| {
         if let Some(restore) = &restore_query {
             restore(controller);
         }
@@ -1280,6 +1280,7 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             else {
                 return false.into();
             };
+            crate::enter_ownership::claim_shortcut(code);
             let text = snapshot.borrow().copy_at(number as usize - 1);
             finish(text);
         } else if mods == (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
