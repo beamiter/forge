@@ -1254,25 +1254,6 @@ fn metadata_filter_hit(
     })
 }
 
-fn metadata_filter_hits<'a>(
-    records: impl IntoIterator<Item = BackendRecordRef<'a>>,
-    scope: CrossBlockSearchScope,
-    max_hits: usize,
-    filters: &BlockFilters,
-    bookmarks: &BookmarkState,
-) -> Vec<CrossBlockHit> {
-    metadata_filter_hits_with_budget(
-        records,
-        scope,
-        max_hits,
-        filters,
-        bookmarks,
-        &mut FindScanBudget::for_cross_block(),
-        None,
-    )
-    .0
-}
-
 fn metadata_filter_hits_with_budget<'a>(
     records: impl IntoIterator<Item = BackendRecordRef<'a>>,
     scope: CrossBlockSearchScope,
@@ -3693,14 +3674,13 @@ mod tests {
         command_preview, cross_block_match_count, cross_block_pattern,
         cross_block_search_continue_is_current, cross_block_search_version, duration_matches,
         focus_one_native_forward_match, has_metadata_filters, matching_record_ids,
-        metadata_filter_hits, metadata_filter_hits_with_budget, metadata_record_snapshot_view,
-        native_cursor_action, outcome_matches_filters, pattern_search_hits_with_budget,
-        plan_matching_windows, record_matches_filters, regex_consumption, snippet,
-        step_compressed_cursor, unresolved_record_target_result, vte_cross_block_pattern,
-        BookmarkedSearchEmptyReason, CrossBlockHit, CrossBlockSearchOptions, CrossBlockSearchScope,
-        FindCursor, FindDirection, FindScanBudget, FindSurface, NativeCursorAction,
-        PatternSearchQuery, RecordNavigationResult, RecordSnapshotView, RegexConsumption,
-        VTE_SEARCH_FLAGS,
+        metadata_filter_hits_with_budget, metadata_record_snapshot_view, native_cursor_action,
+        outcome_matches_filters, pattern_search_hits_with_budget, plan_matching_windows,
+        record_matches_filters, regex_consumption, snippet, step_compressed_cursor,
+        unresolved_record_target_result, vte_cross_block_pattern, BookmarkedSearchEmptyReason,
+        CrossBlockHit, CrossBlockSearchOptions, CrossBlockSearchScope, FindCursor, FindDirection,
+        FindScanBudget, FindSurface, NativeCursorAction, PatternSearchQuery,
+        RecordNavigationResult, RecordSnapshotView, RegexConsumption, VTE_SEARCH_FLAGS,
     };
     use crate::block_view::{
         BackendRecordRef, BackendSearchWindow, BlockData, BlockFilters, BookmarkState,
@@ -5288,6 +5268,28 @@ tail ab";
             unresolved_record_target_result(records(), 999),
             RecordNavigationResult::NoMatchingRecord
         );
+    }
+
+    // Filter fixtures require a complete page. Exercise deadline handoff
+    // separately so a scheduler pause cannot silently discard pending rows.
+    fn metadata_filter_hits<'a>(
+        records: impl IntoIterator<Item = BackendRecordRef<'a>>,
+        scope: CrossBlockSearchScope,
+        max_hits: usize,
+        filters: &BlockFilters,
+        bookmarks: &BookmarkState,
+    ) -> Vec<CrossBlockHit> {
+        let (hits, resume) = metadata_filter_hits_with_budget(
+            records,
+            scope,
+            max_hits,
+            filters,
+            bookmarks,
+            &mut byte_budget(CROSS_BLOCK_SCAN_BYTE_LIMIT),
+            None,
+        );
+        assert!(resume.is_none(), "fixture must fit a single metadata page");
+        hits
     }
 
     #[test]
@@ -16856,6 +16858,22 @@ tail ab";
         let (none, initial) = browse(None, 1024, Duration::ZERO);
         assert!(none.is_empty());
         assert_eq!(initial.as_ref().unwrap().record_index, 0);
+
+        let mut expired = FindScanBudget::for_cross_block();
+        expired.started -= expired.time_limit;
+        let (none, pending) = metadata_filter_hits_with_budget(
+            backend_records.iter().copied(),
+            CrossBlockSearchScope::Command,
+            8,
+            &filters,
+            &BookmarkState::default(),
+            &mut expired,
+            None,
+        );
+        assert!(none.is_empty());
+        assert_eq!(pending, initial);
+        assert_eq!(expired.remaining_bytes(), CROSS_BLOCK_SCAN_BYTE_LIMIT);
+
         let (none, stopped) = browse(initial.as_ref(), 0, Duration::ZERO);
         assert!(none.is_empty());
         assert_eq!(stopped, initial);
