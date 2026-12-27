@@ -53,6 +53,7 @@ fi
 
 tests=(
     ui::command_palette::tests::opening_editor_selects_to_bounds_and_routes_clipboard_once
+    ui::command_palette::tests::compact_palette_opening_preserves_edits_and_explicit_focus
     ui::workspace_context_ui::tests::eva_review_requires_a_saved_clean_context_revision
     ui::tabs::tests::closed_terminal_callbacks_cannot_retarget_a_promoted_sibling_or_new_tab
     ui::tabs::tests::duplicate_tab_uses_source_mode_and_privacy_without_replaying_its_launch

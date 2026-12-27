@@ -1297,12 +1297,16 @@ impl UiState {
         let slot = self.command_palette_dialog.clone();
         dialog.connect_closed(move |_| *slot.borrow_mut() = None);
         *self.command_palette_dialog.borrow_mut() = Some(dialog.clone());
-        dialog.present(Some(&self.window));
-        if filter.grab_focus() {
-            // The sheet's later focus grab should use SearchEntry's
-            // non-selecting implementation, not the internal GtkText.
-            dialog.set_focus(Some(&filter));
-        }
+        present_palette(&dialog, &self.window, &filter);
+    }
+}
+
+fn present_palette(dialog: &adw::Dialog, window: &adw::ApplicationWindow, filter: &SearchEntry) {
+    dialog.present(Some(window));
+    if filter.grab_focus() {
+        // The sheet's later focus grab should use SearchEntry's
+        // non-selecting implementation, not the internal GtkText.
+        dialog.set_focus(Some(filter));
     }
 }
 
@@ -1415,28 +1419,41 @@ pub(super) fn palette_controller(
 ) -> EventControllerKey {
     let keys = EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    // A compact sheet can select all text and move focus from the
-    // unmapped editor to a row as it opens. Repair only this first
-    // handoff. Keep the caret and any selection from early edits.
+    // A compact sheet can select all text and move focus to a result
+    // during its first allocation. Finish that handoff before GTK
+    // dispatches the next key. Waiting for another tick can lose text
+    // or take focus back after an explicit Tab.
     let opening_selection = Rc::new(Cell::new(None));
-    filter.add_tick_callback({
-        let list = list.downgrade();
+    filter.connect_map({
+        let pending = Cell::new(Some(list.downgrade()));
         let selection = opening_selection.clone();
-        move |filter, _| {
-            if !filter.is_mapped() {
-                return gtk4::glib::ControlFlow::Continue;
-            }
-            if let Some(list) = list.upgrade() {
+        move |filter| {
+            let Some(list) = pending.take() else { return };
+            let filter = filter.downgrade();
+            let selection = selection.get();
+            gtk4::glib::idle_add_local_full(gtk4::glib::Priority::HIGH, move || {
+                let (Some(filter), Some(list)) = (filter.upgrade(), list.upgrade()) else {
+                    return gtk4::glib::ControlFlow::Break;
+                };
                 let focus = filter.root().and_then(|root| root.focus());
-                if focus.is_none_or(|widget| widget.is_ancestor(&list)) && filter.grab_focus() {
-                    if let Some((anchor, cursor)) = selection.get() {
+                // Unavailable rows leave focus on their scroller. An empty
+                // list leaves it in the editor with the opening text selected.
+                if filter.is_mapped()
+                    && focus.is_none_or(|widget| {
+                        widget.is_ancestor(&list)
+                            || (widget.is::<ScrolledWindow>() && list.is_ancestor(&widget))
+                            || widget.is_ancestor(&filter)
+                    })
+                    && filter.grab_focus()
+                {
+                    if let Some((anchor, cursor)) = selection {
                         filter.select_region(anchor, cursor);
                     } else {
                         filter.set_position(-1);
                     }
                 }
-            }
-            gtk4::glib::ControlFlow::Break
+                gtk4::glib::ControlFlow::Break
+            });
         }
     });
     let list = list.clone();
@@ -1515,6 +1532,147 @@ pub(super) fn palette_controller(
 #[cfg(test)]
 mod tests {
     use super::{compact_one_line, merge_palette_history, palette_toggle_key};
+
+    #[test]
+    #[ignore = "requires an isolated X11 display and xdotool"]
+    fn compact_palette_opening_preserves_edits_and_explicit_focus() {
+        use super::*;
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        fn input(args: &[&str]) -> String {
+            let output = Command::new("xdotool").args(args).output().unwrap();
+            assert!(output.status.success(), "xdotool {args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        }
+        #[track_caller]
+        fn wait_for(description: &str, done: impl Fn() -> bool) {
+            let context = gtk4::glib::MainContext::default();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < deadline, "{description}");
+                if !context.iteration(false) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+
+        adw::init().unwrap();
+        let app = adw::Application::builder()
+            .application_id("org.example.ForgePaletteOpening")
+            .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(None::<&gtk4::gio::Cancellable>).unwrap();
+        let window = adw::ApplicationWindow::builder()
+            .application(&app)
+            .default_width(390)
+            .default_height(690)
+            .build();
+        let owner = gtk4::Entry::new();
+        window.set_content(Some(&owner));
+        window.present();
+        wait_for("mapped owner", || owner.is_mapped() && owner.width() > 0);
+        owner.display().sync();
+        let pid = std::process::id().to_string();
+        let ids = input(&["search", "--onlyvisible", "--pid", &pid]);
+        input(&["windowfocus", "--sync", ids.lines().next().unwrap()]);
+        wait_for("active window", || window.is_active());
+
+        let entry = |name: &str, accept| Entry {
+            label: name.to_owned(),
+            sublabel: None,
+            right: None,
+            score: 0,
+            tier: 0,
+            accept,
+        };
+        let commands = || {
+            ["first", "second"]
+                .map(|name| entry(name, Accept::TypeCommand(name.to_owned())))
+                .to_vec()
+        };
+        let unavailable = vec![entry("Unavailable", Accept::Unavailable)];
+        for (edit, selection, replacement, entries) in [
+            ("Left", Some((2, 2)), "abzc", commands()),
+            ("ctrl+a", Some((0, 3)), "z", commands()),
+            ("shift+Left", Some((3, 2)), "abz", commands()),
+            ("End", None, "abcz", commands()),
+            ("End", None, "abcz", unavailable),
+            ("End", None, "abcz", Vec::new()),
+        ] {
+            let dialog = unified_palette_dialog(PaletteMode::All);
+            fit_palette_width(&dialog, window.width());
+            let filter = SearchEntry::new();
+            let text = filter.delegate().and_downcast::<gtk4::Text>().unwrap();
+            let list = ListBox::new();
+            render_rows(&list, &entries);
+            let original = list.row_at_index(0);
+            let scroll = ScrolledWindow::builder().child(&list).vexpand(true).build();
+            scroll.set_visible(!entries.is_empty());
+            let navigable = entries.iter().any(|entry| entry.accept.is_available());
+            let body = GBox::new(Orientation::Vertical, 0);
+            body.append(&filter);
+            body.append(&scroll);
+            let toolbar = adw::ToolbarView::new();
+            toolbar.add_top_bar(&adw::HeaderBar::new());
+            toolbar.set_content(Some(&body));
+            dialog.set_child(Some(&toolbar));
+            let refresh = list.clone();
+            dialog.add_controller(palette_controller(
+                |_, _| false,
+                &list,
+                &dialog,
+                Rc::new(RefCell::new(None)),
+                &filter,
+                Rc::new(move |_| render_rows(&refresh, &entries)),
+                Rc::new(|_| {}),
+            ));
+            present_palette(&dialog, &window, &filter);
+            // Queue the first edits before the main loop maps the sheet.
+            // Down rebuilds the rows and navigates without moving the caret.
+            input(&["key", "--delay", "0", "a", "b", "c", edit, "Down"]);
+            wait_for("mapped editor", || filter.is_mapped());
+            if let Some(expected) = selection {
+                wait_for("opening edit after navigation", || {
+                    text.has_focus() && list.selected_row().is_some_and(|row| row.index() == 1)
+                });
+                assert_eq!(text.text(), "abc");
+                assert_eq!((text.selection_bound(), text.position()), expected);
+            }
+            // For End, dispatch a real key as soon as the editor maps,
+            // without waiting for the sheet's next frame.
+            input(&["key", "z"]);
+            wait_for(replacement, || {
+                text.has_focus() && text.text() == replacement
+            });
+            assert!(original.is_none_or(|row| row.parent().is_none()));
+            if !navigable {
+                dialog.force_close();
+                wait_for("closed palette", || window.visible_dialog().is_none());
+                continue;
+            }
+            input(&["key", "Tab"]);
+            let result_focused = || {
+                gtk4::prelude::RootExt::focus(&window)
+                    .is_some_and(|widget| widget.is_ancestor(&list))
+            };
+            wait_for("Tab moves focus into the results", result_focused);
+            // Mapping the entry again must not replay the opening correction.
+            filter.set_visible(false);
+            filter.set_visible(true);
+            let frame = Rc::new(Cell::new(false));
+            let observed = frame.clone();
+            filter.add_tick_callback(move |_, _| {
+                observed.set(true);
+                gtk4::glib::ControlFlow::Break
+            });
+            wait_for("frame after explicit navigation", || frame.get());
+            assert!(result_focused());
+            dialog.force_close();
+            wait_for("closed palette", || window.visible_dialog().is_none());
+        }
+        window.close();
+    }
 
     #[test]
     #[ignore = "requires DISPLAY; run on its own GTK main thread"]
