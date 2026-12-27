@@ -746,6 +746,7 @@ impl QuickSelect {
             self.visible.extend(0..self.items.len());
             return;
         }
+        let mut original_tokens = query.split_whitespace();
         let lowercase;
         let query = if query.is_ascii() && !query.bytes().any(|b| b.is_ascii_uppercase()) {
             query
@@ -766,6 +767,7 @@ impl QuickSelect {
         let mut lines = Vec::new();
         let mut columns = Vec::new();
         let mut rest = query.trim_start();
+        let mut since_host = rest;
         while let Some(first) = rest.chars().next() {
             if matches!(first, '"' | '“' | '「' | '『') {
                 let Some((phrase, after)) = quoted_term(rest) else {
@@ -789,7 +791,18 @@ impl QuickSelect {
                 continue;
             };
             if matches!(field, "host" | "主机") {
-                let Some(group) = HostGroup::parse(list, exclude) else {
+                // Validate the original host before Unicode folding can turn
+                // a non-ASCII label (e.g. K) into an ASCII one. Folding can
+                // change byte offsets, but preserves token boundaries.
+                let skipped = since_host[..since_host.len() - input.len()]
+                    .split_whitespace()
+                    .count();
+                since_host = rest;
+                let group = original_tokens
+                    .nth(skipped)
+                    .and_then(|token| token.split_once([':', '：']))
+                    .and_then(|(_, value)| HostGroup::parse(value, exclude));
+                let Some(group) = group else {
                     self.error = Some(FilterError::Host);
                     return;
                 };
@@ -1643,6 +1656,7 @@ mod tests {
             "[127.0.0.1]",
             "user?foo",
             "user#foo",
+            "K.example.org",
             &"a".repeat(64),
         ] {
             for prefix in ["host:", "-主机：", "type:path -host:ok.test,"] {
@@ -1659,6 +1673,9 @@ mod tests {
         picker.filter("host:example.org");
         assert_eq!(picker.copy_row(0).as_deref(), Some("https://example.org/"));
         assert_eq!(picker.copy_row(1), None);
+        // Multi-word terms can change length during case conversion.
+        picker.filter("“İ test” 主机：Example.ORG dir:\"two words\" -host:K.example.org");
+        assert_eq!(picker.filter_error(), Some("Invalid host"));
     }
 
     #[test]
