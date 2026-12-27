@@ -239,6 +239,7 @@ tests=(
     block_view::tests::a_real_vte_focus_report_reaches_the_program_but_is_not_typing
     block_view::tests::a_finished_codex_session_keeps_its_history_in_the_card_and_block_data
     block_view::codex_ide_ui::find::navigation::tests::question_navigation_preserves_the_reader_across_streams_and_history
+    block_view::codex_ide_ui::find::navigation::tests::repeated_hits_follow_wrapped_code_streaming_and_explicit_location
     block_view::codex_ide_ui::find::tests::streaming_paths_preserve_history_widgets_selection_and_search
     block_view::codex_ide_ui::find::tests::loaded_messages_track_streams_without_changing_manual_folds_or_drafts
     block_view::codex_ide_ui::files::tests::file_menu_filters_revalidates_and_acts_only_on_current_references
