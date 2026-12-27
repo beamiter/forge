@@ -1042,13 +1042,36 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
         };
+        let wait_for = |what: &str, ready: &dyn Fn() -> bool| {
+            let main = gtk::glib::MainContext::default();
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while !ready() {
+                assert!(Instant::now() < deadline, "{mode:?}: waiting for {what}");
+                if !main.iteration(false) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        };
         settle();
         view.pty.write_test_slave(b"\x1b]133;A\x07$ \x1b]133;B\x07");
         settle();
         view.pty.write_test_slave("echo needle needle\r\n\x1b]133;C;cmdline_url=echo%20needle%20needle\x07progress-before-rewrite\r\x1b[2K\x1b]8;;https://example.test/completed\x07\x1b[1;31mdocument-body\x1b[0m\x1b]8;;\x07\r\nrow two e\u{301} 👩‍💻\r\nrow three\r\nrow four\r\nrow five\r\n\x1b[38;2;33;77;121mfindbody marker\x1b[0m\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07".as_bytes());
-        settle();
+        // This command deliberately has no cmdline_url. A real shell would
+        // let the next prompt settle before the user types. Wait for that
+        // anchor and the actual rendered range before sending the bare C.
+        wait_for("the second prompt anchor", &|| {
+            view.finished_blocks.borrow().len() == 1
+                && view.command_prompt_status() == super::super::CommandPromptStatus::Ready
+        });
         view.pty.write_test_slave(b"echo link");
-        settle();
+        wait_for("the visible echo link command", &|| {
+            view.prompt_anchor_ready.get()
+                && view
+                    .verified_submission
+                    .surface
+                    .visible_editor_text(view.current_prompt_anchor())
+                    .is_some_and(|text| matches!(text.trim(), "echo link" | "$ echo link"))
+        });
         view.pty.write_test_slave(b"\r\n\x1b]133;C\x07https://example.test/mixed-output\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
         settle();
         view.pty.write_test_slave(b"echo color\r\n\x1b]133;C;cmdline_url=echo%20color\x07\x1b[5mblinking text\x1b[0m\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
