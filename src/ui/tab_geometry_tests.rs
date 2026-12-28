@@ -20,6 +20,28 @@ fn pump_until(mut ready: impl FnMut() -> bool) {
     }
 }
 
+// The first paint applies the allocation. The top strip's reveal hook
+// then runs across two ticks. Observe the actual frames even when a large
+// font takes longer to render than the usual frame interval.
+fn after_paint(window: &gtk::Window) {
+    use std::{cell::Cell, rc::Rc};
+
+    let painted = Rc::new(Cell::new(0));
+    let observed = painted.clone();
+    let clock = window.frame_clock().expect("mapped native frame clock");
+    let handler = clock.connect_after_paint(move |_| observed.set(observed.get() + 1));
+    let observed = painted.clone();
+    let tick = window.add_tick_callback(move |widget, _| {
+        widget.queue_draw();
+        gtk::glib::ControlFlow::Continue
+    });
+    window.queue_allocate();
+    window.queue_draw();
+    pump_until(|| observed.get() >= 3);
+    tick.remove();
+    clock.disconnect(handler);
+}
+
 fn settle() {
     let context = gtk::glib::MainContext::default();
     let until = std::time::Instant::now() + std::time::Duration::from_millis(70);
@@ -388,7 +410,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
                             // Wait for the requested allocation before measuring the
                             // viewport or asking it to reveal a different tab.
                             pump_until(|| window.is_mapped() && window.width() == requested);
-                            settle();
+                            after_paint(&window);
                             let image = measure(&tabs[0].2);
                             let requisition = (image.0, image.1, image.3, image.4);
                             if let Some(expected) = icon_requisition {
@@ -456,7 +478,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
                                 "overflow must expose horizontal scroll range"
                             );
                             super::tab_strip::sync_strip_buttons_active(&strip, (count - 1) as u32);
-                            settle();
+                            after_paint(&window);
                             if count > 1 {
                                 assert!(
                                     adjustment.value() > adjustment.lower(),
@@ -470,12 +492,12 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
                             assert_tab_revealed(&tabs[count - 1].0, &scroll);
                             println!("TAB_GEOMETRY_OVERFLOW count={count} value={} upper={} page={} last={bounds:?}", adjustment.value(), adjustment.upper(), adjustment.page_size());
                             super::tab_strip::sync_strip_buttons_active(&strip, 0);
-                            settle();
+                            after_paint(&window);
                             assert_tab_revealed(&tabs[0].0, &scroll);
                         }
                         // Exercise hidden/remapped rows and placement transfer, without PTYs.
                         tabs[count - 1].0.set_visible(false);
-                        settle();
+                        after_paint(&window);
                         tabs[count - 1].0.set_visible(true);
                         scroll.set_child(None::<&gtk::Widget>);
                         strip.set_orientation(gtk::Orientation::Vertical);
@@ -496,7 +518,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
                         }
                         sidebar.set_child(Some(&strip));
                         sidebar.set_visible(true);
-                        settle();
+                        after_paint(&window);
                         sidebar.set_child(None::<&gtk::Widget>);
                         sidebar.set_visible(false);
                         strip.set_orientation(gtk::Orientation::Horizontal);
@@ -517,10 +539,10 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
                         }
                         scroll.set_child(Some(&strip));
                         last_strip = Some(strip.clone());
-                        settle();
+                        after_paint(&window);
                         // Exercise authoritative selection, not a fixture-only toggle.
                         super::tab_strip::sync_strip_buttons_active(&strip, (count - 1) as u32);
-                        settle();
+                        after_paint(&window);
                         assert_tab_revealed(&tabs[count - 1].0, &scroll);
                         assert!(tabs[count - 1].0.is_active());
                         println!("TAB_GEOMETRY_REMAP font={description} count={count} scroll={:?} strip={:?}", measure(&scroll), measure(&strip));
@@ -533,7 +555,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
     println!("TAB_GEOMETRY_MATRIX_COMPLETE measurements={measurements}");
     let live_strip = last_strip.unwrap();
     super::tab_strip::sync_strip_buttons_active(&live_strip, 19);
-    settle();
+    after_paint(&window);
     let trailing = live_strip
         .last_child()
         .unwrap()
@@ -544,14 +566,14 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
     // A value-only user scroll must not be overridden by the geometry hook.
     let adjustment = scroll.hadjustment();
     adjustment.set_value(adjustment.lower());
-    settle();
+    after_paint(&window);
     assert_eq!(
         adjustment.value(),
         adjustment.lower(),
         "manual scrolling must remain in place"
     );
     super::tab_strip::sync_strip_buttons_active(&live_strip, 19);
-    settle();
+    after_paint(&window);
     for (description, scale, expected_px) in [
         ("60px", 1.0, 60.0),
         ("60px", 1.8, 108.0),
@@ -564,7 +586,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
             description,
             scale,
         ));
-        settle();
+        after_paint(&window);
         // Find the title after the decorative connection dot in the retained strip.
         let button = live_strip
             .first_child()
@@ -607,7 +629,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
             child = widget.next_sibling();
             widget.set_width_request(width);
         }
-        settle();
+        after_paint(&window);
         let active = live_strip
             .last_child()
             .unwrap()
@@ -623,7 +645,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
     for width in [1200, 360] {
         window.set_default_size(width, 900);
         pump_until(|| window.width() == width);
-        settle();
+        after_paint(&window);
         assert_eq!(window.width(), width);
         let active = live_strip
             .last_child()
@@ -648,26 +670,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
 #[test]
 #[ignore = "requires an isolated GTK display; optional FORGE_INSPECTOR_LONG_LABEL_EVIDENCE directory"]
 fn inspector_extreme_labels_keep_one_line_and_reachable_full_tooltips() {
-    use std::cell::Cell;
     use std::path::PathBuf;
-    use std::rc::Rc;
-
-    fn after_paint(window: &gtk::Window) {
-        let painted = Rc::new(Cell::new(0));
-        let observed = painted.clone();
-        let clock = window.frame_clock().expect("mapped native frame clock");
-        let handler = clock.connect_after_paint(move |_| observed.set(observed.get() + 1));
-        let observed = painted.clone();
-        let tick = window.add_tick_callback(move |widget, _| {
-            widget.queue_draw();
-            gtk::glib::ControlFlow::Continue
-        });
-        window.queue_allocate();
-        window.queue_draw();
-        pump_until(|| observed.get() >= 3);
-        tick.remove();
-        clock.disconnect(handler);
-    }
 
     fn find(root: &gtk::Widget, class: &str) -> gtk::Widget {
         fn search(root: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
