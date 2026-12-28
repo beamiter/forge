@@ -247,7 +247,12 @@ impl UiState {
             None => None,
         };
         if let Some(source) = source {
-            crate::quick_select_dialog::present(&self.window, &owner, source);
+            crate::quick_select_dialog::present(
+                &self.window,
+                &owner,
+                source,
+                self.keybinding_map.clone(),
+            );
         } else {
             self.toast_overlay
                 .add_toast(adw::Toast::new("Quick Select needs an attached terminal."));

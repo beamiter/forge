@@ -1013,6 +1013,16 @@ impl QuickSelect {
         (!paths.is_empty()).then(|| paths.join("\n"))
     }
 
+    /// The visible marked batch uses the same paths as Copy paths. Each
+    /// path becomes one POSIX word; option separators belong to the caller.
+    pub fn copy_args(&self) -> Option<String> {
+        let args: Vec<String> = self
+            .distinct_paths()
+            .map(jterm_core::process::shell_single_quote)
+            .collect();
+        (!args.is_empty()).then(|| args.join(" "))
+    }
+
     /// Count all three menu actions in one pass over the source locations.
     pub fn path_counts(&self) -> (usize, usize, usize) {
         let mut paths = 0;
@@ -1102,6 +1112,52 @@ fn kind_bit(label: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_args_preserves_the_visible_marked_path_batch_as_posix_words() {
+        let mut picker = QuickSelect::new();
+        let paths = [
+            "./my project/a.rs",
+            "./O'Brien.rs",
+            "./$(printf injected).rs",
+            "./back`tick`.rs",
+            r"C:\My Files\main.rs",
+        ];
+        for (i, path) in paths.iter().enumerate() {
+            picker.scan(&format!("“{path}:{}”", i + 1));
+        }
+        picker.scan("“./my project/a.rs:99” https://example.org/x.rs");
+        let originals = picker.copy_all();
+        let expected="'./my project/a.rs' './O'\"'\"'Brien.rs' './$(printf injected).rs' './back`tick`.rs' 'C:\\My Files\\main.rs'";
+        assert_eq!(picker.copy_args().as_deref(), Some(expected));
+        assert_eq!(picker.copy_all(), originals);
+        assert_eq!(
+            picker.copy_paths().as_deref(),
+            Some(paths.join("\n").as_str())
+        );
+        let id = picker
+            .results()
+            .find(|(_, item)| item.value.contains("O'Brien"))
+            .unwrap()
+            .0;
+        picker.set_marked(id, true);
+        assert_eq!(picker.copy_args().as_deref(), Some("'./O'\"'\"'Brien.rs'"));
+        picker.filter("line:1");
+        assert_eq!(
+            picker.copy_args(),
+            None,
+            "hidden marks must not fall back to unmarked matches"
+        );
+        picker.filter("");
+        assert_eq!(picker.copy_args().as_deref(), Some("'./O'\"'\"'Brien.rs'"));
+        picker.clear_marks();
+        assert_eq!(picker.copy_args().as_deref(), Some(expected));
+        for query in ["type:url", "line:0", "path:"] {
+            picker.filter(query);
+            assert_eq!(picker.copy_args(), None, "{query}");
+        }
+        assert_eq!(QuickSelect::unavailable().copy_args(), None);
+    }
 
     #[test]
     fn trace_locations_are_copied_with_their_original_paths() {
