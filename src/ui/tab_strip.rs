@@ -755,6 +755,9 @@ impl UiState {
         if let Some(name) = candidate {
             if let Some(page) = notebook_page_named(&self.notebook, name.as_str()) {
                 if let Some(index) = self.notebook.page_num(&page) {
+                    // Focus moves to a live PTY while Enter may still be held.
+                    // Consume its repeats until the user releases that key.
+                    crate::enter_ownership::claim_pressed();
                     self.activate_terminal_tab(index);
                     self.focus_terminal_in_page(&page);
                 }

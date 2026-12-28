@@ -4,6 +4,22 @@ use gtk::prelude::*;
 use gtk::{Label, ScrolledWindow, ToggleButton};
 use gtk4 as gtk;
 
+fn pump_until(mut ready: impl FnMut() -> bool) {
+    use std::time::{Duration, Instant};
+
+    let context = gtk::glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !ready() {
+        assert!(Instant::now() < deadline, "native frame barrier timed out");
+        for _ in 0..128 {
+            if !context.iteration(false) {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn settle() {
     let context = gtk::glib::MainContext::default();
     let until = std::time::Instant::now() + std::time::Duration::from_millis(70);
@@ -368,6 +384,10 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
                         scroll.set_child(Some(&strip));
                         for (size_index, requested) in [1200, 360].into_iter().enumerate() {
                             window.set_default_size(requested, 900);
+                            // A resize can arrive after the first paint under load.
+                            // Wait for the requested allocation before measuring the
+                            // viewport or asking it to reveal a different tab.
+                            pump_until(|| window.is_mapped() && window.width() == requested);
                             settle();
                             let image = measure(&tabs[0].2);
                             let requisition = (image.0, image.1, image.3, image.4);
@@ -602,6 +622,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
     }
     for width in [1200, 360] {
         window.set_default_size(width, 900);
+        pump_until(|| window.width() == width);
         settle();
         assert_eq!(window.width(), width);
         let active = live_strip
@@ -630,21 +651,6 @@ fn inspector_extreme_labels_keep_one_line_and_reachable_full_tooltips() {
     use std::cell::Cell;
     use std::path::PathBuf;
     use std::rc::Rc;
-    use std::time::{Duration, Instant};
-
-    fn pump_until(mut ready: impl FnMut() -> bool) {
-        let context = gtk::glib::MainContext::default();
-        let deadline = Instant::now() + Duration::from_secs(8);
-        while !ready() {
-            assert!(Instant::now() < deadline, "native frame barrier timed out");
-            for _ in 0..128 {
-                if !context.iteration(false) {
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
 
     fn after_paint(window: &gtk::Window) {
         let painted = Rc::new(Cell::new(0));

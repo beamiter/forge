@@ -786,6 +786,27 @@ def run_compact_tab_filter(binary, root):
                  not first_named(pid, 'Filter tabs') and first_named(pid, 'Shared terminal screen', focused))
         xdotool('key', '--clearmodifiers', 'r')
         wait_for('only post-drawer input reaches the PTY', lambda: receipt.read_bytes() == b'r')
+        # A unique result transfers focus to the terminal before Enter is
+        # released. Repeats must not submit input to the newly focused PTY.
+        expected = b'r'
+        for key, letter in [('Return', 'x'), ('KP_Enter', 'y')]:
+            xdotool('key', '--clearmodifiers', 'ctrl+shift+l')
+            wait_for('reopen the tab filter', entry)
+            xdotool('key', '--clearmodifiers', 'ctrl+a')
+            type_query('is:current')
+            wait_for('the filter matches the current tab',
+                     lambda: entry() and accessible_text(entry()) == 'is:current')
+            xdotool('keydown', key)
+            try:
+                wait_for('activation focuses the terminal while Enter is held',
+                         lambda: first_named(pid, 'Shared terminal screen', focused))
+                time.sleep(1.3)
+            finally:
+                xdotool('keyup', key)
+            assert receipt.read_bytes() == expected, (key, receipt.read_bytes())
+            xdotool('key', '--clearmodifiers', '--delay', '75', letter, key)
+            expected += letter.encode() + b'\r'
+            wait_for('a fresh Enter reaches the PTY', lambda: receipt.read_bytes() == expected)
     print('Forge native compact tab filtering opens the drawer and returns focus to the original PTY.')
 
 
