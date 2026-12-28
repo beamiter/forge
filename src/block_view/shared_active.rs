@@ -221,16 +221,9 @@ impl Pty for Transport {
     }
 }
 
-fn active_theme(config: &Config, mode: &TerminalMode, scale: f64) -> jterm_gtk_view::Theme {
-    if mode.is_unified() {
-        SharedPane::shell_theme(config, scale)
-    } else {
-        SharedPane::theme(config, scale)
-    }
-}
-
-fn unified_shell_paper(config: &Config, mode: &TerminalMode) -> Option<gtk4::gdk::RGBA> {
-    (mode.is_unified() && config.workspace_wallpaper)
+fn active_shell_paper(config: &Config) -> Option<gtk4::gdk::RGBA> {
+    config
+        .workspace_wallpaper
         .then(|| crate::block_view::WallpaperLayer::shell_background(config.background, true))
 }
 
@@ -258,15 +251,16 @@ impl SharedActiveTerminal {
             TerminalProfile::Embedded,
             links.admit,
         )?;
-        let theme = active_theme(config, mode, config.default_font_scale);
-        let shell_paper = Rc::new(Cell::new(unified_shell_paper(config, mode)));
+        // The live grid must use the same paper in Block, Chat and Unified.
+        let theme = SharedPane::shell_theme(config, config.default_font_scale);
+        let shell_paper = Rc::new(Cell::new(active_shell_paper(config)));
         let (widget, terminal) = EmbeddedTerminal::attach(
             runtime.handle(),
             theme.clone(),
             |message, _| message.to_owned(),
             links,
         )?;
-        if mode.is_unified() {
+        {
             // The view already paints the translucent shell paper; repeating it
             // on every default cell tag dims the workspace wallpaper twice.
             let paper = Rc::clone(&shell_paper);
@@ -644,9 +638,8 @@ impl SharedActiveTerminal {
     }
 
     pub(super) fn update_theme(&self, config: &Config, scale: f64) {
-        self.shell_paper
-            .set(unified_shell_paper(config, &self.mode));
-        let theme = active_theme(config, &self.mode, scale);
+        self.shell_paper.set(active_shell_paper(config));
+        let theme = SharedPane::shell_theme(config, scale);
         self.fullscreen_fit.set(None);
         self.space_layout.set_font_description(Some(&theme.font));
         self.terminal.pane().set_theme(theme);
@@ -804,6 +797,29 @@ impl SubmissionSurface for SharedActiveTerminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alternate_screen_paper_uses_the_workspace_opacity_in_every_mode() {
+        let mut config = Config::safe_defaults();
+        config.workspace_wallpaper = true;
+        for mode in [
+            TerminalMode::Block,
+            TerminalMode::Chat,
+            TerminalMode::Unified,
+        ] {
+            config.terminal_mode = mode;
+            let theme = SharedPane::shell_theme(&config, config.default_font_scale);
+            assert_eq!(Some(theme.background), active_shell_paper(&config));
+            assert_eq!(theme.background.alpha(), 0.72);
+            assert_eq!(theme.background.red(), config.background.red());
+            assert_eq!(theme.background.green(), config.background.green());
+            assert_eq!(theme.background.blue(), config.background.blue());
+        }
+        config.workspace_wallpaper = false;
+        assert!(active_shell_paper(&config).is_none());
+        let theme = SharedPane::shell_theme(&config, config.default_font_scale);
+        assert_eq!(theme.background, config.background);
+    }
 
     #[test]
     fn ordered_clipboard_uses_live_framing_and_validates_discarded_lines() {

@@ -16343,7 +16343,7 @@ impl TermView {
         if density_changed {
             self.apply_block_density(config.block_compact);
         }
-        if wallpaper_changed && self.unified_navigation.is_some() {
+        if wallpaper_changed {
             #[cfg(forge_shared_terminal)]
             if let Some(terminal) = self.active.borrow().shared_active().cloned() {
                 terminal.update_theme(config, config.default_font_scale);
@@ -17752,6 +17752,15 @@ impl TermView {
                 .push(Box::new(move |_| onboarding.human_input_observed()));
         }
         let alt_screen_callbacks: AltScreenCallbacks = Rc::new(RefCell::new(vec![]));
+        #[cfg(forge_shared_terminal)]
+        if shared_active.is_some() {
+            let onboarding = block_onboarding.clone();
+            alt_screen_callbacks
+                .borrow_mut()
+                .push(Box::new(move |transition| {
+                    onboarding.set_workspace_alternate(transition == AltScreenTransition::Entered);
+                }));
+        }
         #[cfg(all(forge_shared_terminal, target_os = "linux"))]
         if let Some(terminal) = &shared_active {
             let surface = Rc::downgrade(terminal);

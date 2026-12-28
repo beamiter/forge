@@ -89,6 +89,7 @@
 .workspace-wallpaper .block-scroll,
 .workspace-wallpaper .block-scroll > viewport,
 .workspace-wallpaper .block-list,
+window.forge-window.reference-shell .developer-block-canvas .workspace-wallpaper .block-active,
 .workspace-wallpaper .block-active,
 .workspace-wallpaper .developer-command-output { background: transparent; }
 .workspace-wallpaper .developer-card-body { background: alpha(@PAPER@, 0.32); }
