@@ -17,6 +17,15 @@ pub(crate) struct MatchedLine {
     fingerprint: Option<u64>,
 }
 
+/// All three slices come from the same retained field. Only the selected
+/// line has been checked for unsafe characters and complete boundaries.
+struct CheckedMatch<'a> {
+    before: &'a str,
+    line: &'a str,
+    after: &'a str,
+    missing: (bool, bool),
+}
+
 impl MatchedLine {
     fn fingerprint(line: &str) -> u64 {
         use std::hash::{DefaultHasher, Hasher};
@@ -64,13 +73,21 @@ impl MatchedLine {
         record: BackendRecordRef<'a>,
         hit: &CrossBlockHit,
     ) -> Result<&'a str, &'static str> {
+        self.checked_match(record, hit).map(|checked| checked.line)
+    }
+
+    fn checked_match<'a>(
+        &self,
+        record: BackendRecordRef<'a>,
+        hit: &CrossBlockHit,
+    ) -> Result<CheckedMatch<'a>, &'static str> {
         if record.id() != hit.block_id {
             return Err(MATCH_CHANGED);
         }
         if self.bytes.len() > MATCH_COPY_LIMIT {
             return Err("Line is too long to copy (maximum 64 KiB).");
         }
-        let surface = if hit.is_output {
+        let (surface, missing) = if hit.is_output {
             let surface = record.output().ok_or(MATCH_CHANGED)?;
             let (head_lost, tail_lost) = missing_output_edges(record);
             if head_lost && self.bytes.start == 0 {
@@ -79,7 +96,7 @@ impl MatchedLine {
             if tail_lost && self.bytes.end == surface.len() {
                 return Err("The end of this output line may be missing.");
             }
-            surface
+            (surface, (head_lost, tail_lost))
         } else {
             let truncated = match record {
                 BackendRecordRef::Block(block) => block.command_truncated,
@@ -90,7 +107,7 @@ impl MatchedLine {
             if truncated {
                 return Err("The command was truncated.");
             }
-            record.command()
+            (record.command(), (false, false))
         };
         let line = surface.get(self.bytes.clone()).ok_or(MATCH_CHANGED)?;
         let after = &surface[self.bytes.end..];
@@ -109,7 +126,12 @@ impl MatchedLine {
         if unsafe_line(line) {
             return Err("Cannot copy a line containing unsafe control characters.");
         }
-        Ok(line)
+        Ok(CheckedMatch {
+            before: &surface[..self.bytes.start],
+            line,
+            after,
+            missing,
+        })
     }
 }
 
@@ -180,63 +202,74 @@ fn unsafe_line(line: &str) -> bool {
 /// includes enough slack for CRLF delimiters. Even if the window cuts a
 /// very long neighboring line, the byte budget below rejects it in full.
 fn excerpt(
-    surface: &str,
-    bytes: std::ops::Range<usize>,
+    checked: CheckedMatch<'_>,
     selected_line: usize,
     is_output: bool,
-    (head_lost, tail_lost): (bool, bool),
 ) -> Result<MatchContext, &'static str> {
     const WINDOW: usize = MATCH_COPY_LIMIT + 2 * CONTEXT_RADIUS + 1;
-    let left = surface.floor_char_boundary(bytes.start.saturating_sub(WINDOW));
-    let after = &surface[bytes.end..];
+    let CheckedMatch {
+        before,
+        line,
+        after,
+        missing: (head_lost, tail_lost),
+    } = checked;
+    let left = before.floor_char_boundary(before.len().saturating_sub(WINDOW));
     let after = after
         .strip_prefix("\r\n")
         .or_else(|| after.strip_prefix('\n'))
         .unwrap_or(after);
-    let mut before = Vec::with_capacity(CONTEXT_RADIUS);
+    // Fill outwards from the match, without allocating or reversing a list.
+    let mut lines = [""; 2 * CONTEXT_RADIUS + 1];
+    lines[CONTEXT_RADIUS] = line;
+    let mut start = CONTEXT_RADIUS;
+    let mut end = CONTEXT_RADIUS + 1;
     let mut omitted_edges = false;
-    for line in surface[left..bytes.start]
+    for (index, line) in before[left..]
         .lines()
         .rev()
         .take(CONTEXT_RADIUS)
+        .enumerate()
     {
-        if head_lost && selected_line == before.len() + 2 {
+        if head_lost && selected_line == index + 2 {
             omitted_edges = true;
             break;
         }
-        before.push(line);
+        start -= 1;
+        lines[start] = line;
     }
     let first_line = selected_line
-        .checked_sub(before.len())
+        .checked_sub(CONTEXT_RADIUS - start)
         .filter(|n| *n > 0)
         .ok_or(MATCH_CHANGED)?;
-    before.reverse();
-    let mut lines = before;
-    lines.push(&surface[bytes]);
     for line in after[..after.ceil_char_boundary(WINDOW)]
         .lines()
         .take(CONTEXT_RADIUS)
     {
         // A trailing LF proves even the last retained line was complete.
-        if tail_lost && line.as_bytes().as_ptr_range().end == surface.as_bytes().as_ptr_range().end
-        {
+        if tail_lost && line.as_bytes().as_ptr_range().end == after.as_bytes().as_ptr_range().end {
             omitted_edges = true;
             break;
         }
-        lines.push(line);
+        lines[end] = line;
+        end += 1;
     }
-    let bytes = lines.iter().map(|line| line.len()).sum::<usize>() + lines.len() - 1;
+    let shown = &lines[start..end];
+    let bytes = shown.iter().map(|line| line.len()).sum::<usize>() + shown.len() - 1;
     if bytes > MATCH_COPY_LIMIT {
         return Err(CONTEXT_TOO_LARGE);
     }
-    if lines.iter().any(|line| unsafe_line(line)) {
+    if lines[start..CONTEXT_RADIUS]
+        .iter()
+        .chain(&lines[CONTEXT_RADIUS + 1..end])
+        .any(|line| unsafe_line(line))
+    {
         return Err(CONTEXT_UNSAFE);
     }
     Ok(MatchContext {
-        text: lines.join("\n"),
+        text: shown.join("\n"),
         first_line,
         selected_line,
-        last_line: first_line + lines.len() - 1,
+        last_line: first_line + shown.len() - 1,
         is_output,
         omitted_edges,
     })
@@ -251,22 +284,8 @@ pub(super) fn match_context(
         .as_ref()
         .ok_or("Type a query to review a match.")?;
     let record = records.get(location.record_index).ok_or(MATCH_CHANGED)?;
-    location.resolve(record, hit)?;
-    let (surface, missing) = if hit.is_output {
-        (
-            record.output().ok_or(MATCH_CHANGED)?,
-            missing_output_edges(record),
-        )
-    } else {
-        (record.command(), (false, false))
-    };
-    excerpt(
-        surface,
-        location.bytes.clone(),
-        hit.line_no,
-        hit.is_output,
-        missing,
-    )
+    let checked = location.checked_match(record, hit)?;
+    excerpt(checked, hit.line_no, hit.is_output)
 }
 
 #[cfg(test)]
@@ -277,7 +296,14 @@ mod tests {
         let start = text.find("needle").unwrap();
         let end = start + text[start..].lines().next().unwrap().len();
         let line = text[..start].lines().count() + 1;
-        excerpt(text, start..end, line, true, missing)
+        let checked = CheckedMatch {
+            before: &text[..start],
+            line: &text[start..end],
+            after: &text[end..],
+            missing,
+        };
+        assert!(!unsafe_line(checked.line));
+        excerpt(checked, line, true)
     }
 
     #[test]
@@ -309,6 +335,30 @@ mod tests {
         let complete = context("before\nneedle\nafter\n", (false, true)).unwrap();
         assert_eq!(complete.text, "before\nneedle\nafter");
         assert!(!complete.omitted_edges);
+    }
+
+    #[test]
+    fn context_checks_every_visible_neighbor_but_skips_omitted_rows() {
+        for index in [0, 1, 3, 4] {
+            let mut lines = ["first", "", "needle", "fourth", "last"];
+            lines[index] = "unsafe\u{202e}";
+            let text = lines.join("\r\n");
+            assert_eq!(context(&text, (false, false)), Err(CONTEXT_UNSAFE));
+        }
+        for (text, missing) in [
+            ("\x1b\n\nneedle\r\nafter\n\x1b", (true, true)),
+            ("\x1b\n\n\nneedle\nafter\n\n\x1b", (false, false)),
+        ] {
+            let review = context(text, missing).unwrap();
+            assert_eq!(review.omitted_edges, missing.0);
+            if missing.0 {
+                assert_eq!(review.text, "\nneedle\nafter");
+                assert_eq!((review.first_line, review.last_line), (2, 4));
+            } else {
+                assert_eq!(review.text, "\n\nneedle\nafter\n");
+                assert_eq!((review.first_line, review.last_line), (2, 6));
+            }
+        }
     }
 
     #[test]
