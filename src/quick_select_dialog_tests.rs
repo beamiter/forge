@@ -236,6 +236,39 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 })
         });
     };
+    // Wait for the actual layout and reveal callbacks, then compare the
+    // selected row to the number of uniform rows that fit in this window.
+    assert_visible(0);
+    let frame = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = frame.clone();
+    list.add_tick_callback(move |_, _| {
+        count.set(count.get() + 1);
+        if count.get() == 3 {
+            gtk::glib::ControlFlow::Break
+        } else {
+            gtk::glib::ControlFlow::Continue
+        }
+    });
+    wait_for("three layout ticks", || frame.get() >= 3);
+    let first = list.row_at_index(0).unwrap();
+    let row_height = first.compute_bounds(list).unwrap().height() as f64;
+    let page = scroll.vadjustment().page_size();
+    press(Key::KP_Page_Down, ModifierType::empty());
+    let paged = list.selected_row().unwrap().index();
+    assert!(paged > 0);
+    if page > row_height * 2. {
+        assert!((paged as f64 * row_height - (page - row_height)).abs() <= row_height * 2.);
+    }
+    press(Key::Home, ModifierType::CONTROL_MASK);
+    assert_visible(0);
+    press(Key::n, ModifierType::CONTROL_MASK);
+    assert_visible(1);
+    press(Key::p, ModifierType::CONTROL_MASK);
+    assert_visible(0);
+    query.set_text("has:line");
+    press(Key::f, ModifierType::CONTROL_MASK);
+    assert_eq!(query.selection_bounds(), Some((0, 8)));
+    query.set_text("");
     // A narrower filter can still explain zero matches in a limited snapshot.
     query.set_text("no-such-match");
     let empty = widgets
@@ -300,7 +333,10 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(clear.is_visible());
     assert_eq!(all.label().as_deref(), Some("Copy marked"));
     assert!(status.text().contains("1/1 marked · Limited snapshot"));
-    press(Key::Page_Down, ModifierType::empty());
+    // Fixed row identities below exercise copy/mark behavior independently of paging.
+    for _ in 0..8 {
+        press(Key::Down, ModifierType::empty());
+    }
     assert_visible(48);
     // A repeated F3 after releasing Shift must not switch into review.
     gesture(
@@ -339,7 +375,10 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(owns_keyboard(&window));
     // Review bypasses a valid filter without erasing its selection or
     // caret. A second F3 restores the same grid row and hidden-only batch.
-    press(Key::Page_Down, ModifierType::empty());
+    // Fixed row identities below exercise copy/mark behavior independently of paging.
+    for _ in 0..8 {
+        press(Key::Down, ModifierType::empty());
+    }
     query.select_region(2, 6);
     press(Key::F3, ModifierType::empty());
     assert_eq!(query.text(), "source:grid");
@@ -370,7 +409,10 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     });
     query.set_text("exampl");
     assert_visible(0);
-    press(Key::Page_Down, ModifierType::empty());
+    // Fixed row identities below exercise copy/mark behavior independently of paging.
+    for _ in 0..8 {
+        press(Key::Down, ModifierType::empty());
+    }
     assert_visible(8);
     query.insert_text("e", &mut 6);
     assert_visible(0);
@@ -616,7 +658,10 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         })
     });
     query.set_text("source:history");
-    press(Key::Page_Down, ModifierType::empty());
+    // Fixed row identities below exercise copy/mark behavior independently of paging.
+    for _ in 0..8 {
+        press(Key::Down, ModifierType::empty());
+    }
     assert_visible(48);
     let keyboard = widgets
         .iter()
@@ -843,7 +888,10 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::Escape, ModifierType::empty());
     back_from_marks();
     assert_eq!(all.label().as_deref(), Some("Copy all"));
-    press(Key::Page_Down, ModifierType::empty());
+    // Fixed row identities below exercise copy/mark behavior independently of paging.
+    for _ in 0..8 {
+        press(Key::Down, ModifierType::empty());
+    }
     assert_eq!(reloads.get(), 1);
     assert_visible(48);
     assert!(status.tooltip_text().is_none());
@@ -890,7 +938,16 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 .visible_dialog()
                 .is_some_and(|dialog| dialog.is_mapped())
         });
-        if let Some(name) = action {
+        if action == Some("Copy directories") {
+            let mut controls = Vec::new();
+            descendants(window.visible_dialog().unwrap().upcast_ref(), &mut controls);
+            let entry = controls
+                .iter()
+                .find_map(|w| w.downcast_ref::<gtk::Entry>())
+                .unwrap();
+            entry.set_text(filter);
+            press(Key::d, ModifierType::ALT_MASK);
+        } else if let Some(name) = action {
             let mut controls = Vec::new();
             descendants(window.visible_dialog().unwrap().upcast_ref(), &mut controls);
             let menu = controls

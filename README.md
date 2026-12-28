@@ -673,6 +673,8 @@ Static 模式只限制动画，仍支持用户明确开启的文字提醒。
 
 ### 快速提取与复制
 
+Quick Select 中按 `Alt+D` 复制当前筛选中的文件父目录，同一目录只出现一次。有标记时只复制当前筛选内已标记项的父目录。`Page Up` / `Page Down` 按窗口中实际分配的行高度翻页，`Ctrl+Home` / `Ctrl+End` 跳到首尾，`Ctrl+P` / `Ctrl+N` 移动上一项或下一项。输入法候选期间这些操作不会复制内容。
+
 按 `Ctrl+Shift+Space` 打开 **Quick Select**，也可按 `Ctrl+Shift+P`，搜索 `Quick Select` 后按 `Enter`。
 按 `Ctrl+F1` 或点键盘图标查看快捷键，按 `Page Down` 向下翻页，按 `Esc` 回到筛选框。
 按 `F1` 或点击标题栏的 **＋** 打开筛选示例。选择一项会在查询末尾追加条件，
@@ -799,6 +801,10 @@ Rust 文件位置，同时排除覆盖第 15 行的结果。行号须为正整�
 带空格的目录，例如 `目录：“My Project/src”`。用 `-dir:target` 排除构建目录。
 `dir:` 条件不能以斜杠开头，也不能包含空目录段、`*` 或 `?`。
 
+Quick Select 内按 `Ctrl+F` 可回到筛选框并选中当前查询。命令面板和 Quick Select 会根据当前列表的可见高度和实际换行位置处理 `Page Up`、`Page Down`。窗口或字号变化后，下一次布局会重新计算翻页距离。
+
+在 Quick Select 中用 `has:line` 查找带有效行号的位置，`has:column` 进一步要求列号，`has:parent` 只保留有明确父目录的文件路径。可用 `tree:src has:line -has:column` 提取源码树中只有行号的记录，也可写成 `目录树：src 有：行号 -有：列号`。网址的端口不算行号，查询词本身可用双引号包住进行字面匹配。
+
 用 `parent:src` 只看直接位于 `src` 的文件，`tree:src` 则包含其子目录。
 用 `tree:src -parent:src` 只看子目录。两种条件都匹配完整父路径，
 会区分 `src`、`./src` 和 `/src`，也可写作 `父目录：src` 和 `目录树：src`。
@@ -863,7 +869,7 @@ AI provider、model、endpoint 和 API key 均可在 Settings 的 **AI & Agent**
 
 每条命令只检查最新记录，当前窗格优先。历史模式最多搜索 2,000 条命令，每页最多显示 100 条。
 有多页结果时，点击页脚计数两侧的箭头，或按 `Alt+PgDn`、`Alt+PgUp` 翻页。
-单按 `PgDn` 或 `PgUp` 在本页内移动 8 行。修改查询会回到第一页。
+单按 `PgDn` 或 `PgUp` 在本页内按可见高度翻页。修改查询会回到第一页。
 即使预览被截短，仍检索完整保留命令，按 `Enter` 仅回填原文。[更多筛选示例](docs/USER_GUIDE.md#6-统一命令面板历史与-workflow)
 
 命令面板使用模糊匹配；输入 `>` 只看动作、`@` 只看当前窗格和 JSONL 命令历史、`:` 只看 workflow、`?` 提交自然语言命令请求。历史和 workflow 只写入当前编辑行；`?` 请求会绑定当前 Block pane，在块流中显示可 Stop/Retry/Regenerate 的审阅卡，并携带可见的 selected Block 不可信上下文。它与命令纠正、Shell Agent proposal 共用可编辑、复制、动态风险提示的审阅逻辑，主操作只会 **Insert for review**，不会执行。所有审阅式插入都拒绝 CR、LF、Tab、NUL 和终端控制字符，避免多行条目越过“不提交”边界。`Ctrl+Alt+G` 或顶部栏的 **Agent** 开关会打开绑定当前 Block pane 的 Shell Agent；若打开时已选中 finished Block，它会作为可见、可移除的不可信上下文附加。Agent 显示目标、provider/model、shell、回合进度、activity 与实时 prompt readiness，可单独 Stop/Retry 当前模型请求，并可切换持久化的 typo-like 命令纠正。严格 JSON proposal 可复制、编辑、Reject、**Insert only** 或逐条 **Approve & Run**；Insert only 只回填普通 shell 编辑行并在 Agent 上下文记录“未执行”，危险命令执行仍需第二次确认。完成块的退出码和截断输出随后回灌到下一轮；`done` 后可用 **Follow up** 保留上下文追问，回合耗尽后可用 **New task** 在同一 pane 重置 Agent transcript 与预算。

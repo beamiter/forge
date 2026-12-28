@@ -21,6 +21,7 @@ use super::UiState;
 use crate::block_view::TermView;
 use crate::find_input::FindInput;
 use crate::keybindings::{Action, KeybindingMap};
+use crate::list_paging::ListMove;
 use crate::palette::{Accept, Entry, HistoryEntry, HistoryMatches, PaletteMode, Query};
 
 const MAX_PALETTE_QUERY_CHARS: i32 = 16 * 1024;
@@ -1707,7 +1708,7 @@ pub(super) fn palette_controller(
             };
             if let Some(reason) = page {
                 // A prefix can switch into or out of History before the
-                // delayed search signal. Other modes keep the eight-row step.
+                // delayed search signal. Other modes navigate the rendered page.
                 let query = filter.text();
                 if Query::parse(&query, initial_mode).mode == PaletteMode::History {
                     refresh(&query, reason);
@@ -1720,31 +1721,40 @@ pub(super) fn palette_controller(
                 ModifierType::SHIFT_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK,
             );
         let step_delta = match key {
-            Key::Down | Key::KP_Down => Some(1),
-            Key::Up | Key::KP_Up => Some(-1),
-            Key::Page_Down | Key::KP_Page_Down => Some(8),
-            Key::Page_Up | Key::KP_Page_Up => Some(-8),
-            Key::n | Key::N if ctrl_only => Some(1),
-            Key::p | Key::P if ctrl_only => Some(-1),
-            Key::Home | Key::KP_Home if ctrl_only => Some(i32::MIN),
-            Key::End | Key::KP_End if ctrl_only => Some(i32::MAX),
+            Key::Down | Key::KP_Down => Some(ListMove::Down),
+            Key::Up | Key::KP_Up => Some(ListMove::Up),
+            Key::Page_Down | Key::KP_Page_Down => Some(ListMove::PageDown),
+            Key::Page_Up | Key::KP_Page_Up => Some(ListMove::PageUp),
+            Key::n | Key::N if ctrl_only => Some(ListMove::Down),
+            Key::p | Key::P if ctrl_only => Some(ListMove::Up),
+            Key::Home | Key::KP_Home if ctrl_only => Some(ListMove::First),
+            Key::End | Key::KP_End if ctrl_only => Some(ListMove::Last),
             _ => None,
         };
         if let Some(delta) = step_delta {
             // Match the displayed text before moving. The delayed signal
             // skips this same query, so it cannot reset the new selection.
             refresh(&filter.text(), PaletteRefresh::Query);
-            let mut count = 0i32;
-            while list.row_at_index(count).is_some() {
-                count += 1;
-            }
-            if count > 0 {
-                let current = list.selected_row().map(|row| row.index()).unwrap_or(0);
-                let next = current.saturating_add(delta).clamp(0, count - 1);
-                if let Some(row) = list.row_at_index(next) {
-                    list.select_row(Some(&row));
-                    reveal_dialog_selection(&list, &row);
-                }
+            let Some(last) = list.last_child().and_downcast::<gtk4::ListBoxRow>() else {
+                return true.into();
+            };
+            let current = list.selected_row().map(|row| row.index()).unwrap_or(0);
+            let next = delta.target(
+                (last.index() + 1) as usize,
+                current as usize,
+                || {
+                    list.ancestor(ScrolledWindow::static_type())
+                        .and_downcast::<ScrolledWindow>()
+                        .map_or(0., |scroll| scroll.vadjustment().page_size())
+                },
+                |i| {
+                    let r = list.row_at_index(i as i32)?.compute_bounds(&list)?;
+                    Some((f64::from(r.y()), f64::from(r.height())))
+                },
+            );
+            if let Some(row) = list.row_at_index(next as i32) {
+                list.select_row(Some(&row));
+                reveal_dialog_selection(&list, &row);
             }
             return true.into();
         }

@@ -11,6 +11,8 @@ use std::{
 #[path = "quick_select_filters.rs"]
 mod filters;
 
+use crate::list_paging::ListMove;
+
 #[path = "quick_select_shortcuts.rs"]
 mod shortcuts;
 
@@ -900,13 +902,17 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
         &compact,
         &[
             ("↑ / ↓", "Navigate"),
-            ("Page ↑ / ↓", "Move eight rows"),
+            ("Page ↑ / ↓", "Move by visible page"),
+            ("Ctrl+P / N", "Previous / next row"),
+            ("Ctrl+Home / End", "First / last row"),
+            ("Ctrl+F", "Edit filter"),
             ("Enter", "Copy selected"),
             ("Alt+1–9", "Copy by number"),
             ("Ctrl+Enter", "Copy marks or matches"),
             ("Shift+Enter", "Copy as JSON"),
             ("Ctrl+Shift+Enter", "Copy paths"),
             ("Alt+N", "Copy file names"),
+            ("Alt+D", "Copy directories"),
             ("F1", "Filter examples"),
             ("Insert", "Toggle mark"),
             ("F2", "Mark matches"),
@@ -1060,11 +1066,12 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
     };
     let copy_paths = copy_files(QuickSelect::copy_paths);
     let copy_names = copy_files(QuickSelect::copy_file_names);
+    let copy_directories = copy_files(QuickSelect::copy_directories);
     filters::install_mark_menu(
         &query,
         &results,
         copy_paths.clone(),
-        copy_files(QuickSelect::copy_directories),
+        copy_directories.clone(),
         copy_names.clone(),
     );
     list.connect_row_activated({
@@ -1227,6 +1234,14 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
                 return true.into();
             }
         }
+        if matches!(key, Key::f | Key::F) && mods == ModifierType::CONTROL_MASK {
+            if let Some(entry) = weak_query.upgrade() {
+                if !find_input.resume_preedit() && entry.grab_focus_without_selecting() {
+                    entry.select_region(0, -1);
+                }
+            }
+            return true.into();
+        }
         if key == Key::F2 {
             let update: fn(&mut QuickSelect) -> RowMask = if mods.is_empty() {
                 QuickSelect::mark_matches
@@ -1274,6 +1289,9 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             }
         } else if key == Key::Escape {
             close_picker(&dialog, &key_closing);
+        } else if mods == ModifierType::ALT_MASK && matches!(key, Key::d | Key::D) {
+            crate::enter_ownership::claim_shortcut(code);
+            copy_directories();
         } else if mods == ModifierType::ALT_MASK && matches!(key, Key::n | Key::N) {
             crate::enter_ownership::claim_shortcut(code);
             copy_names();
@@ -1302,11 +1320,15 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
             let text = snapshot.borrow().copy_all();
             finish(text);
         } else {
-            let delta = match key {
-                Key::Down => 1,
-                Key::Up => -1,
-                Key::Page_Down => 8,
-                Key::Page_Up => -8,
+            let navigation = match key {
+                Key::Down | Key::KP_Down if mods.is_empty() => ListMove::Down,
+                Key::Up | Key::KP_Up if mods.is_empty() => ListMove::Up,
+                Key::n | Key::N if mods == ModifierType::CONTROL_MASK => ListMove::Down,
+                Key::p | Key::P if mods == ModifierType::CONTROL_MASK => ListMove::Up,
+                Key::Page_Down | Key::KP_Page_Down if mods.is_empty() => ListMove::PageDown,
+                Key::Page_Up | Key::KP_Page_Up if mods.is_empty() => ListMove::PageUp,
+                Key::Home | Key::KP_Home if mods == ModifierType::CONTROL_MASK => ListMove::First,
+                Key::End | Key::KP_End if mods == ModifierType::CONTROL_MASK => ListMove::Last,
                 _ => return false.into(),
             };
             let snapshot = snapshot.borrow();
@@ -1315,9 +1337,22 @@ pub(crate) fn present(window: &adw::ApplicationWindow, owner: &gtk::Widget, sour
                 .results()
                 .position(|(id, _)| Some(id) == current)
                 .unwrap_or(0);
-            let next = pos
-                .saturating_add_signed(delta)
-                .min(snapshot.len().saturating_sub(1));
+            let next = navigation.target(
+                snapshot.len(),
+                pos,
+                || {
+                    if results.reveal_ticks.get() == 0 {
+                        results.scroll.vadjustment().page_size()
+                    } else {
+                        0.
+                    }
+                },
+                |i| {
+                    let (id, _) = snapshot.results().nth(i)?;
+                    let r = list.row_at_index(id as i32)?.compute_bounds(&list)?;
+                    Some((f64::from(r.y()), f64::from(r.height())))
+                },
+            );
             if let Some((id, _)) = snapshot.results().nth(next) {
                 if let Some(row) = list.row_at_index(id as i32) {
                     list.select_row(Some(&row));

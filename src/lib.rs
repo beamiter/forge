@@ -78,6 +78,7 @@ pub mod identity {
 }
 pub mod keybindings;
 mod launch_path;
+mod list_paging;
 pub mod logging;
 pub mod notebook;
 mod palette;

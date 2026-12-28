@@ -197,7 +197,7 @@ pub(super) fn install_mark_menu(
     });
     let paths = choice("Copy paths", "Control+Shift+Enter");
     on_choice(&paths, &popup, query, &results.input, move |_| copy_paths());
-    let directories = choice("Copy directories", "");
+    let directories = choice("Copy directories", "Alt+D");
     on_choice(&directories, &popup, query, &results.input, move |_| {
         copy_directories()
     });

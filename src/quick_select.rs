@@ -68,6 +68,7 @@ enum FilterError {
     Filename,
     Directory,
     DirectoryPath,
+    Property,
     Line,
     Column,
 }
@@ -501,6 +502,7 @@ impl QuickSelect {
         let mut names = Vec::new();
         let mut directories = Vec::new();
         let mut scopes = Vec::new();
+        let mut presence = directory_scope::Presence::default();
         let mut lines = Vec::new();
         let mut columns = Vec::new();
         let mut rest = query.trim_start();
@@ -531,6 +533,13 @@ impl QuickSelect {
                 words.push(token);
                 continue;
             };
+            if matches!(field, "has" | "有") {
+                if !presence.add(list, exclude) {
+                    self.error = Some(FilterError::Property);
+                    return;
+                }
+                continue;
+            }
             if directory_scope::is_scope(field) {
                 let Some(scope) = directory_scope::Scope::parse(
                     field,
@@ -675,6 +684,7 @@ impl QuickSelect {
         directories.dedup();
         let inspect_file = !extensions.is_empty()
             || !names.is_empty()
+            || presence.needs_position()
             || !lines.is_empty()
             || !columns.is_empty()
             || !directories.is_empty();
@@ -710,7 +720,10 @@ impl QuickSelect {
                 // The search key starts with the ASCII category and a space.
                 // Quoted terms match only text that would reach the clipboard.
                 let value = &item.search[item.kind.len() + 1..];
-                if !item.parent_key.accepts(&scopes, item.kind, value) {
+                if !item
+                    .parent_key
+                    .accepts(&scopes, &presence, item.kind, value)
+                {
                     return None;
                 }
                 if inspect_file {
@@ -718,7 +731,8 @@ impl QuickSelect {
                         .file
                         .get_or_insert_with(|| file_parts(item.kind, value));
                     let leaf = &value[file.name.clone()];
-                    if !matches_endpoints(file.span, &lines, &columns)
+                    if !presence.matches_position(file.span)
+                        || !matches_endpoints(file.span, &lines, &columns)
                         || !extensions.iter().all(|group| group.matches(leaf))
                         || !WildcardPattern::accepts(&names, leaf)
                     {
@@ -912,6 +926,7 @@ impl QuickSelect {
             FilterError::Column => Some("Invalid column"),
             FilterError::Directory => Some("Invalid directory"),
             FilterError::DirectoryPath => Some("Invalid directory path"),
+            FilterError::Property => Some("Invalid property"),
             FilterError::Filename => Some("Invalid filename"),
             FilterError::Type => Some("Invalid type"),
             FilterError::Source => Some("Invalid source"),
@@ -934,6 +949,7 @@ impl QuickSelect {
             FilterError::Line => Some("Try line:7,12-20 or -行号：8-10"),
             FilterError::Column => Some("Try col:3,8-12 or -列号：2"),
             FilterError::Directory => Some("Try dir:src/ui or -目录：“生成 文件”"),
+            FilterError::Property => Some("Try has:line, has:column or -has:parent"),
             FilterError::DirectoryPath => Some("Try parent:src or tree:./src -tree:./src/build"),
             FilterError::Filename => {
                 Some("Try name:main.rs or -文件名：*.test.* · Only * is a wildcard")
