@@ -807,6 +807,11 @@ impl UiState {
                 };
                 self.open_cli_tab(action, Some(pane));
             }
+            Accept::Action(Action::CopyCurrentDirectory) => {
+                self.copy_current_directory_for(
+                    target.as_ref().and_then(|target| target.upgrade()),
+                );
+            }
             Accept::Action(action) => self.execute_action(action),
             Accept::Unavailable => {}
             accept => {

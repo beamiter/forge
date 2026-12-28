@@ -358,6 +358,8 @@ pub(crate) struct UiState {
     /// Ctrl+Alt+=/- presses update one toast in place instead of queueing a
     /// separate toast per step.
     pub(crate) opacity_toast: Rc<RefCell<Option<adw::Toast>>>,
+    /// Keep only the latest wallpaper or directory-copy confirmation.
+    pub(crate) workspace_toast: Rc<RefCell<Option<adw::Toast>>>,
     pub(crate) notebook: Notebook,
     pub(crate) workspace_stack: Stack,
     pub(crate) session_sidebar: agent_sessions::Sidebar,

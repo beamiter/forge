@@ -1,5 +1,7 @@
 //! Quick Select works on a frozen, local snapshot. No query or candidate is
 //! a command, an OSC 8 target, a path to resolve, or a request to a provider.
+#[path = "../vendor/quick_select_scope.rs"]
+mod directory_scope;
 pub(crate) use jterm_core::quick_select::MAX_BYTES;
 use jterm_core::quick_select::{
     copy_path, path_components, unique_lines, PathComponents, WildcardPattern,
@@ -31,6 +33,7 @@ pub(crate) struct Item {
     pub kind: &'static str,
     pub value: Arc<str>,
     search: String,
+    parent_key: directory_scope::ParentKey,
     origin: Origin,
     // Filename offsets and source lines are derived together on the first
     // file filter and reused across edits to the same frozen snapshot.
@@ -271,19 +274,6 @@ struct FileParts {
     name: std::ops::Range<usize>,
     span: Option<SourceSpan>,
     directory: Option<String>,
-    parent: Option<Box<str>>,
-}
-
-impl FileParts {
-    // Filename filters also ignore certain malformed suffixes. Only a
-    // validated location authorizes stripping one for path operations.
-    fn path<'a>(&self, value: &'a str) -> &'a str {
-        if self.span.is_some() {
-            &value[..self.name.end]
-        } else {
-            value
-        }
-    }
 }
 
 fn file_parts(kind: &str, value: &str) -> FileParts {
@@ -303,74 +293,6 @@ fn directory_pattern(pattern: &str) -> Option<String> {
         return None;
     }
     Some(format!("/{}/", pattern.replace('\\', "/")))
-}
-
-// Unlike dir:, these compare the complete parent from Copy directories.
-// Keep roots distinct and leave literal "." and ".." components untouched.
-fn directory_path(pattern: &str) -> Option<String> {
-    let mut path = pattern.replace('\\', "/");
-    if path == "/" || matches!(path.as_bytes(), [b'a'..=b'z', b':', b'/']) {
-        return Some(path);
-    }
-    if path.ends_with('/') {
-        path.pop();
-    }
-    let components = if let Some(unc) = path.strip_prefix("//") {
-        let (host, _) = unc.split_once('/')?;
-        if matches!(host, "." | "..") || host.contains([':', ' ']) {
-            return None;
-        }
-        unc
-    } else {
-        path.strip_prefix('/').unwrap_or(&path)
-    };
-    if path.contains(['*', '?'])
-        || components.split('/').any(str::is_empty)
-        || matches!(path.as_bytes(), [b'a'..=b'z', b':', ..] if !path[2..].starts_with('/'))
-    {
-        return None;
-    }
-    Some(path)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum DirectoryScope {
-    Segment,
-    Parent,
-    Tree,
-}
-
-impl DirectoryScope {
-    fn matches(self, key: &str, file: &mut FileParts, kind: &str, value: &str) -> bool {
-        if self == Self::Segment {
-            return file
-                .directory
-                .get_or_insert_with(|| directory_key(kind, &value[..file.name.start]))
-                .contains(key);
-        }
-        if kind != "Path" {
-            return false;
-        }
-        let path = file.path(value);
-        let parent: &str = file.parent.get_or_insert_with(|| {
-            path_components(path)
-                .and_then(|parts| parts.parent)
-                .unwrap_or_default()
-                .replace('\\', "/")
-                .into_boxed_str()
-        });
-        if self == Self::Parent {
-            return parent == key;
-        }
-        // A tree rooted at "/" excludes UNC paths. Drive roots already
-        // include the separator, other prefixes must end at a component.
-        if key == "/" {
-            return parent.starts_with('/') && !parent.starts_with("//");
-        }
-        parent
-            .strip_prefix(key)
-            .is_some_and(|tail| tail.is_empty() || key.ends_with('/') || tail.starts_with('/'))
-    }
 }
 
 // The parent slice stops before the filename. Strip network authorities
@@ -495,6 +417,7 @@ impl QuickSelect {
             let Candidate { kind, value } = candidate;
             *visible |= 1 << items.len();
             items.push(Item {
+                parent_key: directory_scope::ParentKey::default(),
                 kind,
                 origin,
                 search,
@@ -577,6 +500,7 @@ impl QuickSelect {
         let mut extensions = Vec::new();
         let mut names = Vec::new();
         let mut directories = Vec::new();
+        let mut scopes = Vec::new();
         let mut lines = Vec::new();
         let mut columns = Vec::new();
         let mut rest = query.trim_start();
@@ -607,6 +531,20 @@ impl QuickSelect {
                 words.push(token);
                 continue;
             };
+            if directory_scope::is_scope(field) {
+                let Some(scope) = directory_scope::Scope::parse(
+                    field,
+                    list,
+                    &input[token.len() - list.len()..],
+                    &mut rest,
+                    exclude,
+                ) else {
+                    self.error = Some(FilterError::DirectoryPath);
+                    return;
+                };
+                scopes.push(scope);
+                continue;
+            }
             if matches!(field, "scheme" | "协议") {
                 let Some(narrower) = schemes.intersect(list, exclude) else {
                     self.error = Some(FilterError::Scheme);
@@ -642,17 +580,12 @@ impl QuickSelect {
                 ports.push(group);
                 continue;
             }
-            let directory = match field {
-                "dir" | "目录" => Some(DirectoryScope::Segment),
-                "parent" | "父目录" => Some(DirectoryScope::Parent),
-                "tree" | "目录树" => Some(DirectoryScope::Tree),
-                _ => None,
-            };
-            if directory.is_some() || matches!(field, "name" | "文件名") {
-                let error = match directory {
-                    Some(DirectoryScope::Segment) => FilterError::Directory,
-                    Some(_) => FilterError::DirectoryPath,
-                    None => FilterError::Filename,
+            let directory = matches!(field, "dir" | "目录");
+            if directory || matches!(field, "name" | "文件名") {
+                let error = if directory {
+                    FilterError::Directory
+                } else {
+                    FilterError::Filename
                 };
                 let pattern = if list.starts_with(['"', '“', '「', '『']) {
                     let Some((pattern, tail)) = quoted_term(&input[token.len() - list.len()..])
@@ -672,16 +605,12 @@ impl QuickSelect {
                     self.error = Some(error);
                     return;
                 }
-                if let Some(scope) = directory {
-                    let key = match scope {
-                        DirectoryScope::Segment => directory_pattern(pattern),
-                        DirectoryScope::Parent | DirectoryScope::Tree => directory_path(pattern),
-                    };
-                    let Some(key) = key else {
+                if directory {
+                    let Some(key) = directory_pattern(pattern) else {
                         self.error = Some(error);
                         return;
                     };
-                    directories.push((scope, key, exclude));
+                    directories.push((key, exclude));
                 } else if pattern.contains(['/', '\\', '?']) {
                     self.error = Some(error);
                     return;
@@ -740,6 +669,8 @@ impl QuickSelect {
         words.dedup();
         phrases.sort_unstable();
         phrases.dedup();
+        scopes.sort_unstable();
+        scopes.dedup();
         directories.sort_unstable();
         directories.dedup();
         let inspect_file = !extensions.is_empty()
@@ -779,6 +710,9 @@ impl QuickSelect {
                 // The search key starts with the ASCII category and a space.
                 // Quoted terms match only text that would reach the clipboard.
                 let value = &item.search[item.kind.len() + 1..];
+                if !item.parent_key.accepts(&scopes, item.kind, value) {
+                    return None;
+                }
                 if inspect_file {
                     let file = item
                         .file
@@ -790,10 +724,16 @@ impl QuickSelect {
                     {
                         return None;
                     }
-                    if directories.iter().any(|(scope, key, exclude)| {
-                        scope.matches(key, file, item.kind, value) == *exclude
-                    }) {
-                        return None;
+                    if !directories.is_empty() {
+                        let key = file.directory.get_or_insert_with(|| {
+                            directory_key(item.kind, &value[..file.name.start])
+                        });
+                        if directories
+                            .iter()
+                            .any(|(pattern, exclude)| key.contains(pattern) == *exclude)
+                        {
+                            return None;
+                        }
                     }
                 }
                 (words.iter().all(|word| item.search.contains(*word))

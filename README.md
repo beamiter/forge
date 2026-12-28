@@ -41,6 +41,10 @@ Block、Chat、Unified 和 Shell 默认沿用淡化的壁纸，保留终端配�
 
 Shell、Block、Unified 和 Chat 使用同一套终端配色。双击可选取路径和行号、网址、命令参数或中文词段。按住第二次点击向两侧拖动，可以整词扩展或缩回选区。普通文件预览会等待双击判定，避免选词时打开侧栏。Ctrl 点击仍可直接操作。
 
+命令面板还提供 **Copy current directory**（复制当前目录）、**Toggle workspace wallpaper**（切换壁纸）、**Next wallpaper**（下一张壁纸）和 **Previous wallpaper**（上一张壁纸）。复制使用打开面板时的原窗格，确认时再次核对当前窗格和隐私状态；远程窗格只复制它报告的目录。目录不可用时会提示原因。壁纸动作在关闭欢迎页后也能使用，上一张、下一张会自动打开工作区背景并保存选择。
+
+这四项动作默认不占快捷键。可在 `[keybindings]` 中配置 `copy_current_directory`、`toggle_workspace_wallpaper`、`next_wallpaper`、`previous_wallpaper`。
+
 ## Agent Workspace
 
 在托管的 CLI 会话中按 `Ctrl+]` 可分离当前视图，让进程继续运行。在同一台机器、同一用户

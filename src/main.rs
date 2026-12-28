@@ -1613,6 +1613,7 @@ pub fn run() -> glib::ExitCode {
             quit_draining: Rc::new(Cell::new(false)),
             toast_overlay: toast_overlay.clone(),
             opacity_toast: Rc::new(RefCell::new(None)),
+            workspace_toast: Rc::new(RefCell::new(None)),
             notebook: notebook.clone(),
             workspace_stack: workspace_stack.clone(),
             session_sidebar,

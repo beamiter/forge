@@ -51,7 +51,10 @@ impl crate::keybindings::Action {
         self.new_tab_mode().is_none()
             && !matches!(
                 self,
-                Self::OpenCodexCli
+                Self::ToggleWorkspaceWallpaper
+                    | Self::NextWallpaper
+                    | Self::PreviousWallpaper
+                    | Self::OpenCodexCli
                     | Self::OpenAgyCli
                     | Self::ResumeCodexCli
                     | Self::ResumeAgyCli

@@ -157,17 +157,28 @@ impl UiState {
     /// presses update the toast in place rather than queueing one per step.
     fn show_opacity_toast(&self) {
         let message = format!("Opacity: {:.0}%", self.window_opacity.get() * 100.0);
-        if let Some(toast) = self.opacity_toast.borrow().as_ref() {
-            toast.set_title(&message);
+        self.show_live_toast(&self.opacity_toast, &message);
+    }
+
+    fn show_live_toast(&self, slot: &Rc<RefCell<Option<adw::Toast>>>, message: &str) {
+        let current = slot.borrow().clone();
+        if let Some(toast) = current {
+            toast.set_title(message);
+            // Re-adding the same visible toast restarts its timeout.
+            self.toast_overlay.add_toast(toast);
             return;
         }
-        let toast = adw::Toast::new(&message);
+        let toast = adw::Toast::new("");
+        toast.set_use_markup(false);
+        toast.set_title(message);
         toast.set_timeout(2);
-        let slot = Rc::clone(&self.opacity_toast);
+        let weak = Rc::downgrade(slot);
         toast.connect_dismissed(move |_| {
-            slot.borrow_mut().take();
+            if let Some(slot) = weak.upgrade() {
+                slot.borrow_mut().take();
+            }
         });
-        *self.opacity_toast.borrow_mut() = Some(toast.clone());
+        *slot.borrow_mut() = Some(toast.clone());
         self.toast_overlay.add_toast(toast);
     }
 
@@ -241,6 +252,71 @@ impl UiState {
             self.toast_overlay
                 .add_toast(adw::Toast::new("Quick Select needs an attached terminal."));
         }
+    }
+
+    pub(super) fn copy_current_directory_for(&self, target: Option<gtk4::Widget>) {
+        let directory = target
+            .filter(|target| {
+                target.is_mapped()
+                    && self.terminal_workspace_visible()
+                    && self
+                        .current_pane_leaf()
+                        .is_some_and(|leaf| leaf.root_widget() == *target)
+            })
+            .and_then(|_| super::reference_shell::session_directory(self))
+            .filter(|directory| {
+                directory.len() <= 16 * 1024
+                    && std::path::Path::new(directory).is_absolute()
+                    && jterm_core::execution_journal::is_valid_jsh_cwd(directory)
+            });
+        if let Some(directory) = directory {
+            self.window.clipboard().set_text(&directory);
+            self.show_live_toast(&self.workspace_toast, "Current directory copied.");
+        } else {
+            self.show_live_toast(
+                &self.workspace_toast,
+                "The original pane's directory is unavailable or private.",
+            );
+        }
+    }
+
+    fn change_workspace_wallpaper(&self, action: Action) {
+        if std::env::var_os("FORGE_SAFE_MODE").is_some() {
+            self.show_live_toast(
+                &self.workspace_toast,
+                "Wallpaper changes are unavailable in safe mode.",
+            );
+            return;
+        }
+        {
+            let mut config = self.config.borrow_mut();
+            match action {
+                Action::ToggleWorkspaceWallpaper => {
+                    config.workspace_wallpaper = !config.workspace_wallpaper
+                }
+                Action::NextWallpaper | Action::PreviousWallpaper => {
+                    config.welcome_theme =
+                        config
+                            .welcome_theme
+                            .offset(if action == Action::NextWallpaper {
+                                1
+                            } else {
+                                -1
+                            });
+                    config.workspace_wallpaper = true;
+                }
+                _ => return,
+            }
+        }
+        self.sync_block_configs();
+        self.persist_config();
+        let config = self.config.borrow();
+        let message = if config.workspace_wallpaper {
+            format!("Wallpaper: {}", config.welcome_theme.label())
+        } else {
+            "Workspace wallpaper hidden.".into()
+        };
+        self.show_live_toast(&self.workspace_toast, &message);
     }
 
     pub(crate) fn execute_action(&self, action: Action) {
@@ -462,6 +538,16 @@ impl UiState {
             Action::ToggleSidebar => {
                 log::debug!("Toggle sidebar");
                 self.toggle_sidebar();
+            }
+            Action::CopyCurrentDirectory => {
+                self.copy_current_directory_for(
+                    self.current_pane_leaf().map(|leaf| leaf.root_widget()),
+                );
+            }
+            Action::ToggleWorkspaceWallpaper
+            | Action::NextWallpaper
+            | Action::PreviousWallpaper => {
+                self.change_workspace_wallpaper(action);
             }
             Action::FilterTabs => {
                 log::debug!("Filter tabs");

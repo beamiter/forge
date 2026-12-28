@@ -1371,7 +1371,7 @@ pub(super) fn private_session(ui: &UiState) -> bool {
 
 /// A remote pane may only contribute its reported remote directory. Looking
 /// up the local SSH client's process directory would describe another host.
-fn session_directory(ui: &UiState) -> Option<String> {
+pub(super) fn session_directory(ui: &UiState) -> Option<String> {
     let leaf = ui.current_pane_leaf()?;
     context_directory(
         private_session(ui),
