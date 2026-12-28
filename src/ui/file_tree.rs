@@ -1518,13 +1518,40 @@ pub(crate) struct FileTreeModel {
     config: Rc<RefCell<crate::config::Config>>,
 }
 
-/// Live type-to-filter state: the current query, the path set staying visible
+/// Live type-to-filter state: the lowercase query, the path set staying visible
 /// (matches + ancestors) from the directories already loaded into the tree.
 #[derive(Default)]
 struct FilterState {
     query: String,
     visible: HashSet<PathBuf>,
     show_hidden: bool,
+}
+
+impl FilterState {
+    /// A query always narrows the unfiltered tree under the same dotfile
+    /// policy. Between active queries compare the actual path sets, including
+    /// ancestors. This also handles refreshes that both add and remove hits.
+    fn replace_results(
+        &mut self,
+        query: String,
+        visible: HashSet<PathBuf>,
+    ) -> Option<gtk4::FilterChange> {
+        use gtk4::FilterChange::{Different, LessStrict, MoreStrict};
+
+        let was_empty = self.query.is_empty();
+        self.query = query;
+        let change = match (was_empty, self.query.is_empty()) {
+            (true, false) => MoreStrict,
+            (false, true) => LessStrict,
+            // Keep the new query for the next scan even when no rows change.
+            _ if self.visible == visible => return None,
+            _ if visible.is_subset(&self.visible) => MoreStrict,
+            _ if visible.is_superset(&self.visible) => LessStrict,
+            _ => Different,
+        };
+        self.visible = visible;
+        Some(change)
+    }
 }
 
 fn file_name_is_hidden(name: &str) -> bool {
@@ -2282,7 +2309,8 @@ impl FileTreeModel {
     }
 
     /// Filter the loaded tree without changing its expansion or starting scans.
-    fn apply_filter(&self, query: String) {
+    fn apply_filter(&self, query: &str) {
+        let query = query.to_lowercase();
         let show_hidden = {
             let state = self.filter_state.borrow();
             if state.query == query {
@@ -2300,16 +2328,13 @@ impl FileTreeModel {
                 show_hidden,
             )
         };
-        let changed = {
-            let mut state = self.filter_state.borrow_mut();
-            let changed = state.query.is_empty() != query.is_empty() || state.visible != visible;
-            state.query = query;
-            state.visible = visible;
-            changed
-        };
+        let change = self
+            .filter_state
+            .borrow_mut()
+            .replace_results(query, visible);
         // Changing the GTK filter can call its predicate synchronously.
-        if changed {
-            self.filter.changed(gtk4::FilterChange::Different);
+        if let Some(change) = change {
+            self.filter.changed(change);
         }
     }
 
@@ -2332,7 +2357,11 @@ impl FileTreeModel {
                 &self.filter,
             );
         } else {
-            self.filter.changed(gtk4::FilterChange::Different);
+            self.filter.changed(if show_hidden {
+                gtk4::FilterChange::LessStrict
+            } else {
+                gtk4::FilterChange::MoreStrict
+            });
         }
     }
 }
@@ -2648,14 +2677,14 @@ fn scan_timing_is_slow(timing: ScanTiming, reconcile_elapsed: Duration) -> bool 
 fn collect_loaded_filter_paths(
     root_store: &gio::ListStore,
     child_stores: &HashMap<PathBuf, glib::WeakRef<gio::ListStore>>,
-    query: &str,
+    folded_query: &str,
     show_hidden: bool,
 ) -> HashSet<PathBuf> {
     let mut visible = HashSet::new();
     collect_store_matches(
         root_store,
         child_stores,
-        &query.to_lowercase(),
+        folded_query,
         show_hidden,
         &mut visible,
     );
@@ -2716,16 +2745,16 @@ fn reapply_filter_parts(
     }
     let visible =
         collect_loaded_filter_paths(root_store, &child_stores.borrow(), &query, show_hidden);
-    {
+    let change = {
         let mut state = filter_state.borrow_mut();
-        // Keep the current GTK predicate installed when it would accept
-        // exactly the same paths after a refresh.
-        if state.query != query || state.show_hidden != show_hidden || state.visible == visible {
+        if state.query != query || state.show_hidden != show_hidden {
             return;
         }
-        state.visible = visible;
+        state.replace_results(query, visible)
+    };
+    if let Some(change) = change {
+        filter.changed(change);
     }
-    filter.changed(gtk4::FilterChange::Different);
 }
 
 /// Which entries a context-menu action applies to, and whether the selection
@@ -4273,7 +4302,7 @@ impl UiState {
             }
         });
         self.file_tree_filter_entry.connect_changed(move |entry| {
-            model.apply_filter(entry.text().to_string());
+            model.apply_filter(&entry.text());
             if let Some(empty) = empty.upgrade() {
                 sync_empty(&empty, entry, &model.filter_model);
             }
@@ -8522,6 +8551,31 @@ mod tests {
     }
 
     #[test]
+    fn filter_changes_follow_visible_paths_including_ancestors() {
+        use gtk4::FilterChange::{Different, LessStrict, MoreStrict};
+
+        let mut state = FilterState::default();
+        let mut update = |query: &str, paths: &[&str]| {
+            state.replace_results(query.into(), paths.iter().map(PathBuf::from).collect())
+        };
+        assert_eq!(update("missing", &[]), Some(MoreStrict));
+        assert_eq!(update("file", &[]), None);
+        let first = ["/r/a", "/r/a/file"];
+        let both = ["/r/a", "/r/a/file", "/r/b", "/r/b/file"];
+        assert_eq!(update("file", &first), Some(LessStrict));
+        assert_eq!(update("file", &both), Some(LessStrict));
+        assert_eq!(update("file", &first), Some(MoreStrict));
+        // Neither the same number of hits nor fewer hits implies a subset.
+        assert_eq!(update("file", &both[2..]), Some(Different));
+        assert_eq!(update("file", &["/r/file"]), Some(Different));
+        assert_eq!(update("other", &[]), Some(MoreStrict));
+        assert_eq!(update("", &[]), Some(LessStrict));
+        assert_eq!(update("pending", &[]), Some(MoreStrict));
+        assert_eq!(update("pending.txt", &[]), None);
+        assert_eq!(state.query, "pending.txt");
+    }
+
+    #[test]
     fn filter_keeps_matches_and_ancestors_from_loaded_subtrees() {
         let stores: HashMap<_, _> = [
             (
@@ -8577,11 +8631,10 @@ mod tests {
             assert!(!visible.contains(Path::new(path)), "{path} must be hidden");
         }
 
-        // Case-insensitivity runs both ways.
-        let visible = collect_loaded_filter_paths(roots, &children, "MATCH.TXT", false);
+        let visible = collect_loaded_filter_paths(roots, &children, "match.txt", false);
         assert!(visible.contains(Path::new("/r/a/b/match.txt")));
 
-        let visible = collect_loaded_filter_paths(roots, &children, "éCRAN", false);
+        let visible = collect_loaded_filter_paths(roots, &children, "écran", false);
         assert!(visible.contains(Path::new("/r/c/Écran.txt")));
         assert!(visible.contains(Path::new("/r/c")));
 
@@ -8637,9 +8690,9 @@ mod tests {
             move |_, _| changes.set(changes.get() + 1)
         });
 
-        model.apply_filter("future".into());
+        model.apply_filter("future");
         assert_eq!(model.filter_model.n_items(), 0);
-        model.apply_filter("future-match".into());
+        model.apply_filter("future-match");
         assert_eq!(
             changes.get(),
             1,
@@ -8653,7 +8706,7 @@ mod tests {
         model.reapply_filter();
         assert_eq!(model.filter_model.n_items(), 1);
         assert_eq!(changes.get(), 2);
-        model.apply_filter("FUTURE-MATCH.TXT".into());
+        model.apply_filter("FUTURE-MATCH.TXT");
         assert_eq!(changes.get(), 2, "the same matching path stays visible");
 
         model.set_root_path(Path::new("/r"));
@@ -8690,13 +8743,13 @@ mod tests {
         model.reconcile_selection(&selected, None);
         assert_eq!(selection_changes.get(), 1, "keep an existing selection");
 
-        model.apply_filter(String::new());
+        model.apply_filter("");
         assert_eq!(model.filter_model.n_items(), 3);
         assert_eq!(changes.get(), 3);
 
         assert!(model.selection.select_all());
         let selected = model.selected_entries_snapshot();
-        model.apply_filter("match".into());
+        model.apply_filter("match");
         assert!(
             model.materialized_entries_are_current(&selected),
             "a filter does not invalidate hidden targets"
@@ -8725,6 +8778,40 @@ mod tests {
         assert_eq!(collapse, Some(0));
         assert_eq!(outside[0].path, Path::new("/r/match.txt"));
         assert_eq!(snapshot[0].path, Path::new("/r/future-match.txt"));
+
+        // Narrow, switch to a different hit, then widen across a Unicode
+        // match and a dotfile. Run each edit without pumping the main loop.
+        model.apply_filter("future");
+        assert_eq!(model.filter_model.n_items(), 1);
+        assert_eq!(model.row_entry(0).unwrap().1.path, snapshot[0].path);
+        model.apply_filter("other");
+        assert_eq!(
+            model.row_entry(0).unwrap().1.path,
+            Path::new("/r/other.txt")
+        );
+        append_entries(
+            &model.root_store,
+            vec![
+                filter_test_entry("/r/Écran.txt", false),
+                filter_test_entry("/r/.écran.txt", false),
+            ],
+        );
+        model.reapply_filter();
+        model.apply_filter("ÉCRAN");
+        assert_eq!(model.filter_model.n_items(), 1);
+        assert_eq!(
+            model.row_entry(0).unwrap().1.path,
+            Path::new("/r/Écran.txt")
+        );
+        let before = changes.get();
+        model.apply_filter("écran");
+        assert_eq!(changes.get(), before);
+        model.set_show_hidden(true);
+        assert_eq!(model.filter_model.n_items(), 2);
+        model.apply_filter("");
+        assert_eq!(model.filter_model.n_items(), 5);
+        model.set_show_hidden(false);
+        assert_eq!(model.filter_model.n_items(), 4);
     }
 
     #[test]
