@@ -222,6 +222,7 @@ tests=(
     ui::tabs::tests::failed_remote_launch_diagnostics_never_mark_the_attempt_connected
     ui::sidebar_tabs::tests::many_tab_switches_update_mirror_before_notebook_commits
     ui::dialogs::tests::cross_block_search_compact_rows_are_inside_horizontal_scroller
+    ui::dialogs::tests::cross_block_enter_focus_classifier_allows_query_and_row_but_not_nested_or_header_controls
     ui::dialogs::tests::cross_block_search_close_borrows_the_gtk_dialog_without_releasing_its_slot
     ui::panes::tests::equalize_without_allocation_leaves_the_tree_untouched
     block_view::blocks::tests::diag_short_ls_block_geometry
@@ -259,6 +260,8 @@ tests=(
     font::tests::a_real_vte_is_given_the_icon_family_behind_the_configured_one
     block_view::onboarding::tests::inline_notice_priority_handles_multiple_cards_reparenting_and_narrow_panes
     block_view::onboarding::tests::block_onboarding_overlay_is_non_measuring_and_non_targetable
+    block_view::onboarding::tests::working_wallpaper_is_below_the_shell_and_stops_when_hidden
+    block_view::onboarding::tests::welcome_keeps_the_prompt_live_and_respects_history_and_input
     block_view::tests::a_stranded_focus_mount_declines_only_what_the_focused_widget_owns
     block_view::blocks::tests::repeated_action_feedback_restores_the_original_affordance
     block_view::review::tests::closing_review_preserves_scrolled_history_and_invoking_control

@@ -260,6 +260,18 @@ impl SharedActiveTerminal {
             |message, _| message.to_owned(),
             links,
         )?;
+        // Block and Chat can move the live grid inside a card. Its margins
+        // need a palette backing that moves with the viewport, underneath
+        // the screen's own OSC 11 background.
+        if !mode.is_unified() {
+            if let Some(viewport) = terminal
+                .pane()
+                .screen()
+                .ancestor(gtk4::ScrolledWindow::static_type())
+            {
+                viewport.add_css_class("shared-grid-viewport");
+            }
+        }
         {
             // The view already paints the translucent shell paper; repeating it
             // on every default cell tag dims the workspace wallpaper twice.

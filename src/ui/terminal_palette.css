@@ -86,6 +86,9 @@
 /* Let the shared screen paint its own paper, including OSC 11 and resets.
    Only the surrounding canvas and completed records reveal the scene here. */
 .workspace-wallpaper { background: @PAPER@; }
+/* Match the shared screen's six-pixel text margins without reserving
+   any layout space or masking the wallpaper behind the cell grid. */
+.workspace-wallpaper .shared-grid-viewport { box-shadow: inset 0 0 0 6px @PAPER@; }
 .workspace-wallpaper .block-scroll,
 .workspace-wallpaper .block-scroll > viewport,
 .workspace-wallpaper .block-list,
