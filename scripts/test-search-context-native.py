@@ -131,7 +131,8 @@ def run(binary, root, mode):
             # explicit accessible label. Both must identify the active range.
             def review_count():
                 for count in (1, 2):
-                    if button(f'Review selection ({count})') or button(f'Review {count} selected blocks'):
+                    label = 'Review selected block' if count == 1 else 'Review 2 selected blocks'
+                    if button(f'Review selection ({count})') or button(label):
                         return count
                 return 0
 

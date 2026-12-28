@@ -3594,17 +3594,26 @@ fn sync_finished_block_selection(
         });
     let hint = finished_selection_hint(selected.len(), can_recall, active_command_is_rerunnable);
     for block in finished {
+        let widget = block.widget();
+        let is_selected = selected.contains(&block.id);
+        if widget.has_css_class("block-selected") != is_selected {
+            if is_selected {
+                widget.add_css_class("block-selected");
+            } else {
+                widget.remove_css_class("block-selected");
+            }
+        }
+
+        // Only the old and new active edges own a hint, a review button
+        // and persistent actions. Do not disturb focus or send accessibility
+        // updates to every other retained card on each arrow-key repeat.
+        let is_active = active == Some(block.id);
+        if !is_active && !widget.has_css_class("block-selection-active") {
+            continue;
+        }
         block
             .selection_feedback_generation
             .set(block.selection_feedback_generation.get().wrapping_add(1));
-        let is_selected = selected.contains(&block.id);
-        if is_selected {
-            block.widget().add_css_class("block-selected");
-        } else {
-            block.widget().remove_css_class("block-selected");
-        }
-
-        let is_active = active == Some(block.id);
         if is_active {
             *block.selection_hint_steady.borrow_mut() = hint.clone();
             block.selection_hint.set_text(&hint);
@@ -3617,21 +3626,25 @@ fn sync_finished_block_selection(
         }
         block.selection_hint.set_visible(is_active);
         block.review_selection.set_visible(is_active && is_selected);
-        block
-            .review_selection
-            .set_label(&format!("Review selection ({})", selected.len()));
-        block
-            .review_selection
-            .update_property(&[gtk4::accessible::Property::Label(&format!(
-                "Review {} selected blocks",
-                selected.len()
-            ))]);
+        if is_active && is_selected {
+            block
+                .review_selection
+                .set_label(&format!("Review selection ({})", selected.len()));
+            let label = if selected.len() == 1 {
+                "Review selected block".to_string()
+            } else {
+                format!("Review {} selected blocks", selected.len())
+            };
+            block
+                .review_selection
+                .update_property(&[gtk4::accessible::Property::Label(&label)]);
+        }
         if is_active {
-            block.widget().add_css_class("block-selection-active");
+            widget.add_css_class("block-selection-active");
             blocks::reveal_block_actions(&block.action_box, true);
         } else {
-            block.widget().remove_css_class("block-selection-active");
-            if !block.widget().has_css_class("block-hovered") {
+            widget.remove_css_class("block-selection-active");
+            if !widget.has_css_class("block-hovered") {
                 blocks::reveal_block_actions(&block.action_box, false);
             }
         }
@@ -26129,11 +26142,21 @@ mod tests {
         );
         let selected_id = view.finished_blocks.borrow().last().unwrap().id;
         view.selected_block_id.set(Some(selected_id));
-        super::sync_finished_block_selection(
-            &view.finished_blocks.borrow(),
-            &view.selected_block_ids,
-            &view.selected_block_id,
-        );
+        {
+            let cards = view.finished_blocks.borrow();
+            let inactive = &cards[0];
+            let generation = inactive.selection_feedback_generation.get();
+            let hidden_title = inactive.review_selection.label();
+            super::sync_finished_block_selection(
+                &cards,
+                &view.selected_block_ids,
+                &view.selected_block_id,
+            );
+            assert!(inactive.widget().has_css_class("block-selected"));
+            assert!(!inactive.widget().has_css_class("block-selection-active"));
+            assert_eq!(inactive.review_selection.label(), hidden_title);
+            assert_eq!(inactive.selection_feedback_generation.get(), generation);
+        }
         let shelf = view
             .finished_blocks
             .borrow()
