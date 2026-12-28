@@ -71,6 +71,7 @@ block_compact = false
 show_welcome_on_startup = true
 # 壁纸可选 "aura"、"winter"、"christmas"、"rain"、"aurora"、"sakura"、
 # "ocean"、"meteors" 或 "daylight"（随本机时间变化）。
+# Wallpaper choices: aura, winter, christmas, rain, aurora, sakura, ocean, meteors, daylight, dunes, fireflies, orbit.
 welcome_theme = "winter"
 # 把同一张壁纸淡化后用作 Block、Chat、Unified 和 Shell 的背景。
 workspace_wallpaper = true
