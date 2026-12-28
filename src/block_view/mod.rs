@@ -3883,45 +3883,13 @@ fn remove_finished_blocks_from_selection(
     sync_finished_block_selection(finished, selected_block_ids, selected_block_id);
 }
 
-/// Reveal a selected block with the smallest possible scroll movement. The old
-/// navigation path always moved the block to one-third of the viewport, making
-/// repeated Ctrl+Shift+Up/Down feel like the document jumped under the cursor.
 fn scroll_finished_block_into_view(scroll: &ScrolledWindow, block: &FinishedBlock) {
-    let scroll = scroll.clone();
-    let widget = block.widget().clone();
-    glib::idle_add_local_once(move || {
-        let Some(bounds) = widget.compute_bounds(&scroll) else {
-            return;
-        };
-        let adj = scroll.vadjustment();
-        let viewport_height = adj.page_size().max(scroll.height() as f64);
-        let delta = scroll_delta_to_reveal(
-            bounds.y() as f64,
-            (bounds.y() + bounds.height()) as f64,
-            viewport_height,
-            18.0,
-        );
-        if delta.abs() < 1.0 {
-            return;
-        }
-        let max_value = (adj.upper() - adj.page_size()).max(adj.lower());
-        adj.set_value((adj.value() + delta).clamp(adj.lower(), max_value));
-    });
-}
-
-fn scroll_delta_to_reveal(top: f64, bottom: f64, viewport_height: f64, padding: f64) -> f64 {
-    if viewport_height <= 1.0 {
-        return 0.0;
-    }
-    let padding = padding.clamp(0.0, viewport_height / 4.0);
-    let usable_height = (viewport_height - padding * 2.0).max(1.0);
-    if bottom - top >= usable_height || top < padding {
-        top - padding
-    } else if bottom > viewport_height - padding {
-        bottom - (viewport_height - padding)
-    } else {
-        0.0
-    }
+    jterm_gtk_view::reveal_selected_card(
+        scroll,
+        block.widget(),
+        &block.selection_feedback_generation,
+        18.0,
+    );
 }
 
 /// HOME/END move through the outer history canvas. END repeats briefly because
@@ -23232,23 +23200,22 @@ mod tests {
         record_external_input, record_protocol_reply_input, replace_nonempty_stash,
         resolve_command_for_block, resolve_submitted_command,
         reviewed_pre_command_bytes_are_identity_neutral, reviewed_submission_matches,
-        screen_relative_cpr_row, scroll_delta_to_reveal, selected_blocks_markdown,
-        selected_command_text, selected_id_range, shell_argv_supports_agent_ids,
-        shell_argv_uses_jsh, shell_integration_hint, should_buffer_background_output,
-        stable_visible_indices, step_marked_indices, step_marked_record_ids,
-        sticky_scan_inputs_changed, strip_ansi, strip_ansi_with_clear_detect,
-        take_background_output, take_stash_for_undo, truncate_plain_output_for_height,
-        verified_editor_contains_exact_command, viewport_page_size_changed,
-        viewport_state_for_scroll, viewport_state_pair_for_scroll, visible_indices_for_viewport,
-        AgentCommandEndDecision, AltScreenCallbacks, AltScreenTransition, AnchorAbandoned,
-        AnchorTickExit, BlockData, BlockState, BoundedByteRing, BoundedClipboardAccumulator,
-        CommandFinishedEvent, CommandIdCorrelation, CommandMeta, CommandPromptStatus,
-        CommandStartedEvent, DynamicColors, ExecutionLifecycle, HumanInputKind, InputOrigin,
-        PendingCommandMeta, PostPromptFeed, StickyScanInputs, TypedShadowFidelity, ViewportState,
-        MAX_COMMAND_CAPTURE_BYTES, MAX_JOURNAL_OUTPUT_BYTES, MAX_PROMPT_CAPTURE_BYTES,
-        MAX_RAW_OUTPUT_BYTES, MAX_SELECTED_CLIPBOARD_BYTES, TERMINAL_RESET_INVALIDATED_SUBMISSION,
-        TRUNCATED_COMMAND_PLACEHOLDER, UNAVAILABLE_COMMAND_PLACEHOLDER,
-        VERIFIED_SUBMISSION_MAX_POLLS, ZONE_MARKER_CLOSE,
+        screen_relative_cpr_row, selected_blocks_markdown, selected_command_text,
+        selected_id_range, shell_argv_supports_agent_ids, shell_argv_uses_jsh,
+        shell_integration_hint, should_buffer_background_output, stable_visible_indices,
+        step_marked_indices, step_marked_record_ids, sticky_scan_inputs_changed, strip_ansi,
+        strip_ansi_with_clear_detect, take_background_output, take_stash_for_undo,
+        truncate_plain_output_for_height, verified_editor_contains_exact_command,
+        viewport_page_size_changed, viewport_state_for_scroll, viewport_state_pair_for_scroll,
+        visible_indices_for_viewport, AgentCommandEndDecision, AltScreenCallbacks,
+        AltScreenTransition, AnchorAbandoned, AnchorTickExit, BlockData, BlockState,
+        BoundedByteRing, BoundedClipboardAccumulator, CommandFinishedEvent, CommandIdCorrelation,
+        CommandMeta, CommandPromptStatus, CommandStartedEvent, DynamicColors, ExecutionLifecycle,
+        HumanInputKind, InputOrigin, PendingCommandMeta, PostPromptFeed, StickyScanInputs,
+        TypedShadowFidelity, ViewportState, MAX_COMMAND_CAPTURE_BYTES, MAX_JOURNAL_OUTPUT_BYTES,
+        MAX_PROMPT_CAPTURE_BYTES, MAX_RAW_OUTPUT_BYTES, MAX_SELECTED_CLIPBOARD_BYTES,
+        TERMINAL_RESET_INVALIDATED_SUBMISSION, TRUNCATED_COMMAND_PLACEHOLDER,
+        UNAVAILABLE_COMMAND_PLACEHOLDER, VERIFIED_SUBMISSION_MAX_POLLS, ZONE_MARKER_CLOSE,
     };
     // The reader-dispatch harness at the bottom of this module: the two
     // rendering seams, the lifecycle context they serve, and the engine state
@@ -31121,22 +31088,6 @@ mod tests {
             rows(&repainting, 20),
             "a collapsed frame must not be sized from the uncollapsed count"
         );
-    }
-
-    #[test]
-    fn reveal_scroll_keeps_fully_visible_blocks_stable() {
-        assert_eq!(scroll_delta_to_reveal(30.0, 80.0, 200.0, 18.0), 0.0);
-    }
-
-    #[test]
-    fn reveal_scroll_moves_only_enough_for_clipped_blocks() {
-        assert_eq!(scroll_delta_to_reveal(-12.0, 40.0, 200.0, 18.0), -30.0);
-        assert_eq!(scroll_delta_to_reveal(180.0, 230.0, 200.0, 18.0), 48.0);
-    }
-
-    #[test]
-    fn reveal_scroll_aligns_tall_blocks_to_the_top() {
-        assert_eq!(scroll_delta_to_reveal(40.0, 260.0, 200.0, 18.0), 22.0);
     }
 
     #[test]
