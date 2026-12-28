@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test extracted production PTY admission and the pinned core filter on Linux.
 
-Requires rustc and the exact Git-pinned jterm_core and jagent checkouts
+Requires Rust, Cargo's cached dependencies and the pinned jterm_core and jagent checkouts
 (cargo fetch --locked), or explicit JTERM_CORE_SOURCE and JAGENT_SOURCE paths
 whose Git identities match those pins. A manifest explicitly using a development
 path dependency may use that declared path. No GTK build or replacement input
@@ -9,6 +9,7 @@ filter is used.
 FORGE_INPUT_SOURCE can point at another Forge tree for baseline comparisons.
 """
 from pathlib import Path
+import json
 import os
 import re
 import subprocess
@@ -53,6 +54,21 @@ def checkout(name, variable, cache=None):
     sys.exit(f"Fetch pinned {name} {revision} or set {variable} to its checkout")
 
 
+def build_memchr(target):
+    """Build only the locked dependency used by the core's PTY scanner."""
+    result = subprocess.run([
+        os.environ.get("CARGO", "cargo"), "build", "--locked", "--offline",
+        "--target-dir", str(target), "--message-format=json", "-p", "memchr",
+    ], cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True)
+    for line in result.stdout.splitlines():
+        event = json.loads(line)
+        if event["reason"] == "compiler-artifact" and event["target"]["name"] == "memchr":
+            for path in event["filenames"]:
+                if path.endswith(".rlib"):
+                    return path
+    sys.exit("Cargo did not produce a memchr library for the PTY harness")
+
+
 if sys.platform != "linux":
     sys.exit("This native PTY harness requires Linux")
 core = checkout("jterm_core", "JTERM_CORE_SOURCE")
@@ -90,8 +106,9 @@ try:
         src = Path(temp) / "test.rs"
         src.write_text(source)
         binary = Path(temp) / "test"
+        memchr = build_memchr(Path(temp) / "target")
         subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2021", "--test",
-                        str(src), "-o", str(binary)], check=True)
+                        "--extern", f"memchr={memchr}", str(src), "-o", str(binary)], check=True)
         env = dict(os.environ, FORGE_TEST_MASTER=str(master), FORGE_TEST_SLAVE=str(slave))
         subprocess.run([str(binary), "forge_input::", "--test-threads=1", "--nocapture"],
                        env=env, pass_fds=(master, slave), check=True, timeout=30)

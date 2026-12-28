@@ -2349,21 +2349,24 @@ mod tests {
         let activation = enter.find("activate(row.index() as usize)").unwrap();
         assert!(refresh < selection && selection < activation);
 
+        // The empty-list guard also returns early. Inspect the complete
+        // movement branch so the checks include the nonempty path.
         let movement = source
             .split_once("if let Some(delta) = step_delta {")
             .unwrap()
             .1
-            .split_once("return true.into();")
+            .split_once("let forwarded = forward_opening_key(")
             .unwrap()
             .0;
         let refresh = movement
             .find("refresh(&filter.text(), PaletteRefresh::Query);")
             .unwrap();
+        let last = movement.find("list.last_child()").unwrap();
         let selection = movement.find("list.selected_row()").unwrap();
         let reveal = movement
             .find("reveal_dialog_selection(&list, &row)")
             .unwrap();
-        assert!(refresh < selection && selection < reveal);
+        assert!(refresh < last && last < selection && selection < reveal);
     }
 
     #[test]

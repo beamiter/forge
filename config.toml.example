@@ -70,11 +70,13 @@ block_compact = false
 # 打开应用时是否默认显示开始欢迎页面（仅启动时生效，新建标签页或分屏不显示）
 show_welcome_on_startup = true
 # 壁纸可选 "aura"、"winter"、"christmas"、"rain"、"aurora"、"sakura"、
-# "ocean"、"meteors" 或 "daylight"（随本机时间变化）。
+# "ocean"、"meteors"、"daylight"（随本机时间变化）、"dunes"、"fireflies" 或 "orbit"。
 # Wallpaper choices: aura, winter, christmas, rain, aurora, sakura, ocean, meteors, daylight, dunes, fireflies, orbit.
 welcome_theme = "winter"
 # 把同一张壁纸淡化后用作 Block、Chat、Unified 和 Shell 的背景。
 workspace_wallpaper = true
+# 关闭动画后保留壁纸，daylight 仍每分钟更新。开启时遵循桌面的动画偏好。
+wallpaper_animation = true
 
 # 默认开启、完全本地且无 LLM 的 ASCII organism。
 # Settings 或 Reload Config 可立即应用。临时关闭：FORGE_ASCII_ORGANISM_ENABLED=0。
