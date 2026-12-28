@@ -682,9 +682,11 @@ impl Results {
             self.status.set_text(&snapshot.status());
         }
         let can_copy = snapshot.batch_len() != 0;
+        let can_copy_args = snapshot.distinct_paths().next().is_some();
         let marked = snapshot.marked_len() != 0;
         if (!marked && self.clear.is_focus())
             || (!can_copy && (self.all.is_focus() || self.json.is_focus()))
+            || (!can_copy_args && self.args.is_focus())
             || (snapshot.len() == 0 && (self.copy.is_focus() || self.mark_matches.is_focus()))
         {
             // A mark change can hide Clear or disable the focused action.
@@ -704,8 +706,7 @@ impl Results {
         );
         self.all.set_sensitive(can_copy);
         self.json.set_sensitive(can_copy);
-        self.args
-            .set_sensitive(snapshot.distinct_paths().next().is_some());
+        self.args.set_sensitive(can_copy_args);
         self.clear.set_visible(marked);
         self.update_batch_label();
     }
@@ -874,9 +875,10 @@ pub(crate) fn present(
     let args = gtk::Button::with_label("Copy args");
     let args_chord = jterm_core::keybindings::parse("Alt+A").expect("static chord");
     let args_shortcut = bindings.borrow().lookup(&args_chord).is_none();
-    args.set_tooltip_text(Some(if args_shortcut {
-        "Copy unique paths from visible marks, or all matches if unmarked, as POSIX shell arguments (Alt+A). No command or -- is added."
-    }else{"Copy unique paths from visible marks, or all matches if unmarked, as POSIX shell arguments. No command or -- is added."}));
+    let shortcut_hint = if args_shortcut { " (Alt+A)" } else { "" };
+    args.set_tooltip_text(Some(&format!(
+        "Copy unique paths from visible marks, or all matches if unmarked, as POSIX shell arguments{shortcut_hint}. No command or -- is added."
+    )));
     args.update_property(&[gtk::accessible::Property::Label("Copy shell arguments")]);
     let copy = gtk::Button::with_label("Copy");
     copy.add_css_class("suggested-action");
@@ -1355,19 +1357,22 @@ pub(crate) fn present(
             crate::enter_ownership::claim_shortcut(code);
             let text = snapshot.borrow().copy_at(number as usize - 1);
             finish(text);
-        } else if mods == (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
-            && matches!(key, Key::Return | Key::KP_Enter)
+        } else if matches!(key, Key::Return | Key::KP_Enter)
+            && !mods.is_empty()
+            && (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK).contains(mods)
         {
-            // Even an empty path batch owns this press. Lifting modifiers
-            // during repeat must not copy an unrelated URL instead.
+            // Even a blocked batch owns the press. With all marks hidden,
+            // a repeat after lifting Ctrl or Shift could copy an unrelated row.
             crate::enter_ownership::claim_pressed();
-            copy_paths();
-        } else if mods == ModifierType::SHIFT_MASK && matches!(key, Key::Return | Key::KP_Enter) {
-            let text = snapshot.borrow().copy_json();
-            finish(text);
-        } else if mods == ModifierType::CONTROL_MASK && matches!(key, Key::Return | Key::KP_Enter) {
-            let text = snapshot.borrow().copy_all();
-            finish(text);
+            if mods == ModifierType::CONTROL_MASK {
+                let text = snapshot.borrow().copy_all();
+                finish(text);
+            } else if mods == ModifierType::SHIFT_MASK {
+                let text = snapshot.borrow().copy_json();
+                finish(text);
+            } else {
+                copy_paths();
+            }
         } else {
             let navigation = match key {
                 Key::Down | Key::KP_Down if mods.is_empty() => ListMove::Down,

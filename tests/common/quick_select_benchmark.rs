@@ -63,6 +63,9 @@ fn mapped_filter_latency() {
             initial: picker.into(),
             reload: Box::new(|| None),
         },
+        Rc::new(RefCell::new(
+            crate::keybindings::KeybindingMap::from_defaults(),
+        )),
     );
     wait_for("map Quick Select", || {
         window.visible_dialog().is_some_and(|d| d.is_mapped())

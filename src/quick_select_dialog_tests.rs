@@ -65,6 +65,9 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     let calls = reloads.clone();
     let mut initial = snapshot();
     initial.ready.mark_limited();
+    let bindings = Rc::new(RefCell::new(
+        crate::keybindings::KeybindingMap::from_defaults(),
+    ));
     present(
         &window,
         owner.upcast_ref(),
@@ -83,6 +86,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 }
             }),
         },
+        bindings.clone(),
     );
     wait_for("mapped picker", || {
         window
@@ -127,6 +131,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     };
     let all = button("Copy matches");
     let json = button("Copy JSON");
+    let args = button("Copy args");
     let mark_matches = widgets
         .iter()
         .filter_map(|w| w.downcast_ref::<gtk::Button>())
@@ -290,6 +295,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         query.set_text(invalid);
         assert!(empty.text().starts_with("Try "));
         assert!(!copy.is_sensitive());
+        assert!(!args.is_sensitive());
         assert!(!mark_matches.is_sensitive());
         assert!(!marks.is_sensitive());
         press(Key::F2, ModifierType::empty());
@@ -297,6 +303,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         assert!(!clear.is_visible());
         press(Key::_1, ModifierType::ALT_MASK);
         press(Key::n, ModifierType::ALT_MASK);
+        press(Key::a, ModifierType::ALT_MASK);
         press(Key::Return, ModifierType::CONTROL_MASK);
         press(Key::Return, ModifierType::SHIFT_MASK);
         press(
@@ -367,11 +374,13 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::F3, ModifierType::SHIFT_MASK);
     press(Key::F3, ModifierType::CONTROL_MASK);
     assert!(status.text().contains("0/2 marked"));
-    gesture(
-        Key::KP_Enter,
-        ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK,
-        Some(ModifierType::empty()),
-    );
+    // No batch is visible, but a plain Enter would copy the selected URL.
+    // Releasing modifiers during repeat must not turn into a row copy.
+    for key in [Key::Return, Key::KP_Enter] {
+        for mods in [ModifierType::CONTROL_MASK, ModifierType::SHIFT_MASK, invert] {
+            gesture(key, mods, Some(ModifierType::empty()));
+        }
+    }
     assert!(owns_keyboard(&window));
     // Review bypasses a valid filter without erasing its selection or
     // caret. A second F3 restores the same grid row and hidden-only batch.
@@ -624,12 +633,17 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert_visible(0);
     query.set_text("source:history");
     assert!(status.text().contains("0/40 marked"));
+    assert!(!args.is_sensitive());
+    press(Key::a, ModifierType::ALT_MASK);
+    assert!(owns_keyboard(&window));
     assert!(mark_matches.is_sensitive());
     mark_matches.emit_clicked();
     assert!(status.text().contains("40/80 marked"));
     assert!(mark(0).is_active() && mark(79).is_active());
     press(Key::Down, ModifierType::empty());
+    assert!(args.grab_focus());
     press(Key::F2, ModifierType::CONTROL_MASK);
+    assert!(!args.is_sensitive() && text.is_focus());
     assert_eq!(list.selected_row().unwrap().index(), 41);
     assert!(mark(0).is_active() && !mark(79).is_active());
     assert!(clear.is_visible() && copy.is_sensitive());
@@ -684,7 +698,11 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             let Some(list_bounds) = scroll.compute_bounds(&window) else {
                 return false;
             };
-            let expected = copy.measure(gtk::Orientation::Vertical, copy.width()).1;
+            // GtkWidget::width excludes button padding/borders. GTK's
+            // height-for-width measurement takes the full allocation.
+            let expected = copy
+                .measure(gtk::Orientation::Vertical, copy_bounds.width() as i32)
+                .1;
             status_line.layout().line_count() <= 2
                 && status_bounds.width() > 100.0
                 && status_bounds.y() + status_bounds.height() <= list_bounds.y() + 0.5
@@ -761,8 +779,13 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::F3, ModifierType::empty());
     assert!(status.text().starts_with("Showing 1 marked"));
     assert_visible(48);
+    assert_eq!(args.label().as_deref(), Some("Args"));
+    assert!(args.is_sensitive());
     for widget in [
         query.upcast_ref::<gtk::Widget>(),
+        json.upcast_ref(),
+        all.upcast_ref(),
+        args.upcast_ref(),
         copy.upcast_ref(),
         marks.upcast_ref(),
         mark_matches.upcast_ref(),
@@ -846,6 +869,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         (Key::Insert, ModifierType::empty()),
         (Key::_1, ModifierType::ALT_MASK),
         (Key::n, ModifierType::ALT_MASK),
+        (Key::a, ModifierType::ALT_MASK),
         (Key::Return, ModifierType::CONTROL_MASK),
         (
             Key::Return,
@@ -887,7 +911,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     assert!(!mark_action("Mark range").is_sensitive());
     press(Key::Escape, ModifierType::empty());
     back_from_marks();
-    assert_eq!(all.label().as_deref(), Some("Copy all"));
+    assert_eq!(all.label().as_deref(), Some("All"));
     // Fixed row identities below exercise copy/mark behavior independently of paging.
     for _ in 0..8 {
         press(Key::Down, ModifierType::empty());
@@ -915,6 +939,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     for (action, filter, expected) in [
         (None, "", paths),
         (Some("Copy paths"), "", paths),
+        (Some("Copy args"), "tree:.", "'./one.rs' './two.rs'"),
         (Some("Copy directories"), "", ".\nsrc"),
         (Some("Copy file names"), "", "one.rs\ntwo.rs\nthree.rs"),
         (Some("Copy file names"), "parent:src", "three.rs"),
@@ -932,13 +957,18 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 initial: picker.into(),
                 reload: Box::new(|| None),
             },
+            bindings.clone(),
         );
-        wait_for("mapped path picker", || {
-            window
-                .visible_dialog()
-                .is_some_and(|dialog| dialog.is_mapped())
+        // X11 can briefly deactivate the window as the previous popover
+        // closes. Real key events require an active window, even before
+        // Adwaita maps the entry. Synthetic presses must respect that too.
+        wait_for("mapped path picker in the active window", || {
+            window.is_active()
+                && window
+                    .visible_dialog()
+                    .is_some_and(|dialog| dialog.is_mapped())
         });
-        if action == Some("Copy directories") {
+        if let Some("Copy directories" | "Copy args") = action {
             let mut controls = Vec::new();
             descendants(window.visible_dialog().unwrap().upcast_ref(), &mut controls);
             let entry = controls
@@ -946,7 +976,12 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 .find_map(|w| w.downcast_ref::<gtk::Entry>())
                 .unwrap();
             entry.set_text(filter);
-            press(Key::d, ModifierType::ALT_MASK);
+            let shortcut = if action == Some("Copy args") {
+                Key::a
+            } else {
+                Key::d
+            };
+            press(shortcut, ModifierType::ALT_MASK);
         } else if let Some(name) = action {
             let mut controls = Vec::new();
             descendants(window.visible_dialog().unwrap().upcast_ref(), &mut controls);
@@ -969,8 +1004,8 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             menu.popup();
             let popup = menu.popover().unwrap();
             let button = menu_item(&popup, name);
-            wait_for("mapped path copy button", || {
-                button.is_mapped() && button.width() > 0
+            wait_for("mapped path copy button in the active window", || {
+                window.is_active() && button.is_mapped() && button.width() > 0
             });
             assert!(button.is_sensitive());
             let (path_count, directory_count) = match filter {
@@ -1019,11 +1054,13 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
             initial: picker.into(),
             reload: Box::new(|| None),
         },
+        bindings,
     );
-    wait_for("file names picker", || {
-        window
-            .visible_dialog()
-            .is_some_and(|dialog| dialog.is_mapped())
+    wait_for("file names picker in the active window", || {
+        window.is_active()
+            && window
+                .visible_dialog()
+                .is_some_and(|dialog| dialog.is_mapped())
     });
     press(Key::Down, ModifierType::empty());
     press(Key::Insert, ModifierType::empty());
