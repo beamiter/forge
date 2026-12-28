@@ -16331,6 +16331,8 @@ impl TermView {
     /// ParserConfig at pane construction and are NOT affected.
     pub(crate) fn reload_config(&self, config: &Config) {
         self.block_onboarding
+            .set_animation(config.wallpaper_animation);
+        self.block_onboarding
             .sync_workspace(config.welcome_theme, config.workspace_wallpaper);
         let density_changed = self.config.borrow().block_compact != config.block_compact;
         let wallpaper_changed =
@@ -16857,6 +16859,7 @@ impl TermView {
             config.welcome_theme,
             config.workspace_wallpaper,
         );
+        block_onboarding.set_animation(config.wallpaper_animation);
         // Unified uses translucent shell paper. Keep its wallpaper off the
         // margins so resetting OSC 11 restores the exact palette there.
         #[cfg(forge_shared_terminal)]

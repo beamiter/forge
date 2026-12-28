@@ -133,7 +133,8 @@ impl SharedTerminal {
                 config.welcome_theme,
                 config.workspace_wallpaper,
                 config.background,
-            ),
+            )
+            .inspect(|layer| layer.set_animation(config.wallpaper_animation)),
             find: pane.find_controller(),
             pane,
             #[cfg(target_os = "linux")]
@@ -163,6 +164,7 @@ impl SharedTerminal {
     #[cfg(target_os = "linux")]
     pub(crate) fn sync_config(&self, config: &Config) {
         if let Some(layer) = &self.wallpaper {
+            layer.set_animation(config.wallpaper_animation);
             if layer.configure_shell(
                 config.welcome_theme,
                 config.workspace_wallpaper,
@@ -542,7 +544,8 @@ impl SharedPane {
                         config.welcome_theme,
                         config.workspace_wallpaper,
                         config.background,
-                    ),
+                    )
+                    .inspect(|layer| layer.set_animation(config.wallpaper_animation)),
                     find: pane.find_controller(),
                     pane,
                     runtime_guard: Some(guard),
@@ -807,6 +810,7 @@ impl SharedPane {
         }
         if let Some(live) = &self.live {
             if let Some(layer) = &live.wallpaper {
+                layer.set_animation(config.wallpaper_animation);
                 layer.configure_shell(
                     config.welcome_theme,
                     config.workspace_wallpaper,

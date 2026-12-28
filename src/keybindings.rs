@@ -61,6 +61,7 @@ pub(crate) enum Action {
     ToggleSidebar,
     CopyCurrentDirectory,
     ToggleWorkspaceWallpaper,
+    ToggleWallpaperAnimation,
     NextWallpaper,
     PreviousWallpaper,
     SplitHorizontal,
@@ -221,6 +222,7 @@ impl Action {
             Action::ToggleSidebar => "Toggle sidebar",
             Action::CopyCurrentDirectory => "Copy current directory",
             Action::ToggleWorkspaceWallpaper => "Toggle workspace wallpaper",
+            Action::ToggleWallpaperAnimation => "Toggle wallpaper animation",
             Action::NextWallpaper => "Next wallpaper",
             Action::PreviousWallpaper => "Previous wallpaper",
             Action::SplitHorizontal => "Split left/right",
@@ -360,6 +362,7 @@ impl Action {
             Action::ToggleSidebar => Some("toggle_sidebar"),
             Action::CopyCurrentDirectory => Some("copy_current_directory"),
             Action::ToggleWorkspaceWallpaper => Some("toggle_workspace_wallpaper"),
+            Action::ToggleWallpaperAnimation => Some("toggle_wallpaper_animation"),
             Action::NextWallpaper => Some("next_wallpaper"),
             Action::PreviousWallpaper => Some("previous_wallpaper"),
             Action::SplitHorizontal => Some("split_horizontal"),
@@ -490,6 +493,7 @@ impl Action {
             Action::ToggleSidebar,
             Action::CopyCurrentDirectory,
             Action::ToggleWorkspaceWallpaper,
+            Action::ToggleWallpaperAnimation,
             Action::NextWallpaper,
             Action::PreviousWallpaper,
             Action::SplitHorizontal,
@@ -918,7 +922,6 @@ impl KeybindingMap {
 
 #[cfg(test)]
 mod tests {
-
     //! Table-driven regression tests over the default keybinding map. Pure
     //! data — no GTK runtime — so they run in CI without a display. They
     //! pin the two failure modes we've actually hit:
@@ -935,6 +938,24 @@ mod tests {
     //! live VTE consumes a chord before the block-mode capture phase sees
     //! it) — that needs a GTK event loop and is tracked separately.
     use super::*;
+    #[test]
+    fn wallpaper_animation_is_discoverable_and_only_explicitly_bound() {
+        let action = Action::ToggleWallpaperAnimation;
+        assert_eq!(
+            Action::from_config_key("toggle_wallpaper_animation"),
+            Some(action)
+        );
+        let mut custom = KeybindingMap::from_defaults();
+        assert!(custom.binding_display(&action).is_empty());
+        let table = "toggle_wallpaper_animation = 'Alt+F8'"
+            .parse::<toml::Table>()
+            .unwrap();
+        custom.apply_user_overrides(&table).unwrap();
+        assert_eq!(
+            custom.lookup(&jterm_core::keybindings::parse("Alt+F8").unwrap()),
+            Some(action)
+        );
+    }
 
     #[test]
     fn last_used_tab_is_configurable_and_respects_an_existing_chord() {
@@ -1149,6 +1170,7 @@ mod tests {
         let palette_only: &[Action] = &[
             Action::CopyCurrentDirectory,
             Action::ToggleWorkspaceWallpaper,
+            Action::ToggleWallpaperAnimation,
             Action::NextWallpaper,
             Action::PreviousWallpaper,
             Action::SavedWindows,

@@ -4907,6 +4907,14 @@ impl UiState {
         workspace_wallpaper_row.set_sensitive(!safe_mode);
         terminal_group.add(&workspace_wallpaper_row);
 
+        let wallpaper_animation_row = adw::SwitchRow::builder()
+            .title("Animate wallpaper")
+            .subtitle("Pause motion while keeping the wallpaper visible")
+            .active(config.wallpaper_animation)
+            .build();
+        wallpaper_animation_row.set_sensitive(!safe_mode);
+        terminal_group.add(&wallpaper_animation_row);
+
         let command_history_row = adw::SwitchRow::builder()
             .title("Command History Index")
             .subtitle("Store commands, cwd and status; never terminal output")
@@ -5237,6 +5245,13 @@ impl UiState {
                 return;
             };
             ui.config.borrow_mut().set_terminal_mode(mode);
+            ui.persist_config();
+        });
+
+        let ui = self.clone();
+        wallpaper_animation_row.connect_active_notify(move |row| {
+            ui.config.borrow_mut().wallpaper_animation = row.is_active();
+            ui.sync_block_configs();
             ui.persist_config();
         });
 

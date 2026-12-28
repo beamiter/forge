@@ -291,6 +291,9 @@ impl UiState {
         {
             let mut config = self.config.borrow_mut();
             match action {
+                Action::ToggleWallpaperAnimation => {
+                    config.wallpaper_animation = !config.wallpaper_animation;
+                }
                 Action::ToggleWorkspaceWallpaper => {
                     config.workspace_wallpaper = !config.workspace_wallpaper
                 }
@@ -311,7 +314,13 @@ impl UiState {
         self.sync_block_configs();
         self.persist_config();
         let config = self.config.borrow();
-        let message = if config.workspace_wallpaper {
+        let message = if action == Action::ToggleWallpaperAnimation {
+            if config.wallpaper_animation {
+                "Wallpaper animation resumed.".into()
+            } else {
+                "Wallpaper animation paused.".into()
+            }
+        } else if config.workspace_wallpaper {
             format!("Wallpaper: {}", config.welcome_theme.label())
         } else {
             "Workspace wallpaper hidden.".into()
@@ -545,6 +554,7 @@ impl UiState {
                 );
             }
             Action::ToggleWorkspaceWallpaper
+            | Action::ToggleWallpaperAnimation
             | Action::NextWallpaper
             | Action::PreviousWallpaper => {
                 self.change_workspace_wallpaper(action);

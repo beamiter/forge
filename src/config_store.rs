@@ -1099,6 +1099,10 @@ fn apply_config_to_table(config: &Config, table: &mut toml::Table) {
         toml::Value::Boolean(config.show_welcome_on_startup),
     );
     table.insert(
+        "wallpaper_animation".into(),
+        toml::Value::Boolean(config.wallpaper_animation),
+    );
+    table.insert(
         "workspace_wallpaper".into(),
         toml::Value::Boolean(config.workspace_wallpaper),
     );
@@ -1968,12 +1972,18 @@ mod tests {
         let mut config = config::load_safe_config().0;
         assert_eq!(config.welcome_theme, WelcomeTheme::Winter);
         assert!(config.workspace_wallpaper);
+        assert!(config.wallpaper_animation);
         let mut table = toml::Table::new();
-        for theme in WelcomeTheme::ALL {
+        for (i, theme) in WelcomeTheme::ALL.into_iter().enumerate() {
+            config.wallpaper_animation = i % 2 == 0;
             config.welcome_theme = theme;
             config.workspace_wallpaper = theme != WelcomeTheme::Aura;
             apply_config_to_table(&config, &mut table);
             assert_eq!(table["welcome_theme"].as_str(), Some(theme.as_str()));
+            assert_eq!(
+                table["wallpaper_animation"].as_bool(),
+                Some(config.wallpaper_animation)
+            );
             assert_eq!(
                 table["workspace_wallpaper"].as_bool(),
                 Some(config.workspace_wallpaper)
@@ -1982,13 +1992,17 @@ mod tests {
             let issues = config::validate_config_contents(&table.to_string()).unwrap();
             assert!(issues.iter().all(|issue| !matches!(
                 issue.path.as_str(),
-                "welcome_theme" | "workspace_wallpaper"
+                "welcome_theme" | "workspace_wallpaper" | "wallpaper_animation"
             )));
         }
         assert!(config::validate_config_contents("workspace_wallpaper = 1")
             .unwrap()
             .iter()
             .any(|issue| issue.path == "workspace_wallpaper" && issue.is_error()));
+        assert!(config::validate_config_contents("wallpaper_animation = 1")
+            .unwrap()
+            .iter()
+            .any(|issue| issue.path == "wallpaper_animation" && issue.is_error()));
         for source in ["welcome_theme = 'fog'", "welcome_theme = 0"] {
             let issues = config::validate_config_contents(source).unwrap();
             assert!(issues
