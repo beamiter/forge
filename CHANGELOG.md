@@ -6,6 +6,16 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Keep held Enter keys from sending extra input to a terminal after a
+  unique tab search result takes focus.
+- Keep the clipboard unchanged when a Quick Select batch has no visible
+  marks, even if Ctrl or Shift is released before Enter. Return focus to
+  the filter when **Copy args** becomes unavailable.
+- Reduce repeated filtering in large Files trees and avoid checking the
+  same matching line twice when opening a search result's context.
+- Restore the configured terminal margins in Block and Chat after an
+  OSC background reset while keeping wallpaper visible behind the grid.
+
 - Confirm consecutive Quick Select menu choices with one Enter press each.
   Held keys remain protected when focus changes.
 - Compare split thumbnails in the **Start on** list in **Saved windows**.
