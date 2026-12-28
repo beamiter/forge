@@ -19,6 +19,13 @@ mod terminal_remote_gtk;
 
 mod cli_tab;
 mod codex_presentation;
+mod tab_filter;
+#[path = "../vendor/tab_scope.rs"]
+#[allow(
+    dead_code,
+    reason = "Shared tab criteria support multiple terminal hosts"
+)]
+mod tab_scope;
 #[cfg(all(forge_shared_terminal, target_os = "linux"))]
 use jterm_core::codex_preview;
 #[cfg(all(forge_shared_terminal, target_os = "linux"))]

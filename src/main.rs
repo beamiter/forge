@@ -1234,7 +1234,7 @@ pub fn run() -> glib::ExitCode {
         // access are useful, but they cannot be the only ways to reach a visible
         // text field.
         let tab_search_entry = SearchEntry::new();
-        tab_search_entry.set_placeholder_text(Some("Filter tabs..."));
+        tab_search_entry.set_placeholder_text(Some("Title, is:split, panes:2+…"));
         tab_search_entry.update_property(&[gtk4::accessible::Property::Label("Filter tabs")]);
         tab_search_entry.add_css_class("tab-strip-search");
         let tab_search_wrapper = gtk4::Box::new(Orientation::Horizontal, 0);
@@ -2421,6 +2421,15 @@ pub fn run() -> glib::ExitCode {
         tab_search_entry.connect_search_changed(move |entry| {
             ui_for_tab_search.apply_tab_filter(entry.text().as_str());
         });
+        tab_search_entry.set_tooltip_text(Some(crate::tab_filter::FILTER_HELP));
+        let tab_filter_input = crate::find_input::FindInput::default();
+        tab_filter_input.bind(&tab_search_entry);
+        let ui_for_tab_activate = ui.clone();
+        tab_search_entry.connect_activate(move |entry| {
+            if !tab_filter_input.composing() {
+                ui_for_tab_activate.activate_tab_filter(entry);
+            }
+        });
 
         // Focus terminal when switching tabs (split-aware) and sync tab strip
         let ui_for_switch = ui.clone();
@@ -2450,6 +2459,10 @@ pub fn run() -> glib::ExitCode {
                 // A split or zoom replaces the page synchronously. Ignore
                 // GTK's temporary selection of the neighboring page.
                 ui_ft.remember_current_tab();
+                let query = ui_ft.tab_search_entry.text();
+                if crate::tab_filter::TabFilter::parse(&query).needs_active() {
+                    ui_ft.apply_tab_filter(&query);
+                }
                 ui_ft.file_tree_goto_current_cwd();
                 ui_ft.refresh_bottom_bar();
                 ui_ft.sync_organism_presence();

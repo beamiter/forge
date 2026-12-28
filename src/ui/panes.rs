@@ -783,6 +783,7 @@ impl UiState {
         page_widget: &gtk4::Widget,
         foreground: &mut dyn FnMut(&PaneLeaf) -> Option<String>,
     ) {
+        self.refresh_tab_filter_after_panes_changed();
         let Some(node) = PaneNode::from_widget(page_widget) else {
             return;
         };

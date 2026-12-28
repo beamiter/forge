@@ -9,6 +9,7 @@ use super::pane_dnd::{tab_payload_can_split, PaneDragPayload, TabDragPayload};
 use super::tabs::{notebook_page_named, tab_num_for_widget};
 use super::*;
 use crate::keybindings::Action;
+use crate::tab_filter::{TabFilter, TabState};
 
 const TAB_WIDTH_HANDLE_DATA: &str = "tab-width-resize-handle";
 
@@ -174,6 +175,7 @@ fn install_pane_to_tab_drop_target(widget: &gtk4::Widget, ui: UiState) {
     widget.add_controller(target);
 }
 
+#[cfg(test)]
 fn tab_title_matches(query: &str, title: &str) -> bool {
     let query = query.trim().to_lowercase();
     query.is_empty() || title.to_lowercase().contains(&query)
@@ -584,6 +586,9 @@ impl UiState {
             .nth_page(Some(active))
             .map(|page| page.widget_name());
         self.sync_sidebar_tab_mirror_active(active_name.as_deref());
+        if TabFilter::parse(&self.tab_search_entry.text()).needs_active() {
+            self.apply_tab_filter_for(self.tab_search_entry.text().as_str(), Some(active));
+        }
     }
 
     /// Show the tab strip wherever the placement says it lives — including a
@@ -643,63 +648,167 @@ impl UiState {
         button.set_visible(visible);
     }
 
-    pub(crate) fn apply_tab_filter(&self, query: &str) {
-        // Visit notebook pages once when there are hosted panes. Ordinary
-        // terminal tabs need no page lookup during a filter edit.
-        let bound = self.bound_agent_panes();
-        let hosted: HashSet<_> = if bound.is_empty() {
-            HashSet::new()
+    fn tab_scope_state(
+        &self,
+        button: &ToggleButton,
+        page: Option<&gtk4::Widget>,
+        filter: &TabFilter,
+        active_name: Option<&str>,
+    ) -> TabState {
+        let private = page
+            .and_then(tab_private_title_cell)
+            .is_some_and(|flag| flag.get());
+        let panes = if filter.needs_panes() {
+            page.and_then(|page| {
+                // A page replacement can emit GTK notifications while zoom
+                // still owns the swap. Recheck on the settled layout.
+                let zoom = self.zoom_state.try_borrow().ok()?;
+                PaneNode::from_notebook_page(page, zoom.as_ref().map(|state| &state.swap))
+            })
+            .map_or(0, |node| node.leaf_count())
         } else {
+            1
+        };
+        TabState {
+            pinned: button.has_css_class("tab-pinned"),
+            marked: button.has_css_class("tab-marked"),
+            private,
+            active: active_name == Some(button.widget_name().as_str()),
+            panes,
+        }
+    }
+
+    pub(crate) fn apply_tab_filter(&self, query: &str) {
+        self.apply_tab_filter_for(query, None);
+    }
+
+    fn apply_tab_filter_for(&self, query: &str, active_page: Option<u32>) {
+        let filter = TabFilter::parse(query);
+        if filter.error().is_some() {
+            self.tab_search_entry.add_css_class("error");
+        } else {
+            self.tab_search_entry.remove_css_class("error");
+        }
+        let hint = filter.error().unwrap_or(crate::tab_filter::FILTER_HELP);
+        self.tab_search_entry.set_tooltip_text(Some(hint));
+        self.tab_search_entry
+            .update_property(&[gtk4::accessible::Property::Description(hint)]);
+        let bound = self.bound_agent_panes();
+        let need_pages = !bound.is_empty() || filter.needs_panes() || filter.needs_private();
+        let pages: std::collections::HashMap<_, _> = if need_pages {
             (0..self.notebook.n_pages())
                 .filter_map(|index| self.notebook.nth_page(Some(index)))
-                .filter(|page| Self::page_is_agent_session(page, &bound))
-                .map(|page| page.widget_name())
+                .map(|page| (page.widget_name().to_string(), page))
                 .collect()
+        } else {
+            Default::default()
         };
+        let active_name = active_page
+            .or(self.notebook.current_page())
+            .and_then(|index| self.notebook.nth_page(Some(index)))
+            .map(|page| page.widget_name().to_string());
         let mut child = self.tab_strip.first_child();
         while let Some(widget) = child {
-            if let Ok(button) = widget.clone().downcast::<ToggleButton>() {
-                let title = unsafe {
-                    button
-                        .data::<gtk4::Label>("tab-title-label")
-                        .map(|label| label.as_ref().text().to_string())
-                }
-                .unwrap_or_default();
-                self.set_tab_button_visible(
-                    &button,
-                    !hosted.contains(&button.widget_name()) && tab_title_matches(query, &title),
-                );
-            }
             child = widget.next_sibling();
+            let Ok(button) = widget.downcast::<ToggleButton>() else {
+                continue;
+            };
+            let title = unsafe {
+                button
+                    .data::<gtk4::Label>("tab-title-label")
+                    .map(|label| label.as_ref().text().to_string())
+            }
+            .unwrap_or_default();
+            let page = pages.get(button.widget_name().as_str());
+            let state = self.tab_scope_state(&button, page, &filter, active_name.as_deref());
+            let hosted = !bound.is_empty()
+                && page.is_some_and(|page| Self::page_is_agent_session(page, &bound));
+            self.set_tab_button_visible(&button, !hosted && filter.matches(&title, state));
         }
         self.refresh_sidebar_tab_mirror();
     }
 
-    /// Keep a filtered tab's visibility correct when OSC title/cwd updates or
-    /// rename operations change its title without changing the query.
+    pub(crate) fn refresh_tab_filter_after_panes_changed(&self) {
+        if TabFilter::parse(&self.tab_search_entry.text()).needs_panes() {
+            self.apply_tab_filter(self.tab_search_entry.text().as_str());
+        }
+    }
+
+    pub(crate) fn activate_tab_filter(&self, entry: &gtk4::SearchEntry) {
+        if entry.text().trim().is_empty() || !entry.is_mapped() || !self.window.is_active() {
+            return;
+        }
+        self.apply_tab_filter(entry.text().as_str());
+        let mut candidate = None;
+        let mut child = self.tab_strip.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if let Ok(button) = widget.downcast::<ToggleButton>() {
+                if button.get_visible() {
+                    if candidate.is_some() {
+                        return;
+                    }
+                    candidate = Some(button.widget_name());
+                }
+            }
+        }
+        if let Some(name) = candidate {
+            if let Some(page) = notebook_page_named(&self.notebook, name.as_str()) {
+                if let Some(index) = self.notebook.page_num(&page) {
+                    self.activate_terminal_tab(index);
+                    self.focus_terminal_in_page(&page);
+                }
+            }
+        }
+    }
+
+    /// Visible labels are the only title source. Relevant style changes drive
+    /// state filtering without reacting to selection, bell or hover classes.
     pub(crate) fn track_tab_title_for_filter(&self, button: &ToggleButton, title: &gtk4::Label) {
         title.set_ellipsize(super::reference_shell::title_ellipsis(&title.text()));
         title.set_tooltip_text(Some(title.text().as_str()));
-        let filter = self.tab_search_entry.clone();
-        let button = button.clone();
         let ui = self.clone();
+        let observed = button.clone();
         title.connect_notify_local(Some("label"), move |label, _| {
             label.set_ellipsize(super::reference_shell::title_ellipsis(&label.text()));
             label.set_tooltip_text(Some(label.text().as_str()));
-            let matches = tab_title_matches(filter.text().as_str(), label.text().as_str());
-            let hosted = if matches {
-                let bound = ui.bound_agent_panes();
-                !bound.is_empty()
-                    && notebook_page_named(&ui.notebook, button.widget_name().as_str())
-                        .is_some_and(|page| Self::page_is_agent_session(&page, &bound))
+            // OSC titles may change on every progress tick. Reevaluate just
+            // this row, then update the header and mirror together once.
+            let name = observed.widget_name();
+            let filter = TabFilter::parse(&ui.tab_search_entry.text());
+            let bound = ui.bound_agent_panes();
+            let page = (!bound.is_empty() || filter.needs_panes() || filter.needs_private())
+                .then(|| notebook_page_named(&ui.notebook, name.as_str()))
+                .flatten();
+            let active = if filter.needs_active() {
+                ui.notebook
+                    .current_page()
+                    .and_then(|i| ui.notebook.nth_page(Some(i)))
+                    .map(|page| page.widget_name())
             } else {
-                false
+                None
             };
-            ui.set_tab_button_visible(&button, matches && !hosted);
-            // The mirror binds to this label for its text, but a filtered
-            // tab appearing or disappearing is a visibility change it has to
-            // be told about.
-            ui.refresh_sidebar_tab_title(button.widget_name().as_str(), label.text().as_str());
+            let state = ui.tab_scope_state(&observed, page.as_ref(), &filter, active.as_deref());
+            let hosted = !bound.is_empty()
+                && page
+                    .as_ref()
+                    .is_some_and(|page| Self::page_is_agent_session(page, &bound));
+            ui.set_tab_button_visible(&observed, !hosted && filter.matches(&label.text(), state));
+            ui.refresh_sidebar_tab_title(name.as_str(), label.text().as_str());
+        });
+        let ui = self.clone();
+        let old = std::cell::Cell::new((
+            button.has_css_class("tab-pinned"),
+            button.has_css_class("tab-marked"),
+        ));
+        button.connect_notify_local(Some("css-classes"), move |button, _| {
+            let current = (
+                button.has_css_class("tab-pinned"),
+                button.has_css_class("tab-marked"),
+            );
+            if old.replace(current) != current {
+                ui.apply_tab_filter(ui.tab_search_entry.text().as_str());
+            }
         });
     }
 
@@ -968,13 +1077,44 @@ impl UiState {
         else {
             return;
         };
+        self.apply_tab_filter(self.tab_search_entry.text().as_str());
+        let scope = TabFilter::parse(&self.tab_search_entry.text());
+        let bound = self.bound_agent_panes();
+        let pages: std::collections::HashMap<_, _> = if scope.needs_active() {
+            (0..self.notebook.n_pages())
+                .filter_map(|index| self.notebook.nth_page(Some(index)))
+                .map(|page| (page.widget_name().to_string(), page))
+                .collect()
+        } else {
+            Default::default()
+        };
         let mut tabs = Vec::with_capacity(self.notebook.n_pages() as usize);
         let mut child = self.tab_strip.first_child();
         while let Some(widget) = child {
             child = widget.next_sibling();
             if let Some(id) = tab_num_for_widget(&widget) {
                 // The strip itself may be collapsed or mirrored in the sidebar.
-                tabs.push((id, widget.get_visible()));
+                let visible = if scope.needs_active() {
+                    widget
+                        .clone()
+                        .downcast::<ToggleButton>()
+                        .ok()
+                        .is_some_and(|button| {
+                            let page = pages.get(button.widget_name().as_str());
+                            let title = unsafe {
+                                button
+                                    .data::<gtk4::Label>("tab-title-label")
+                                    .map(|label| label.as_ref().text().to_string())
+                            }
+                            .unwrap_or_default();
+                            let state = self.tab_scope_state(&button, page, &scope, None);
+                            !page.is_some_and(|page| Self::page_is_agent_session(page, &bound))
+                                && scope.navigation_matches(&title, state)
+                        })
+                } else {
+                    widget.get_visible()
+                };
+                tabs.push((id, visible));
             }
         }
         let target = self.tab_history.borrow().target(action, current, &tabs);
