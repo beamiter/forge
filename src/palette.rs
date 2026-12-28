@@ -3,6 +3,8 @@
 //! Prefixes narrow the source: `>` actions, `@` persisted history, `:`
 //! workflows and `?` natural-language command generation.
 
+#[path = "../vendor/history_age.rs"]
+pub(crate) mod history_age;
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 use std::cmp::Reverse;
@@ -17,6 +19,7 @@ const FUZZY_SCORE_WEIGHT: i64 = 10_000;
 
 const MAX_AI_QUERY_BYTES: usize = 64 * 1024;
 const MAX_AI_QUERY_LABEL_CHARS: usize = 512;
+pub(crate) const MAX_PALETTE_QUERY_CHARS: i32 = 16 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PaletteMode {
@@ -34,6 +37,18 @@ pub(crate) struct Query {
 }
 
 impl Query {
+    /// Check the editor text before stripping a prefix or whitespace. A paste
+    /// clipped by GtkEntryBuffer may have lost a trailing exclusion.
+    pub(crate) fn from_editor(raw: &str, default_mode: PaletteMode) -> Option<Self> {
+        if raw.len() > 65_530
+            || (raw.len() > MAX_PALETTE_QUERY_CHARS as usize
+                && raw.chars().nth(MAX_PALETTE_QUERY_CHARS as usize).is_some())
+        {
+            return None;
+        }
+        Some(Self::parse(raw, default_mode))
+    }
+
     pub(crate) fn parse(raw: &str, default_mode: PaletteMode) -> Self {
         let trimmed = raw.trim_start();
         for (prefix, mode) in [
@@ -80,6 +95,10 @@ pub(crate) struct HistoryEntry {
     cwd: Option<Arc<str>>,
     exit_code: Option<i32>,
     detail: Arc<str>,
+    ended_at: Option<u64>,
+    // A live occurrence and the newest timed occurrence of the same command
+    // can have different outcomes and directories. Never join their fields.
+    saved_run: Option<Arc<Self>>,
 }
 
 impl HistoryEntry {
@@ -111,17 +130,56 @@ impl HistoryEntry {
             cwd: cwd.map(Arc::from),
             exit_code,
             detail: detail.into(),
+            ended_at: None,
+            saved_run: None,
         })
     }
 
     pub(crate) fn from_record(
         record: jterm_core::command_history::CommandHistoryRecord,
     ) -> Option<Self> {
-        Self::new(
+        let mut entry = Self::new(
             &record.command,
             record.cwd.as_deref(),
             Some(record.exit_code),
-        )
+        )?;
+        entry.ended_at = record.end_time_ms;
+        Some(entry)
+    }
+
+    pub(crate) fn attach_recorded(
+        &mut self,
+        record: jterm_core::command_history::CommandHistoryRecord,
+    ) {
+        if record.end_time_ms.is_none() || self.command.as_ref() != record.command {
+            return;
+        }
+        if self.exit_code == Some(record.exit_code) && self.cwd.as_deref() == record.cwd.as_deref()
+        {
+            self.ended_at = record.end_time_ms;
+        } else {
+            self.saved_run = Self::from_record(record).map(Arc::new);
+        }
+    }
+
+    fn occurrence(&self, timed: bool) -> &Self {
+        if timed {
+            self.saved_run.as_deref().unwrap_or(self)
+        } else {
+            self
+        }
+    }
+
+    pub(crate) fn directory_for_copy<'a>(rows: &'a [Self], accept: &Accept) -> Option<&'a str> {
+        let Accept::TypeCommand(command) = accept else {
+            return None;
+        };
+        rows.iter()
+            .flat_map(|row| std::iter::once(row).chain(row.saved_run.as_deref()))
+            .find(|row| Arc::ptr_eq(&row.command, command))?
+            .cwd
+            .as_deref()
+            .filter(|cwd| history_age::copyable_directory(cwd))
     }
 
     pub(crate) fn command(&self) -> &Arc<str> {
@@ -201,6 +259,7 @@ fn directory_matches(cwd: &str, directory: &str, descendants: bool) -> bool {
 struct HistoryFilter<'a> {
     outcome: Option<Outcome>,
     literals: Vec<HistoryLiteral<'a>>,
+    age: history_age::Window,
 }
 
 impl<'a> HistoryFilter<'a> {
@@ -269,6 +328,13 @@ impl<'a> HistoryFilter<'a> {
             let Some((key, value)) = token.split_once([':', '：']) else {
                 break;
             };
+            if history_age::is_key(key) {
+                if !filter.age.add(key, value) {
+                    return Err(history_age::HINT);
+                }
+                text = rest.trim_start();
+                continue;
+            }
             let outcome = match key {
                 "status" | "状态" => {
                     match value {
@@ -306,7 +372,7 @@ impl<'a> HistoryFilter<'a> {
         Ok((filter, text))
     }
 
-    fn matches(&self, row: &HistoryEntry) -> bool {
+    fn matches_at(&self, row: &HistoryEntry, opened_at: Option<u64>) -> bool {
         let status_matches = match self.outcome {
             None => true,
             Some(Outcome::Failed) => BlockOutcome::classify_foreground(row.exit_code).is_failure(),
@@ -317,7 +383,9 @@ impl<'a> HistoryFilter<'a> {
             Some(Outcome::Exit(code)) => row.exit_code == Some(code),
             Some(Outcome::Unknown) => row.exit_code.is_none(),
         };
-        status_matches && self.literals.iter().all(|term| term.matches(row))
+        status_matches
+            && self.age.matches(opened_at, row.ended_at)
+            && self.literals.iter().all(|term| term.matches(row))
     }
 }
 
@@ -430,10 +498,17 @@ fn preferred_agent_action(query: &str) -> Option<Action> {
 pub(crate) struct HistoryMatches {
     ranked: Vec<(Reverse<i64>, usize)>,
     hint: Option<&'static str>,
+    opened_at: Option<u64>,
+    timed: bool,
 }
 
 impl HistoryMatches {
+    #[cfg(test)]
     pub(crate) fn search(text: &str, history: &[HistoryEntry]) -> Self {
+        Self::search_at(text, history, history_age::now_ms())
+    }
+
+    pub(crate) fn search_at(text: &str, history: &[HistoryEntry], opened_at: Option<u64>) -> Self {
         match HistoryFilter::parse(text) {
             Ok((filter, needle)) => Self::rank(
                 &matcher_for(needle),
@@ -441,10 +516,13 @@ impl HistoryMatches {
                 needle,
                 history,
                 history.len(),
+                opened_at,
             ),
             Err(hint) => Self {
                 ranked: vec![],
                 hint: Some(hint),
+                opened_at,
+                timed: false,
             },
         }
     }
@@ -455,10 +533,13 @@ impl HistoryMatches {
         needle: &str,
         history: &[HistoryEntry],
         limit: usize,
+        opened_at: Option<u64>,
     ) -> Self {
         let mut ranked = Vec::new();
+        let timed = filter.age.active();
         for (index, item) in history.iter().enumerate() {
-            if !filter.matches(item) {
+            let item = item.occurrence(timed);
+            if !filter.matches_at(item, opened_at) {
                 continue;
             }
             let recency = (history.len() - index) as i64;
@@ -481,7 +562,12 @@ impl HistoryMatches {
         if !needle.is_empty() {
             ranked.sort_unstable();
         }
-        Self { ranked, hint: None }
+        Self {
+            ranked,
+            hint: None,
+            opened_at,
+            timed,
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -516,12 +602,17 @@ impl HistoryMatches {
             .skip(start)
             .take(limit)
             .map(|&(Reverse(score), index)| {
-                let item = &history[index];
+                let item = history[index].occurrence(self.timed);
                 Entry {
                     tier: 2,
                     score,
                     label: bounded_label(&item.command, 512),
-                    sublabel: Some(item.detail.to_string()),
+                    sublabel: Some(
+                        match history_age::age_label(self.opened_at, item.ended_at) {
+                            Some(age) => format!("{} · {age}", item.detail),
+                            None => item.detail.to_string(),
+                        },
+                    ),
                     right: None,
                     accept: Accept::TypeCommand(item.command.clone()),
                 }
@@ -540,6 +631,7 @@ fn matcher_for(needle: &str) -> SkimMatcherV2 {
         .element_limit(max_columns * 2)
 }
 
+#[cfg(test)]
 pub(crate) fn gather(
     query: &Query,
     keybindings: &KeybindingMap,
@@ -547,11 +639,29 @@ pub(crate) fn gather(
     workflows: &[Workflow],
     limit: usize,
 ) -> Vec<Entry> {
+    gather_at(
+        query,
+        keybindings,
+        history,
+        workflows,
+        limit,
+        history_age::now_ms(),
+    )
+}
+
+pub(crate) fn gather_at(
+    query: &Query,
+    keybindings: &KeybindingMap,
+    history: &[HistoryEntry],
+    workflows: &[Workflow],
+    limit: usize,
+    opened_at: Option<u64>,
+) -> Vec<Entry> {
     if limit == 0 {
         return Vec::new();
     }
     if query.mode == PaletteMode::History {
-        return HistoryMatches::search(&query.text, history).page(history, 0, limit);
+        return HistoryMatches::search_at(&query.text, history, opened_at).page(history, 0, limit);
     }
     let matcher = matcher_for(&query.text);
     let mut entries = Vec::new();
@@ -693,6 +803,7 @@ pub(crate) fn gather(
             &query.text,
             history,
             remaining,
+            opened_at,
         );
         entries.extend(matches.page(history, 0, remaining));
     }
@@ -748,6 +859,108 @@ fn match_score(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_overflow_cannot_authorize_a_valid_history_prefix() {
+        let limit = MAX_PALETTE_QUERY_CHARS as usize;
+        let mode = PaletteMode::History;
+        let input = "within:7d older:24h";
+        let padded = format!("{input:limit$}");
+        assert_eq!(Query::from_editor(&padded, mode).unwrap().text, padded);
+        for suffix in [" ", " o", " older:0d"] {
+            assert!(Query::from_editor(&format!("{padded}{suffix}"), mode).is_none());
+        }
+        assert!(Query::from_editor(&"界".repeat(limit), mode).is_some());
+        assert!(Query::from_editor(&"🌎".repeat(limit), mode).is_none());
+    }
+
+    #[test]
+    fn timed_duplicate_uses_the_saved_run_for_the_whole_row() {
+        let mut row = HistoryEntry::new("cargo test", Some("/newer"), Some(101)).unwrap();
+        row.attach_recorded(jterm_core::command_history::CommandHistoryRecord {
+            command: "cargo test".into(),
+            cwd: Some("/repo".into()),
+            exit_code: 0,
+            end_time_ms: Some(20),
+        });
+        let history = [row];
+        let matches =
+            |query| HistoryMatches::search_at(query, &history, Some(60_020)).page(&history, 0, 10);
+        for (query, expected) in [
+            ("within:1m exit:0 dir:/repo", "/repo"),
+            ("exit:101 dir:/newer", "/newer"),
+        ] {
+            let results = matches(query);
+            assert_eq!(results.len(), 1);
+            let selected = &results[0];
+            assert!(selected.sublabel.as_deref().unwrap().contains(expected));
+            assert_eq!(
+                HistoryEntry::directory_for_copy(&history, &selected.accept),
+                Some(expected)
+            );
+        }
+        assert!(matches("within:1m exit:101").is_empty());
+        assert!(matches("within:1m dir:/newer").is_empty());
+        assert!(matches("older:1m").is_empty());
+    }
+
+    #[test]
+    fn age_filters_intersect_and_preserve_the_recorded_directory_and_row_identity() {
+        let now = 10 * 86_400_000;
+        let make = |command: &str, ended_at| {
+            HistoryEntry::from_record(jterm_core::command_history::CommandHistoryRecord {
+                command: command.into(),
+                cwd: Some("/work/项目 folder".into()),
+                exit_code: 1,
+                end_time_ms: ended_at,
+            })
+            .unwrap()
+        };
+        let rows = vec![
+            make("recent", Some(now - 3_600_000)),
+            make("week", Some(now - 7 * 86_400_000)),
+            make("unknown", None),
+            make("future", Some(now + 1)),
+        ];
+        for (query, expected) in [
+            ("within:24h", vec!["recent"]),
+            ("近：8天 older:1d", vec!["week"]),
+            ("within:2d within:24h status:failed", vec!["recent"]),
+        ] {
+            let matches = HistoryMatches::search_at(query, &rows, Some(now)).page(&rows, 0, 20);
+            assert_eq!(
+                matches
+                    .iter()
+                    .map(|row| row.label.as_str())
+                    .collect::<Vec<_>>(),
+                expected,
+                "{query}"
+            );
+            assert_eq!(
+                HistoryEntry::directory_for_copy(&rows, &matches[0].accept),
+                Some("/work/项目 folder")
+            );
+        }
+        for query in [
+            "within:",
+            "older:0d",
+            "within:1q",
+            "-within:1d",
+            "within:1dgarbage",
+        ] {
+            let matches = HistoryMatches::search_at(query, &rows, Some(now)).page(&rows, 0, 20);
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0].accept, Accept::Unavailable);
+            assert_eq!(matches[0].label, history_age::HINT);
+        }
+        assert_eq!(
+            HistoryEntry::directory_for_copy(&rows, &Accept::TypeCommand(Arc::from("recent"))),
+            None
+        );
+        let escaped = HistoryFilter::parse("-- within:24h").unwrap();
+        assert!(!escaped.0.age.active());
+        assert_eq!(escaped.1, "within:24h");
+    }
 
     #[test]
     fn workspace_actions_are_discoverable_without_reserving_terminal_keys() {

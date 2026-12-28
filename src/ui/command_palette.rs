@@ -22,9 +22,11 @@ use crate::block_view::TermView;
 use crate::find_input::FindInput;
 use crate::keybindings::{Action, KeybindingMap};
 use crate::list_paging::ListMove;
-use crate::palette::{Accept, Entry, HistoryEntry, HistoryMatches, PaletteMode, Query};
+use crate::palette::{
+    history_age, Accept, Entry, HistoryEntry, HistoryMatches, PaletteMode, Query,
+    MAX_PALETTE_QUERY_CHARS,
+};
 
-const MAX_PALETTE_QUERY_CHARS: i32 = 16 * 1024;
 const PALETTE_CONTENT_WIDTH: i32 = 620;
 
 /// The live header search, action, history and workflow entry points all use
@@ -402,6 +404,7 @@ fn palette_navigation_hint(accept: Option<&Accept>) -> &'static str {
 }
 
 struct PaletteSnapshot {
+    opened_at: Option<u64>,
     history: Arc<PaletteHistoryLoad>,
     workflows: Vec<crate::workflows::Workflow>,
 }
@@ -466,16 +469,28 @@ fn merge_palette_history(
     if limit == 0 {
         return Vec::new();
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut indices = std::collections::HashMap::new();
     let mut merged = Vec::with_capacity(limit.min(live.len().saturating_add(persisted.len())));
-    for entry in live
-        .into_iter()
-        .chain(persisted.into_iter().filter_map(HistoryEntry::from_record))
-    {
-        if seen.insert(entry.command().clone()) {
+    for entry in live {
+        if merged.len() == limit {
+            break;
+        }
+        if !indices.contains_key(entry.command()) {
+            indices.insert(entry.command().clone(), merged.len());
             merged.push(entry);
-            if merged.len() == limit {
-                break;
+        }
+    }
+    let mut saved = std::collections::HashSet::new();
+    for record in persisted {
+        if !saved.insert(record.command.clone()) {
+            continue;
+        }
+        if let Some(&i) = indices.get(record.command.as_str()) {
+            merged[i].attach_recorded(record);
+        } else if merged.len() < limit {
+            if let Some(entry) = HistoryEntry::from_record(record) {
+                indices.insert(entry.command().clone(), merged.len());
+                merged.push(entry);
             }
         }
     }
@@ -509,6 +524,7 @@ fn palette_placeholder(mode: PaletteMode) -> &'static str {
 #[derive(Default)]
 struct HistoryPages {
     matches: HistoryMatches,
+    opened_at: Option<u64>,
     start: usize,
 }
 
@@ -527,7 +543,7 @@ impl HistoryPages {
             PaletteRefresh::Previous if self.has_previous() => self.start -= MAX_PALETTE_RESULTS,
             PaletteRefresh::Previous | PaletteRefresh::Next => return false,
             PaletteRefresh::Sources | PaletteRefresh::Query => {
-                self.matches = HistoryMatches::search(query, history);
+                self.matches = HistoryMatches::search_at(query, history, self.opened_at);
                 self.start = selected
                     .filter(|_| reason == PaletteRefresh::Sources)
                     .and_then(|accept| self.matches.position(history, accept))
@@ -722,6 +738,7 @@ impl UiState {
         };
         (
             PaletteSnapshot {
+                opened_at: history_age::now_ms(),
                 history: history.snapshot().value,
                 workflows: self.workflow_library.snapshot().value.as_ref().clone(),
             },
@@ -730,12 +747,13 @@ impl UiState {
     }
 
     fn gather_palette_entries(&self, query: &Query, snapshot: &PaletteSnapshot) -> Vec<Entry> {
-        let mut entries = crate::palette::gather(
+        let mut entries = crate::palette::gather_at(
             query,
             &self.keybinding_map.borrow(),
             &snapshot.history.entries,
             &snapshot.workflows,
             MAX_PALETTE_RESULTS,
+            snapshot.opened_at,
         );
         if std::env::var_os("FORGE_SAFE_MODE").is_some() {
             entries.retain(|entry| {
@@ -1089,6 +1107,14 @@ impl UiState {
         self.show_unified_command_palette(PaletteMode::All);
     }
 
+    fn show_history_directory_toast(&self, message: &str) {
+        let toast = adw::Toast::new("");
+        toast.set_use_markup(false);
+        toast.set_title(message);
+        toast.set_timeout(2);
+        self.toast_overlay.add_toast(toast);
+    }
+
     pub(crate) fn show_unified_command_palette(&self, initial_mode: PaletteMode) {
         // `force_close` emits `closed` synchronously; release this borrow first
         // so its callback can clear the slot without a RefCell re-entry panic.
@@ -1111,6 +1137,7 @@ impl UiState {
         let library = self.workflow_library.snapshot().value;
         // Queue this opening's history before optional workflow discovery.
         let (snapshot, history_load) = self.palette_snapshot();
+        let opened_at = snapshot.opened_at;
         self.refresh_workflow_library();
         let snapshot = Rc::new(RefCell::new(snapshot));
         let dialog = unified_palette_dialog(initial_mode);
@@ -1121,7 +1148,8 @@ impl UiState {
             .delegate()
             .and_then(|delegate| delegate.downcast::<gtk4::Text>().ok())
         {
-            text.set_max_length(MAX_PALETTE_QUERY_CHARS);
+            // Retain one extra character so a truncated paste is detectable.
+            text.set_max_length(MAX_PALETTE_QUERY_CHARS + 1);
             // The dialog has its own key path, separate from the window's
             // terminal shortcuts. Apply the same configured editing actions.
             let keys = EventControllerKey::new();
@@ -1148,6 +1176,8 @@ impl UiState {
                 r#"Use cmd:"cargo test" for command text or cwd:project for part of a directory."#,
                 "\nUse dir:/project for that directory alone or tree:/project to include subdirectories.",
                 "\nExclude matches with a minus sign, e.g. @tree:/project -tree:/project/tmp cmd:cargo",
+                "\nwithin:7d older:24h · Alt+D copies the selected recorded directory",
+
             ),
         ));
         filter.update_property(&[gtk4::accessible::Property::Label("Search commands")]);
@@ -1273,11 +1303,17 @@ impl UiState {
         history_status.set_wrap(true);
         history_status.add_css_class("dim-label");
         history_status.set_visible(history_load.snapshot().loading);
-        body.append(&history_status);
+        // The background loaders own each label's visibility. Scope their
+        // containers independently when a prefix changes the active source.
+        let history_notice = GBox::new(Orientation::Vertical, 0);
+        history_notice.append(&history_status);
+        body.append(&history_notice);
         let load_status = Label::new(Some("Refreshing workflows…"));
         load_status.set_wrap(true);
         load_status.add_css_class("dim-label");
-        body.append(&load_status);
+        let workflow_notice = GBox::new(Orientation::Vertical, 0);
+        workflow_notice.append(&load_status);
+        body.append(&workflow_notice);
         body.append(&empty_state);
         body.append(&scrolled);
         body.append(&footer);
@@ -1292,7 +1328,12 @@ impl UiState {
             let entries = entries.clone();
             let snapshot = snapshot.clone();
             let rendered_query = RefCell::new(None::<String>);
-            let pages = RefCell::new(HistoryPages::default());
+            let history_notice = history_notice.downgrade();
+            let workflow_notice = workflow_notice.downgrade();
+            let pages = RefCell::new(HistoryPages {
+                opened_at,
+                ..HistoryPages::default()
+            });
             Rc::new(move |query: &str, reason: PaletteRefresh| {
                 // Navigation and background loads can beat the delayed
                 // search-changed signal. Always render new text on page one.
@@ -1308,7 +1349,32 @@ impl UiState {
                     .selected_row()
                     .filter(|_| reason == PaletteRefresh::Sources)
                     .map(|row| row.index() as usize);
-                let parsed = Query::parse(query, initial_mode);
+                let parsed = Query::from_editor(query, initial_mode);
+                if let Some(notice) = history_notice.upgrade() {
+                    notice.set_visible(parsed.as_ref().is_some_and(|q| {
+                        matches!(q.mode, PaletteMode::All | PaletteMode::History)
+                    }));
+                }
+                if let Some(notice) = workflow_notice.upgrade() {
+                    notice.set_visible(parsed.as_ref().is_some_and(|q| {
+                        matches!(q.mode, PaletteMode::All | PaletteMode::Workflows)
+                    }));
+                }
+                let Some(parsed) = parsed else {
+                    let warning = Entry {
+                        tier: 2,
+                        score: 0,
+                        label: "Query too long".into(),
+                        sublabel: Some("Shorten the search to see results.".into()),
+                        right: None,
+                        accept: Accept::Unavailable,
+                    };
+                    entries.replace(vec![warning]);
+                    render_rows(&list, &entries.borrow());
+                    sync_palette_chrome(&entries.borrow(), None);
+                    *rendered_query.borrow_mut() = Some(query.to_string());
+                    return;
+                };
                 let next = if parsed.mode == PaletteMode::History {
                     let snapshot = snapshot.borrow();
                     let history = &snapshot.history.entries;
@@ -1366,6 +1432,7 @@ impl UiState {
             filter.connect_search_changed(move |entry| refresh_query(&entry.text()));
         }
 
+        let directory_target = input_target.clone();
         let activate = {
             let ui = self.clone();
             let entries = entries.clone();
@@ -1438,6 +1505,60 @@ impl UiState {
             });
         }
 
+        let directory_ui = self.clone();
+        let directory_dialog = dialog.downgrade();
+        let directory_filter = filter.downgrade();
+        let directory_entries = entries.clone();
+        let directory_snapshot = snapshot.clone();
+        let directory_list = list.downgrade();
+        let directory_refresh = refresh.clone();
+        let directory_copy: Rc<dyn Fn()> = Rc::new(move || {
+            let (Some(filter), Some(list), Some(dialog)) = (
+                directory_filter.upgrade(),
+                directory_list.upgrade(),
+                directory_dialog.upgrade(),
+            ) else {
+                return;
+            };
+            if !dialog.is_mapped() {
+                return;
+            }
+            let query = filter.text();
+            if Query::parse(&query, initial_mode).mode != PaletteMode::History {
+                return;
+            }
+            directory_refresh(&query, PaletteRefresh::Query);
+            let current = directory_ui
+                .current_pane_leaf()
+                .map(|leaf| leaf.root_widget());
+            if super::reference_shell::private_session(&directory_ui)
+                || !current.as_ref().is_some_and(|widget| widget.is_mapped())
+                || directory_target.as_ref().and_then(|weak| weak.upgrade()) != current
+            {
+                directory_ui.show_history_directory_toast(
+                    "The recorded directory is unavailable or private.",
+                );
+                return;
+            }
+            let Some(row) = list.selected_row() else {
+                return;
+            };
+            let entries = directory_entries.borrow();
+            let Some(entry) = entries.get(row.index() as usize) else {
+                return;
+            };
+            let snapshot = directory_snapshot.borrow();
+            let Some(directory) =
+                HistoryEntry::directory_for_copy(&snapshot.history.entries, &entry.accept)
+            else {
+                directory_ui.show_history_directory_toast(
+                    "This command has no available recorded directory.",
+                );
+                return;
+            };
+            directory_ui.window.clipboard().set_text(directory);
+            directory_ui.show_history_directory_toast("Recorded directory copied.");
+        });
         let bindings = self.keybinding_map.clone();
         let (keys, input) = palette_controller(
             move |key, state| palette_toggle_key(initial_mode, key, state, &bindings.borrow()),
@@ -1448,6 +1569,25 @@ impl UiState {
             refresh.clone(),
             activate,
         );
+        let directory_input = input.clone();
+        let directory_bindings = self.keybinding_map.clone();
+        keys.connect_key_pressed(move |_, key, code, state| {
+            let mods = state & gtk4::accelerator_get_default_mod_mask();
+            if !matches!(key, Key::d | Key::D)
+                || mods != ModifierType::ALT_MASK
+                || directory_input.resume_preedit()
+            {
+                return false.into();
+            }
+            if crate::app::chord_from_gdk(key, state)
+                .is_some_and(|chord| directory_bindings.borrow().lookup(&chord).is_some())
+            {
+                return false.into();
+            }
+            crate::enter_ownership::claim_shortcut(code);
+            directory_copy();
+            true.into()
+        });
         pager.connect(&filter, &input, &refresh);
         dialog.add_controller(keys);
 
@@ -2354,12 +2494,36 @@ mod tests {
         );
         assert_eq!(
             merged[1],
-            HistoryEntry::new("cargo test", Some("/newer"), Some(101)).unwrap(),
+            {
+                let mut live = HistoryEntry::new("cargo test", Some("/newer"), Some(101)).unwrap();
+                live.attach_recorded(jterm_core::command_history::CommandHistoryRecord {
+                    command: "cargo test".into(),
+                    cwd: Some("/repo".into()),
+                    exit_code: 0,
+                    end_time_ms: Some(20),
+                });
+                live
+            },
             "live history wins duplicates"
+        );
+        let old =
+            super::HistoryMatches::search_at("within:1m exit:0 dir:/repo", &merged, Some(60_020))
+                .page(&merged, 0, 100);
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].label, "cargo test");
+        assert_eq!(
+            HistoryEntry::directory_for_copy(&merged, &old[0].accept),
+            Some("/repo")
         );
         assert_eq!(
             merged[2],
-            HistoryEntry::new("git status", Some("/repo"), Some(1)).unwrap()
+            HistoryEntry::from_record(jterm_core::command_history::CommandHistoryRecord {
+                command: "git status".into(),
+                cwd: Some("/repo".into()),
+                exit_code: 1,
+                end_time_ms: Some(10)
+            })
+            .unwrap()
         );
     }
 
