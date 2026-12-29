@@ -94,6 +94,8 @@ fn jvide_title_masks_only_the_display_label() {
         ("JVide [+] · id_ed25519", "JVide"),
         ("JVide · client.PEM", "JVide"),
         ("JVide [+] · 结算.py", "JVide [+] · 结算.py"),
+        ("JVide [*] · 预览.py", "JVide [*] · 预览.py"),
+        ("JVide [*] · credentials", "JVide"),
         ("Shell", "Shell"),
     ] {
         let osc = format!("\x1b]2;{raw}\x07");
@@ -115,6 +117,7 @@ fn jvide_title_is_temporary_even_when_pty_reads_split_utf8() {
         ("\x1b[?1049h\x1b[22;2t\x1b[22;2t\x1b]2;JVide\x07", "JVide"),
         ("\x1b]2;JVide · 项目.rs\x07", "JVide · 项目.rs"),
         ("\x1b]2;JVide [+] · 项目.rs\x07", "JVide [+] · 项目.rs"),
+        ("\x1b]2;JVide [*] · 预览.rs\x07", "JVide [*] · 预览.rs"),
         // :! can set a new title. Rebuild the editor's pair from the outer
         // shell title so neither the next excursion nor exit inherits it.
         ("\x1b[23;2t\x1b[?1049l", "Shell"),
@@ -190,6 +193,9 @@ fn jvide_menu_tracks_active_and_background_titles_in_place() {
     assert_eq!(before.ellipsize(), EllipsizeMode::Middle);
     assert_eq!(label(&background).text(), "JVide [+] · 项目.rs");
     assert_eq!(background.tooltip_text().unwrap(), "JVide [+] · 项目.rs");
+    second.set_text("JVide [*] · 检查.rs");
+    assert_eq!(label(&background).text(), "JVide [*] · 检查.rs");
+    assert_eq!(label(&background).ellipsize(), EllipsizeMode::Middle);
     second.set_text("Private");
     assert_eq!(label(&background).text(), "Private");
     assert_eq!(label(&background).ellipsize(), EllipsizeMode::End);

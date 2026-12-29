@@ -393,6 +393,10 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 两端的编辑标记和扩展名。悬停可查看完整的公开标题。
 如需关闭标题同步，可在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title = 0`。
 
+新版 JVide 用 `[+]` 表示当前文件有未保存的修改。切到没有修改的文件后，
+若其他本地文件仍有修改，标题会显示 `[*]`，文件名仍是当前文件。
+如需隐藏 `[*]`，可在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title_others = 0`。
+
 Forge 会复核 JVide 自动标题。收到以点开头的文件名、`id_ed25519` 等凭据名或 `client.pem` 等密钥文件名时，只显示 `JVide`。如果传来的文件名带有目录、不可见格式字符或超过 48 个 Unicode 字符，也会隐藏文件名和修改标记。普通 Shell 标题和手动命名保持原样。
 
 启动本地交互式 Shell 时，Forge 根据窗格背景色把 `JTERM_JVIDE_BACKGROUND`

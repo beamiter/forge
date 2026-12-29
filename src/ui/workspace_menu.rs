@@ -6,7 +6,7 @@ use gtk4::{Button, Label, Notebook, Popover, Widget};
 /// fits the public label to the available pixels, including after a resize.
 pub(crate) fn title_ellipsis(public: &str) -> gtk4::pango::EllipsizeMode {
     use gtk4::pango::EllipsizeMode;
-    if public.starts_with("JVide · ") || public.starts_with("JVide [+] · ") {
+    if crate::jvide_title::parts(public).is_some() {
         EllipsizeMode::Middle
     } else {
         EllipsizeMode::End
