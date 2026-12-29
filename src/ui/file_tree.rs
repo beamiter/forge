@@ -1368,20 +1368,20 @@ fn issue_directory_scan_revision(
     revisions: &mut DirectoryScanRevisions,
     dir: &Path,
 ) -> DirectoryScanRequest {
-    let revision = revisions
-        .get(dir)
-        .map(|request| request.revision)
-        .unwrap_or(0)
-        .wrapping_add(1);
-    if let Some(previous) = revisions.get(dir) {
-        previous.cancel.cancel();
-    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    // The previous request may already have queued a result on the GTK
+    // thread when its subtree is removed. Reopening the same path must
+    // not reuse its revision, even after the map entry has been evicted.
+    static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
     let request = DirectoryScanRequest {
-        revision,
+        revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
         cancel: remote_fs::CancelToken::default(),
         pending: true,
     };
-    revisions.insert(dir.to_path_buf(), request.clone());
+    if let Some(previous) = revisions.insert(dir.to_path_buf(), request.clone()) {
+        previous.cancel.cancel();
+    }
     request
 }
 
@@ -2485,28 +2485,19 @@ fn retry_wait_label(remaining: Duration) -> String {
 /// Replace only the transient state row; every real child retains its object
 /// identity and remains usable while a refresh runs or after it fails.
 fn set_directory_status(store: &gio::ListStore, dir: &Path, status: DirectoryRowStatus) {
-    clear_directory_status(store);
-    store.append(&glib::BoxedAnyObject::new(FileEntry::directory_status(
-        dir, status,
-    )));
+    // Scans publish only real rows. The one optional transient row is
+    // always appended, so a status transition needs just one tail splice.
+    let end = store.n_items();
+    let position = trailing_directory_status(store).unwrap_or(end);
+    let row = glib::BoxedAnyObject::new(FileEntry::directory_status(dir, status));
+    store.splice(position, end - position, &[row]);
 }
 
-fn clear_directory_status(store: &gio::ListStore) {
-    let mut index = store.n_items();
-    while index > 0 {
-        index -= 1;
-        let is_status = store
-            .item(index)
-            .and_then(|item| item.downcast::<glib::BoxedAnyObject>().ok())
-            .is_some_and(|boxed| {
-                boxed
-                    .try_borrow::<FileEntry>()
-                    .is_ok_and(|entry| !entry.is_item())
-            });
-        if is_status {
-            store.remove(index);
-        }
-    }
+fn trailing_directory_status(store: &gio::ListStore) -> Option<u32> {
+    let index = store.n_items().checked_sub(1)?;
+    let boxed = store.item(index).and_downcast::<glib::BoxedAnyObject>()?;
+    let entry = boxed.try_borrow::<FileEntry>().ok()?;
+    (!entry.is_item()).then_some(index)
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -2516,8 +2507,31 @@ struct StoreReconcileDelta {
     inserted_rows: usize,
 }
 
-fn path_is_in_removed_subtree(path: &Path, removed: &[PathBuf]) -> bool {
-    removed.iter().any(|root| path.starts_with(root))
+/// A listing delta removes siblings. Index their exact names once across
+/// all five caches instead of scanning the entire delta for each path.
+fn removed_subtree_matcher(removed: &[PathBuf]) -> impl Fn(&Path) -> bool + '_ {
+    let siblings = removed
+        .first()
+        .and_then(|root| root.parent())
+        .filter(|&parent| {
+            removed.len() > 1
+                && removed
+                    .iter()
+                    .all(|root| root.parent() == Some(parent) && root.file_name().is_some())
+        })
+        .map(|parent| {
+            let names: HashSet<_> = removed.iter().filter_map(|root| root.file_name()).collect();
+            (parent, names)
+        });
+    move |path| {
+        let Some((parent, names)) = &siblings else {
+            return removed.iter().any(|root| path.starts_with(root));
+        };
+        path.strip_prefix(parent)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .is_some_and(|child| names.contains(child.as_os_str()))
+    }
 }
 
 fn invalidate_removed_subtrees_parts(
@@ -2531,10 +2545,11 @@ fn invalidate_removed_subtrees_parts(
     if removed.is_empty() {
         return;
     }
+    let is_removed = removed_subtree_matcher(removed);
     {
         let mut revisions = revisions.borrow_mut();
         revisions.retain(|path, request| {
-            let keep = !path_is_in_removed_subtree(path, removed);
+            let keep = !is_removed(path);
             if !keep {
                 request.cancel.cancel();
             }
@@ -2548,16 +2563,14 @@ fn invalidate_removed_subtrees_parts(
     }
     child_stores
         .borrow_mut()
-        .retain(|path, _| !path_is_in_removed_subtree(path, removed));
-    snapshots
-        .borrow_mut()
-        .retain(|path, _| !path_is_in_removed_subtree(path, removed));
+        .retain(|path, _| !is_removed(path));
+    snapshots.borrow_mut().retain(|path, _| !is_removed(path));
     selection_after_refresh
         .borrow_mut()
-        .retain(|path, _| !path_is_in_removed_subtree(path, removed));
+        .retain(|path, _| !is_removed(path));
     failures
         .borrow_mut()
-        .retain(|(_, path), _| !path_is_in_removed_subtree(path, removed));
+        .retain(|(_, path), _| !is_removed(path));
 }
 
 /// Replace a store's contents with the minimal set of removals/insertions so
@@ -7748,6 +7761,37 @@ mod tests {
     }
 
     #[test]
+    fn evicted_scan_result_cannot_complete_a_reopened_directory() {
+        let mut revisions = DirectoryScanRevisions::new();
+        let dir = Path::new("/remote/src");
+        let old = issue_directory_scan_revision(&mut revisions, dir);
+        // Simulate subtree eviction after a worker sent its result but
+        // before the main loop delivered it.
+        revisions.remove(dir).unwrap().cancel.cancel();
+        let fresh = issue_directory_scan_revision(&mut revisions, dir);
+        assert!(!directory_scan_revision_is_current(
+            &revisions,
+            dir,
+            old.revision
+        ));
+        assert!(!complete_directory_scan_revision(
+            &mut revisions,
+            dir,
+            old.revision
+        ));
+        assert!(directory_scan_revision_is_pending(
+            &revisions,
+            dir,
+            fresh.revision
+        ));
+        assert!(complete_directory_scan_revision(
+            &mut revisions,
+            dir,
+            fresh.revision
+        ));
+    }
+
+    #[test]
     fn directory_scan_has_a_hard_entry_limit() {
         let root = std::env::temp_dir().join(format!(
             "forge-file-tree-limit-{}-{}",
@@ -8043,6 +8087,11 @@ mod tests {
         store.append(&first);
         store.append(&second);
 
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        store.connect_items_changed({
+            let changes = changes.clone();
+            move |_, index, removed, added| changes.borrow_mut().push((index, removed, added))
+        });
         set_directory_status(&store, Path::new("/p"), refreshing.clone());
         assert_eq!(
             store_paths(&store),
@@ -8061,6 +8110,7 @@ mod tests {
                 last_good: None,
             },
         );
+        assert_eq!(*changes.borrow(), [(2, 0, 1), (2, 1, 1)]);
         assert_eq!(store.n_items(), 3, "the prior status row is replaced");
         let error = store_entry_for_test(&store, 2);
         assert!(error
@@ -8417,19 +8467,47 @@ mod tests {
 
     #[test]
     fn removed_directory_invalidation_is_component_aware_and_recursive() {
-        let removed = vec![PathBuf::from("/remote/src")];
-        assert!(path_is_in_removed_subtree(
-            Path::new("/remote/src"),
-            &removed
-        ));
-        assert!(path_is_in_removed_subtree(
-            Path::new("/remote/src/deep/cache"),
-            &removed
-        ));
-        assert!(!path_is_in_removed_subtree(
-            Path::new("/remote/src-old"),
-            &removed
-        ));
+        for roots in [
+            vec!["/remote/src"],
+            vec!["/remote/src", "/remote/tests"],
+            vec!["/remote/src", "/another/tests"],
+            vec!["src", "tests"],
+            vec![],
+        ] {
+            let removed: Vec<_> = roots.into_iter().map(PathBuf::from).collect();
+            let is_removed = removed_subtree_matcher(&removed);
+            for path in [
+                "/remote/src",
+                "/remote/src/deep/cache",
+                "/remote/src-old",
+                "/remote",
+                "/remote/tests/sub",
+                "/remote/./src//dir",
+                "/other/src",
+                "/another/tests",
+                "src",
+                "tests/sub",
+                "src-old",
+            ] {
+                let path = Path::new(path);
+                assert_eq!(
+                    is_removed(path),
+                    removed.iter().any(|root| path.starts_with(root)),
+                    "path={path:?}, removed={removed:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn removed_sibling_index_preserves_non_utf8_names() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = |byte| Path::new("/remote").join(std::ffi::OsStr::from_bytes(&[byte]));
+        let removed = [path(0xfe), path(b'a')];
+        let is_removed = removed_subtree_matcher(&removed);
+        assert!(is_removed(&path(0xfe).join("nested")));
+        assert!(!is_removed(&path(0xff).join("nested")));
     }
 
     #[test]
@@ -8794,7 +8872,9 @@ mod tests {
         assert_eq!(snapshot.len(), 1, "skip the selected status row");
         assert_eq!(snapshot[0].path, Path::new("/r/future-match.txt"));
         model.selection.unselect_all();
-        clear_directory_status(&model.root_store);
+        model
+            .root_store
+            .remove(trailing_directory_status(&model.root_store).unwrap());
         model.reapply_filter();
         assert_eq!(model.filter_model.n_items(), 1);
         assert_eq!(changes.get(), 2, "an unchanged listing avoids a refilter");
