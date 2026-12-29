@@ -3,7 +3,7 @@
 //! Keep in sync across Anvil, Forge, Ember, Frost and Aether.
 use jterm_core::codex_preview::Action;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
@@ -276,19 +276,25 @@ fn utf16_source(bytes: &[u8], truncated: bool) -> Option<String> {
         [0xfe, 0xff] => u16::from_be_bytes,
         _ => return None,
     };
-    if bytes.len() % 2 != 0 {
+    let (pairs, remainder) = bytes[2..].as_chunks::<2>();
+    if !remainder.is_empty() {
         return None;
     }
-    let mut units: Vec<_> = bytes[2..]
-        .chunks_exact(2)
-        .map(|b| convert([b[0], b[1]]))
-        .collect();
-    if truncated && matches!(units.last(), Some(0xd800..=0xdbff)) {
-        units.pop();
+    // The byte limit can split a surrogate pair. Only discard a final
+    // high surrogate at that boundary, never a malformed unit inside it.
+    let pairs = match pairs.split_last() {
+        Some((last, rest)) if truncated && matches!(convert(*last), 0xd800..=0xdbff) => rest,
+        _ => pairs,
+    };
+    let mut text = String::with_capacity(pairs.len());
+    for scalar in char::decode_utf16(pairs.iter().copied().map(convert)) {
+        let c = scalar.ok()?;
+        if c == '\0' {
+            return None;
+        }
+        text.push(c);
     }
-    String::from_utf16(&units)
-        .ok()
-        .filter(|s| !s.contains('\0'))
+    Some(text)
 }
 
 fn source(file: File, size: u64) -> io::Result<Document> {
@@ -348,37 +354,56 @@ fn source(file: File, size: u64) -> io::Result<Document> {
     })
 }
 
-fn decode(bytes: &[u8], page: usize) -> Option<Document> {
-    let end = bytes.iter().take(256).position(|b| *b == b'\n')?;
-    let mut header = std::str::from_utf8(&bytes[..end]).ok()?.splitn(4, ' ');
-    let pages: usize = header.next()?.parse().ok()?;
-    let width: u32 = header.next()?.parse().ok()?;
-    let height: u32 = header.next()?.parse().ok()?;
-    let label = visible(header.next()?);
-    if page >= pages || pages > 10000 || label.is_empty() {
-        return None;
+/// An empty stream is distinct from malformed output. Only the former can
+/// accompany the helper's "page missing" exit status.
+fn decode(mut input: impl BufRead, page: usize) -> io::Result<Option<Document>> {
+    let mut header = Vec::with_capacity(256);
+    if input.by_ref().take(256).read_until(b'\n', &mut header)? == 0 {
+        return Ok(None);
     }
-    let data = &bytes[end + 1..];
+    let invalid = io::ErrorKind::InvalidData;
+    let mut fields = std::str::from_utf8(header.strip_suffix(b"\n").ok_or(invalid)?)
+        .map_err(|_| invalid)?
+        .splitn(4, ' ');
+    let pages: usize = fields.next().ok_or(invalid)?.parse().map_err(|_| invalid)?;
+    let width: u32 = fields.next().ok_or(invalid)?.parse().map_err(|_| invalid)?;
+    let height: u32 = fields.next().ok_or(invalid)?.parse().map_err(|_| invalid)?;
+    let label = visible(fields.next().ok_or(invalid)?);
+    if page >= pages || pages > 10000 || label.is_empty() {
+        return Err(invalid.into());
+    }
     let content = match (width, height) {
-        (0, 0) if data.len() <= TEXT_LIMIT * 4 => {
-            Content::Text(visible(std::str::from_utf8(data).ok()?))
+        (0, 0) => {
+            let mut text = String::new();
+            input
+                .take((TEXT_LIMIT * 4 + 1) as u64)
+                .read_to_string(&mut text)?;
+            if text.len() > TEXT_LIMIT * 4 {
+                return Err(invalid.into());
+            }
+            Content::Text(visible(&text))
         }
-        (1..=4096, 1..=4096)
-            if width * height <= PIXELS as u32 && data.len() == (width * height * 4) as usize =>
-        {
+        (1..=4096, 1..=4096) if width * height <= PIXELS as u32 => {
+            // Read directly into the buffer transferred to GTK. A second
+            // page-sized allocation here can cost another 16 MiB per worker.
+            let mut rgba = vec![0; (width * height * 4) as usize];
+            input.read_exact(&mut rgba)?;
+            if !input.fill_buf()?.is_empty() {
+                return Err(invalid.into());
+            }
             Content::Image {
                 width,
                 height,
-                rgba: data.to_vec(),
+                rgba,
             }
         }
-        _ => return None,
+        _ => return Err(invalid.into()),
     };
-    Some(Document {
+    Ok(Some(Document {
         label,
         pages,
         content,
-    })
+    }))
 }
 
 /// A valid document has fewer pages now. Only this error permits a retry on page one.
@@ -454,22 +479,22 @@ fn render(file: File, size: u64, kind: &str, ext: &str, page: usize) -> Result<D
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Preview requires system Python 3: {e}"))?;
-    let mut bytes = Vec::new();
-    let result = child
-        .stdout
-        .take()
-        .unwrap()
-        .take((PIXELS * 4 + 257) as u64)
-        .read_to_end(&mut bytes);
+    // Moving stdout into decode closes it before wait, including when a
+    // bad header or surplus bytes cause us to stop reading early.
+    let result = decode(BufReader::new(child.stdout.take().unwrap()), page);
     let status = child.wait().map_err(|e| e.to_string())?;
-    result.map_err(|e| e.to_string())?;
-    if status.code() == Some(42) && page > 0 && bytes.is_empty() {
-        return Err(PAGE_MISSING.into());
-    }
-    if status.success() {
-        if let Some(document) = decode(&bytes, page) {
-            return Ok(document);
+    match result {
+        Ok(None) if status.code() == Some(42) && page > 0 => return Err(PAGE_MISSING.into()),
+        Ok(Some(doc)) if status.success() => return Ok(doc),
+        Err(e)
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            return Err(e.to_string());
         }
+        _ => {}
     }
     let hint = match kind {
         "pdf" => "PDF · check poppler-utils or password protection",
@@ -532,6 +557,11 @@ mod tests {
         );
         assert!(utf16_source(b"\xff\xfe\0\xd8", false).is_none());
         assert!(utf16_source(b"\xfe\xff\0", false).is_none());
+        assert!(utf16_source(b"\xfe\xff\xd8\0\0a", true).is_none());
+        assert!(utf16_source(b"\xff\xfeA\0\0\0B\0", false).is_none());
+        for bytes in [b"\xfe\xff\xd8\x3d\xde\x80", b"\xff\xfe\x3d\xd8\x80\xde"] {
+            assert_eq!(utf16_source(bytes, true).as_deref(), Some("🚀"));
+        }
         for name in [
             "case.SQLite3",
             "layers.ORA",
@@ -623,15 +653,46 @@ mod tests {
 
     #[test]
     fn protocol_rejects_partial_pixels_and_stale_pages() {
-        assert!(decode(b"2 1 1 PDF\n1234", 1).is_some());
+        let input = b"2 1 1 PDF\n1234".as_slice();
+        let doc = decode(BufReader::with_capacity(1, input), 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(doc.pages, 2);
+        assert!(
+            matches!(doc.content, Content::Image { width: 1, height: 1, rgba } if rgba == b"1234")
+        );
+        assert!(decode(&[][..], 1).unwrap().is_none());
         for invalid in [
             b"2 1 1 PDF\n123".as_slice(),
+            b"2 1 1 PDF\n12345",
             b"1 1 1 PDF\n1234",
             b"2 99999 1 PDF\n",
+            b"2 4096 4096 PDF\n",
             b"2 0 0 T\n\xff",
+            b"2 0 0 no newline",
         ] {
-            assert!(decode(invalid, 1).is_none());
+            assert!(decode(invalid, 1).is_err());
         }
+    }
+
+    #[test]
+    fn preview_stream_stops_at_header_and_text_limits() {
+        let mut header = b"1 0 0 ".to_vec();
+        header.resize(255, b'x');
+        header.push(b'\n');
+        assert!(decode(header.as_slice(), 0).unwrap().is_some());
+        header.insert(0, b'0');
+        let mut stream = header.as_slice();
+        assert!(decode(&mut stream, 0).is_err());
+        assert_eq!(stream, b"\n");
+
+        let mut data = b"1 0 0 Text\n".to_vec();
+        data.extend(std::iter::repeat_n(b'a', TEXT_LIMIT * 4));
+        assert!(decode(data.as_slice(), 0).unwrap().is_some());
+        data.extend_from_slice(b"xy");
+        let mut stream = data.as_slice();
+        assert!(decode(&mut stream, 0).is_err());
+        assert_eq!(stream, b"y");
     }
 
     #[test]

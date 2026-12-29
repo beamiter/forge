@@ -261,6 +261,36 @@ class Documents(unittest.TestCase):
         self.assertIn("201–400 / 400", label)
         self.assertIn("red, ↵ small", body)
 
+    def test_delimited_pages_follow_logical_rows_when_final_record_adds_columns(self):
+        # Blank records count, while quoted newlines at both block boundaries
+        # do not. Only the final row establishes that each block has 3 pages.
+        raw = 'ID|"Column\nname"\r\n' + "early|old\n" * 199
+        raw += '200|"old\r\nvalue"\r\r202|"中文|note"\n'
+        raw += "middle|row\r\n" * 197 + '400|"last ""quoted""\nline"\r\n'
+        raw += "401" + "|" * 32 + "末列"
+        for ext, sep, encoding in (("csv", ",", "gb18030"), ("psv", "|", "utf-16")):
+            data = raw.replace("|", sep).encode(encoding)
+            pages, label, body = decode("records", ext, data, 3)
+            self.assertEqual(pages, 9)
+            self.assertIn("201–400 / 401", label)
+            lines = body.splitlines()
+            self.assertEqual(len(lines), 202)
+            self.assertIn("Column ↵ name", lines[0])
+            self.assertFalse(lines[2].strip(" │"))
+            self.assertIn("中文" + sep + "note", lines[3])
+            self.assertIn('last "quoted" ↵ line', lines[-1])
+            self.assertNotIn("old", body)
+            _, label, body = decode("records", ext, data, 8)
+            self.assertIn("cols 33–33 / 33 + col 1", label)
+            self.assertEqual([v.strip() for v in body.splitlines()[-1].split("│")], ["401", "末列"])
+
+    def test_delimited_pages_validate_records_after_the_requested_block(self):
+        data = b'id\tvalue\n' + b'row\tdata\n' * 401 + b'tail\t"unfinished'
+        for page in (0, 1, 3):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                decode("records", "tsv", data, page)
+            self.assertNotEqual(failure.exception.returncode, 42)
+
     def test_incomplete_quoted_records_are_not_missing_pages(self):
         for ext, sep in (("csv", ","), ("csv", ";"), ("tsv", "\t")):
             raw = f"id{sep}label\n" + "".join(f"{i}{sep}Label-{i}\n" for i in range(401))

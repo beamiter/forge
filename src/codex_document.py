@@ -55,7 +55,9 @@ def emit(label, data, pages=1, width=0, height=0):
     elif len(data) != width * height * 4 or len(data) > 16 * MIB:
         raise ValueError("pixels")
     header = f"{pages} {width} {height} {label}\n"
-    sys.stdout.buffer.write(header.encode() + data)
+    # Keep the same wire bytes without copying up to 16 MiB of RGBA data.
+    sys.stdout.buffer.write(header.encode())
+    sys.stdout.buffer.write(data)
 
 
 def read_bounded(stream, limit):
@@ -239,6 +241,8 @@ def data_file():
         except UnicodeDecodeError:
             raw = data.decode("gb18030")
     if ext in ("csv", "tsv", "tab", "psv"):
+        # Keep just one input copy while scanning and indexing large tables.
+        del data
         delimiter = "|" if ext == "psv" else "\t"
         if ext == "csv":
             # Compare logical rows. Sniffer counts physical lines on some
@@ -259,19 +263,29 @@ def data_file():
         # A half-written quoted record must not swallow the remaining rows
         # and turn a failed refresh into a seemingly shorter document.
         stream = io.StringIO(raw, newline="")
+        del raw
         reader = csv.reader(stream, delimiter=delimiter, strict=True)
         # Determine shape from every logical record, including ragged exports.
         # Validate through EOF before treating a page as stale on refresh.
         header = next(reader, [])
+        # A later row can add column groups and change the requested block.
+        # Bookmark only possible starts, after complete (possibly multiline)
+        # records in the decoded stream, without keeping the rows themselves.
+        starts = [stream.tell()]
+        next_block = 200
         count, width = 0, len(header)
         for count, row in enumerate(reader, 1):
-            width = max(width, len(row))
+            if len(row) > width:
+                width = len(row)
             if count > 200 * 10000:
                 raise ValueError("too many rows")
+            if count == next_block and len(starts) <= page:
+                starts.append(stream.tell())
+                next_block += 200
         _, offset, columns, pages, span = table_page([(count, width)])
-        stream.seek(0)
+        stream.seek(starts[offset // 200])
         records = csv.reader(stream, delimiter=delimiter, strict=True)
-        rows = itertools.islice(records, offset + 1, offset + 201)
+        rows = itertools.islice(records, 200)
 
         def project(row):
             return [row[i] if i < len(row) else "" for i in columns]
