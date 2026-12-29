@@ -336,6 +336,25 @@ class Documents(unittest.TestCase):
             self.assertIn(f"{offset + 1}–{offset + 200} / 31601", label)
             self.assertEqual(body.splitlines()[2].split("│")[0].strip(), str(offset + 1))
 
+    def test_delimited_width_batches_end_on_logical_records(self):
+        # Page one streams directly after the header. Page two switches
+        # readers after row 200, even if the last record changes its offset.
+        header = 'id|"value\nname"\r\n'
+        block = "first|value\r\n" + "data|old\r\n" * 198 + '200|"end\r\nrecord"\r\n'
+        for page in (0, 1):
+            prefix = header + block * page + "\r\n" * 4095
+            for extra, tail in enumerate(("", '"more\r\ntext"')):
+                data = prefix + 'wide' + '|' * 16 + '"last\nfield"\r\n' + tail
+                pages, label, body = decode("records", "psv", data.encode("utf-16"), page)
+                self.assertEqual(pages, 2 * (21 + page))
+                self.assertIn(f"1–200 / {200 * page + 4096 + extra}", label)
+                self.assertIn(("cols 1–16" if not page else "cols 17–17") + " / 17", label)
+                self.assertEqual(len(body.splitlines()), 202)
+            broken = prefix + '\r\n"unfinished'
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                decode("records", "psv", broken.encode("utf-16"), page)
+            self.assertNotEqual(failure.exception.returncode, 42)
+
     def test_delimited_scan_checks_one_record_past_the_row_limit(self):
         data = b"header\n" + b"\n" * 1999999 + b"last"
         pages, label, body = decode("records", "tsv", data, 9999)

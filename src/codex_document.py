@@ -385,9 +385,16 @@ def data_file():
         # Scan through EOF even on invalid pages. One extra row detects overflow.
         limit = 200 * 10000
         for boundary in [*offsets, limit + 1]:
-            for count, row in enumerate(itertools.islice(reader, boundary - count), count + 1):
-                if len(row) > width:
-                    width = len(row)
+            if boundary > limit:
+                # Past the last bookmark (immediately after the header on
+                # page one), iterate directly. No more tell() calls are needed.
+                reader = csv.reader(stream, delimiter=delimiter, strict=True)
+            # Keep just a batch of field counts. The CSV parser still owns
+            # record boundaries, including blank rows and quoted newlines.
+            widths = map(len, reader)
+            while batch := list(itertools.islice(widths, min(4096, boundary - count))):
+                count += len(batch)
+                width = max(width, max(batch))
             if count < boundary:
                 break
             if count > limit:
