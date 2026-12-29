@@ -6,6 +6,15 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Keep keyboard focus on the selected command palette result across
+  navigation and page changes so Space accepts the highlighted row.
+- Restore terminal focus after double-clicking a file in the sidebar.
+  Holding Enter while inserting a path no longer submits it.
+- Reveal the matched part of a wrapped line in source previews. Paint
+  dense syntax and search highlights as they come into view to keep
+  long lines responsive.
+- Reduce peak memory when paging through large CSV, TSV and pipe-delimited
+  files while retaining multiline fields and full-file validation.
 - Prevent held keys from sending extra input to the terminal when the
   command palette closes. Recalling a command keeps it available for review.
 - Return focus to the active pane or open Find field when the current
