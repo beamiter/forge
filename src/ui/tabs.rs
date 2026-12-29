@@ -1567,9 +1567,13 @@ impl UiState {
         let terminal_mode = self.config.borrow().terminal_mode.clone();
         self.add_tab_with_argv(TabLaunch {
             working_directory,
-            tab_name: crate::cli_tab::title(&argv)
-                .map(str::to_owned)
-                .or_else(|| argv.first().cloned()),
+            tab_name: if crate::cli_tab::is_jvide_view(&argv) {
+                None
+            } else {
+                crate::cli_tab::title(&argv)
+                    .map(str::to_owned)
+                    .or_else(|| argv.first().cloned())
+            },
             private_title: false,
             session_id: None,
             initial_commands: crate::terminal::InitialCommands::default(),

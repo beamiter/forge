@@ -20,6 +20,27 @@ pub(crate) fn title(argv: &[String]) -> Option<&'static str> {
     }
 }
 
+// JVide's read-only viewer sets its own OSC title. The marker belongs
+// to Vim's startup arguments, never to the file name or a shell string.
+// This affects only the default label, without inspecting the file.
+pub(crate) fn is_jvide_view(argv: &[String]) -> bool {
+    argv.len() >= 10
+        && Path::new(&argv[0]).is_absolute()
+        && Path::new(&argv[0]).file_name() == Some(OsStr::new("vim"))
+        && argv[1..3] == ["-N", "-u"]
+        && Path::new(&argv[3]).is_absolute()
+        && Path::new(&argv[3]).file_name() == Some(OsStr::new(".vimrc"))
+        && argv[4..10]
+            == [
+                "-R",
+                "-n",
+                "-i",
+                "NONE",
+                "--cmd",
+                "let g:jvide_terminal_view = 1",
+            ]
+}
+
 pub(crate) fn prepare(
     action: Action,
     safe_mode: bool,
@@ -141,6 +162,49 @@ mod tests {
         ] {
             assert_eq!(label(args), None, "{args:?}");
         }
+    }
+
+    #[test]
+    fn only_the_viewer_startup_marker_uses_the_panes_own_title() {
+        let mut args = [
+            "/opt/bin/vim",
+            "-N",
+            "-u",
+            "/opt/JVide/.vimrc",
+            "-R",
+            "-n",
+            "-i",
+            "NONE",
+            "--cmd",
+            "let g:jvide_terminal_view = 1",
+            "+setlocal readonly nomodifiable noswapfile",
+            "--",
+            "/tmp/订单 #.rs",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert!(is_jvide_view(&args));
+        args.insert(11, "+call cursor(2, 4)".into());
+        assert!(is_jvide_view(&args));
+        for end in 0..10 {
+            assert!(!is_jvide_view(&args[..end]));
+        }
+        for (at, value) in [
+            (0, "/opt/bin/nvim"),
+            (0, "vim"),
+            (2, "-U"),
+            (3, "/etc/vimrc"),
+            (4, "-m"),
+            (7, "other"),
+            (8, "--"),
+            (9, "let g:jvide_terminal_view = 0"),
+        ] {
+            let mut other = args.clone();
+            other[at] = value.into();
+            assert!(!is_jvide_view(&other), "{other:?}");
+        }
+        args.drain(8..10);
+        assert!(!is_jvide_view(&args));
     }
 
     #[test]
