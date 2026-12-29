@@ -315,6 +315,50 @@ class Documents(unittest.TestCase):
         pages, _, body = decode("data", "ipynb", json.dumps({"cells": cells}).encode(), 1)
         self.assertEqual((pages, body), (2, "[code]\nprint(20)"))
 
+    def test_json_lines_count_nonblank_records_across_batches(self):
+        # Only LF ends a record. A JSON string can contain U+2028 and U+2029.
+        long = json.dumps({"x": "雪" * 20000 + "\u2028\u2029"}, ensure_ascii=False)
+        prefix = "  1\r\n\u2003\n" * 99 + "\n" * 20000 + long + "\r\n"
+        last = '  {"id": 101}\r\n\t \r\n  {unfinished'
+        for ext, encoding in (("jsonl", "utf-8-sig"), ("ndjson", "utf-16")):
+            data = (prefix + last).encode(encoding)
+            pages, label, body = decode("records", ext, data)
+            self.assertEqual((pages, json.loads(body)), (2, [1] * 99 + [json.loads(long)]))
+            self.assertIn("1–100 / 102", label)
+            _, label, body = decode("records", ext, data, 1)
+            self.assertIn("101–102 / 102 · unformatted", label)
+            self.assertEqual(body, '  {"id": 101}\r\n  {unfinished')
+        self.assertEqual(decode("records", "jsonl", b" \t\n\r\n"), (1, "JSONL", "[]"))
+
+    def test_json_lines_page_limit_counts_the_tail(self):
+        raw = b"0\n" * 1000000
+        pages, _, body = decode("records", "jsonl", raw + b" \t\n", 9999)
+        self.assertEqual((pages, json.loads(body)), (10000, [0] * 100))
+        for data, page, missing in [(raw, 10000, True), (raw + b"0", 0, False)]:
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                decode("records", "jsonl", data, page)
+            self.assertEqual(failure.exception.returncode == 42, missing)
+
+    def test_json_formatting_keeps_exact_prefix_and_validates_beyond_it(self):
+        value = {"雪": ["雪" * 49] * 3000}
+        raw = json.dumps(value, ensure_ascii=False).encode()
+        for kind, ext, expected in (("data", "json", value), ("records", "ndjson", [value])):
+            pretty = json.dumps(expected, ensure_ascii=False, indent=2).encode()
+            _, label, body = decode(kind, ext, raw)
+            self.assertEqual(label, ext.upper())
+            self.assertEqual(body, pretty[:180 * 1024].decode("utf-8", "ignore") + "\n... [preview truncated]")
+            _, label, body = decode(kind, ext, raw + b"\n{unfinished")
+            self.assertIn("unformatted", label)
+            self.assertTrue(body.startswith('{"雪": ['))
+
+    def test_deep_json_with_large_indentation_expansion_stays_previewable(self):
+        # The innermost array would add 256 spaces before every item.
+        raw = b"[" * 128 + b"0," * 1100000 + b"0" + b"]" * 128
+        pages, label, body = decode("data", "json", raw)
+        self.assertEqual((pages, label), (1, "JSON"))
+        self.assertTrue(body.startswith("[\n  [\n    ["))
+        self.assertEqual(body[180 * 1024:], "\n... [preview truncated]")
+
     def test_malformed_notebooks_never_fall_back_to_outputs(self):
         cell = {"cell_type": "code", "outputs": ["private"]}
         data = json.dumps({"cells": [cell]}).encode()

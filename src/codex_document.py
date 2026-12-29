@@ -256,6 +256,47 @@ def log_page(text):
     return emit(ext.upper() + span, text[start:min(end, start + TEXT_BYTES + 1)], pages)
 
 
+def json_lines_page(text):
+    """Count nonblank LF records, preserving original separators for fallback."""
+    per_page = 100
+    first = page * per_page
+    stop = first + per_page
+    rows = []
+    pos = count = 0
+    while pos < len(text):
+        # End each batch at a record boundary. Unlike splitlines(), a literal
+        # LF preserves CR and Unicode separators inside a JSON string.
+        end = text.find("\n", pos + 16384) + 1 or len(text)
+        lines = text[pos:end].split("\n")
+        size = len(lines) - lines.count("") - sum(map(str.isspace, lines))
+        if count < stop and count + size > first:
+            records = (line + "\n" if i < len(lines) - 1 else line
+                       for i, line in enumerate(lines) if line and not line.isspace())
+            rows.extend(itertools.islice(records, max(0, first - count), stop - count))
+        count += size
+        if count > per_page * 10000:
+            raise ValueError("too many pages")
+        pos = end
+    pages = max(1, (count + per_page - 1) // per_page)
+    check_page(pages)
+    span = f" · {first + 1}–{first + len(rows)} / {count}" if pages > 1 else ""
+    return rows, pages, span
+
+
+def json_preview(value):
+    # The full input has already been parsed. Keep only the displayable
+    # prefix, even if indentation would grow the formatted text enormously.
+    import json
+    remaining = TEXT_BYTES + 1
+    parts = []
+    for chunk in json.JSONEncoder(ensure_ascii=False, indent=2).iterencode(value):
+        parts.append(chunk[:remaining])
+        remaining -= len(chunk)
+        if remaining <= 0:
+            break
+    return "".join(parts)
+
+
 def data_file():
     import csv
     import json
@@ -331,13 +372,11 @@ def data_file():
     if ext in ("log", "srt", "vtt", "lrc"):
         return log_page(raw)
     if ext in ("jsonl", "ndjson"):
-        stream = io.StringIO(raw)
+        rows, pages, span = json_lines_page(raw)
         del raw
-        lines = (line for line in stream if line.strip())
-        rows, pages, span = window(lines, 100)
         try:
             value = [json.loads(line) for line in rows]
-            body = json.dumps(value, ensure_ascii=False, indent=2)
+            body = json_preview(value)
         except (ValueError, RecursionError):
             return emit(ext.upper() + span + " · unformatted", "".join(rows), pages)
         return emit(ext.upper() + span, body, pages)
@@ -358,7 +397,7 @@ def data_file():
         return emit("Notebook · source cells" + span, "\n\n".join(parts), pages)
     try:
         value = json.loads(raw)
-        emit(ext.upper(), json.dumps(value, ensure_ascii=False, indent=2))
+        emit(ext.upper(), json_preview(value))
     except (ValueError, KeyError, TypeError, RecursionError):
         if page:
             raise
