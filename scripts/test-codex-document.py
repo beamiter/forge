@@ -322,9 +322,34 @@ class Documents(unittest.TestCase):
             self.assertIn("cols 33–33 / 33 + col 1", label)
             self.assertEqual([v.strip() for v in body.splitlines()[-1].split("│")], ["401", "末列"])
 
+    def test_delimited_deep_page_follows_column_groups_added_at_eof(self):
+        # Each 200th record ends with a quoted newline and a multibyte
+        # character. The last row alone determines the requested block.
+        raw = 'id|label\r\n' + ''.join(
+            f'{block * 200 + 1}|first\r\n' + 'row|old\r\n' * 198 + 'row|"end\r中"\r\n'
+            for block in range(158))
+        for groups in (1, 2, 7, 13, 17, 32):
+            data = (raw + "tail" + "|" * (16 * (groups - 1) + 1) + "last").encode("gb18030")
+            pages, label, body = decode("records", "psv", data, 157)
+            self.assertEqual(pages, 159 * groups)
+            offset = (157 // groups) * 200
+            self.assertIn(f"{offset + 1}–{offset + 200} / 31601", label)
+            self.assertEqual(body.splitlines()[2].split("│")[0].strip(), str(offset + 1))
+
+    def test_delimited_scan_checks_one_record_past_the_row_limit(self):
+        data = b"header\n" + b"\n" * 1999999 + b"last"
+        pages, label, body = decode("records", "tsv", data, 9999)
+        self.assertEqual(pages, 10000)
+        self.assertIn("1999801–2000000 / 2000000", label)
+        self.assertEqual(body.splitlines()[-1], "last")
+        for raw, stale in ((data, True), (data + b"\nextra", False)):
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                decode("records", "tsv", raw, 10000)
+            self.assertEqual(failure.exception.returncode == 42, stale)
+
     def test_delimited_pages_validate_records_after_the_requested_block(self):
         data = b'id\tvalue\n' + b'row\tdata\n' * 401 + b'tail\t"unfinished'
-        for page in (0, 1, 3):
+        for page in (0, 1, 3, 10000):
             with self.assertRaises(subprocess.CalledProcessError) as failure:
                 decode("records", "tsv", data, page)
             self.assertNotEqual(failure.exception.returncode, 42)

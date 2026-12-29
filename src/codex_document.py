@@ -373,22 +373,28 @@ def data_file():
         # Determine shape from every logical record, including ragged exports.
         # Validate through EOF before treating a page as stale on refresh.
         header = next(reader, [])
-        # A later row can add column groups and change the requested block.
-        # Bookmark only possible starts, after complete (possibly multiline)
-        # records in the decoded stream, without keeping the rows themselves.
-        starts = [stream.tell()]
-        next_block = 200
+        # The final row can still change the number of column groups. For
+        # any such count, table_page seeks to block page // groups. Save
+        # only distinct possible offsets because tell() can re-decode
+        # buffered text. Every group count greater than page uses offset 0.
+        starts = {0: stream.tell()}
+        offsets = []
+        if 0 < page < 10000:
+            offsets = sorted({200 * (page // groups) for groups in range(1, page + 1)})
         count, width = 0, len(header)
-        for count, row in enumerate(reader, 1):
-            if len(row) > width:
-                width = len(row)
-            if count > 200 * 10000:
+        # Scan through EOF even on invalid pages. One extra row detects overflow.
+        limit = 200 * 10000
+        for boundary in [*offsets, limit + 1]:
+            for count, row in enumerate(itertools.islice(reader, boundary - count), count + 1):
+                if len(row) > width:
+                    width = len(row)
+            if count < boundary:
+                break
+            if count > limit:
                 raise ValueError("too many rows")
-            if count == next_block and len(starts) <= page:
-                starts.append(stream.tell())
-                next_block += 200
+            starts[count] = stream.tell()
         _, offset, columns, pages, span = table_page([(count, width)])
-        stream.seek(starts[offset // 200])
+        stream.seek(starts[offset])
         records = csv.reader(stream, delimiter=delimiter, strict=True)
         rows = itertools.islice(records, 200)
 
