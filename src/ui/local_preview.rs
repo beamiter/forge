@@ -45,16 +45,31 @@ pub(crate) fn preview_conversation_reference(origin: &gtk4::Widget, raw: &str) {
     let Some(path) = candidate(raw, true) else {
         return;
     };
-    CONVERSATION_PREVIEWS.with(|owners| {
-        let owner = owners
-            .borrow()
-            .iter()
-            .filter_map(std::rc::Weak::upgrade)
-            .find(|ui| ui.window.root() == origin.root());
-        if let Some(ui) = owner {
-            ui.show_terminal_file_preview(origin, ReadTarget::terminal(path, None));
-        }
-    });
+    let _ = present_local(origin, ReadTarget::terminal(path, None));
+}
+
+pub(crate) fn preview_codex_file(origin: &gtk4::Widget, path: PathBuf) -> Result<(), &'static str> {
+    present_local(
+        origin,
+        ReadTarget {
+            path,
+            mode: ReadMode::Codex,
+        },
+    )
+}
+
+fn present_local(origin: &gtk4::Widget, target: ReadTarget) -> Result<(), &'static str> {
+    let ui = CONVERSATION_PREVIEWS
+        .with(|owners| {
+            owners
+                .borrow()
+                .iter()
+                .filter_map(std::rc::Weak::upgrade)
+                .find(|ui| ui.window.root() == origin.root())
+        })
+        .ok_or("Preview sidebar unavailable")?;
+    ui.show_terminal_file_preview(origin, target);
+    Ok(())
 }
 
 static READER_BUSY: AtomicBool = AtomicBool::new(false);
@@ -210,6 +225,8 @@ fn legacy_hit(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadMode {
     Exact,
+    // Already verified by the focused Codex path transaction or artifact gesture.
+    Codex,
     LiteralFirst,
     AtLocation(SourceLocation),
 }
@@ -245,7 +262,16 @@ impl ReadTarget {
     }
 
     fn is_terminal_reference(&self) -> bool {
-        !matches!(self.mode, ReadMode::Exact)
+        !matches!(self.mode, ReadMode::Exact | ReadMode::Codex)
+    }
+
+    // Freeze the choice on the original reference. A reload of e.g.
+    // report.json:23 must not switch to reformatted JSON after resolving it.
+    fn use_document_reader(&self) -> bool {
+        self.mode == ReadMode::Codex
+            || (self.mode.location().is_none()
+                && crate::codex_document::prefers_document(&self.path)
+                && !builtin_raster(&self.path))
     }
 
     fn confirmation_target(&self) -> String {
@@ -269,7 +295,66 @@ struct RemotePreviewSource {
     is_current: Box<dyn Fn() -> bool>,
 }
 
+fn builtin_raster(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["png", "jpg", "jpeg"]
+            .iter()
+            .any(|ext| e.eq_ignore_ascii_case(ext))
+    })
+}
+
+fn load_document(path: PathBuf, page: usize) -> std::io::Result<(LoadedPreview, String, usize)> {
+    use crate::codex_document::{load, Content};
+    let document = match load(&path, page) {
+        Ok(doc) => doc,
+        Err(error) if page == 0 && builtin_raster(&path) => {
+            let content = read_exact(&path).map_err(|_| std::io::Error::other(error))?;
+            return Ok((
+                LoadedPreview {
+                    path,
+                    content,
+                    location: None,
+                },
+                String::new(),
+                1,
+            ));
+        }
+        Err(error) => return Err(std::io::Error::other(error)),
+    };
+    let content = match document.content {
+        Content::Image {
+            width,
+            height,
+            rgba,
+        } => PreviewContent::Image(super::local_preview_image::RgbaPreview {
+            width,
+            height,
+            pixels: rgba,
+        }),
+        Content::Text(text) => PreviewContent::Text(text),
+    };
+    Ok((
+        LoadedPreview {
+            path,
+            content,
+            location: None,
+        },
+        document.label,
+        document.pages,
+    ))
+}
+
 struct PreviewPanel {
+    open_default: gtk4::Button,
+    page: Cell<usize>,
+    page_label: gtk4::Label,
+    previous_page: gtk4::Button,
+    next_page: gtk4::Button,
+    codex: bool,
+    restore_inspector: RefCell<Option<Box<dyn FnOnce()>>>,
+    document: bool,
+    page_controls: gtk4::Box,
+    read_approved: Cell<bool>,
     root: gtk4::Box,
     focus_origin: gtk4::glib::WeakRef<gtk4::Widget>,
     filename: gtk4::Label,
@@ -363,6 +448,8 @@ fn flash_copied(button: &gtk4::Button, original: &'static str) {
 
 fn build_meta_chip(text: &str, accent: bool) -> gtk4::Label {
     let chip = gtk4::Label::new(Some(text));
+    chip.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    chip.set_tooltip_text(Some(text));
     chip.add_css_class("local-preview-chip");
     if accent {
         chip.add_css_class("local-preview-chip-accent");
@@ -602,6 +689,7 @@ impl PreviewPanel {
             .selection_mode(gtk4::SelectionMode::None)
             .build();
         let reload = gtk4::Button::with_label("Reload");
+        reload.set_sensitive(!from_terminal);
         reload.set_tooltip_text(Some("Reload file (Ctrl+R)"));
         let wrap_toggle = gtk4::ToggleButton::with_label("Wrap");
         wrap_toggle.set_tooltip_text(Some("Toggle soft line wrapping"));
@@ -620,6 +708,22 @@ impl PreviewPanel {
         copy_line.set_visible(false);
         copy_line.set_sensitive(false);
         copy_path.set_sensitive(false);
+        let open_default = gtk4::Button::with_label("Open in default app");
+        open_default.set_tooltip_text(Some("Open the original local file (Ctrl+O)"));
+        open_default.set_visible(remote.is_none());
+        open_default.set_sensitive(false);
+        let previous_page = gtk4::Button::from_icon_name("go-previous-symbolic");
+        previous_page.set_tooltip_text(Some("Previous page"));
+        let next_page = gtk4::Button::from_icon_name("go-next-symbolic");
+        next_page.set_tooltip_text(Some("Next page"));
+        let page_label = gtk4::Label::new(None);
+        let pages = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        pages.set_visible(false);
+        pages.append(&previous_page);
+        pages.append(&page_label);
+        pages.append(&next_page);
+        tools.append(&open_default);
+        tools.append(&pages);
         tools.append(&reload);
         tools.append(&wrap_toggle);
         tools.append(&markdown_toggle);
@@ -817,6 +921,16 @@ impl PreviewPanel {
         root.append(&body);
 
         let panel = Rc::new(Self {
+            open_default,
+            previous_page,
+            next_page,
+            page_label,
+            page: Cell::new(0),
+            codex: target.mode == ReadMode::Codex,
+            restore_inspector: RefCell::new(None),
+            document: remote.is_none() && target.use_document_reader(),
+            page_controls: pages,
+            read_approved: Cell::new(!from_terminal),
             root,
             focus_origin: gtk4::glib::WeakRef::new(),
             filename,
@@ -925,6 +1039,33 @@ impl PreviewPanel {
             });
         }
 
+        let weak = Rc::downgrade(&panel);
+        panel.open_default.connect_clicked(move |_| {
+            let Some(panel) = weak.upgrade().filter(|p| {
+                p.active.get()
+                    && p.read_approved.get()
+                    && p.remote.is_none()
+                    && p.open_default.is_mapped()
+                    && p.open_default.is_sensitive()
+            }) else {
+                return;
+            };
+            if let Some(target) = panel.target.borrow().as_ref() {
+                if let Err(error) = crate::codex_document::open_default(&target.path) {
+                    panel.show_read_banner(&error, true);
+                }
+            };
+        });
+        for (button, direction) in [(&panel.previous_page, -1), (&panel.next_page, 1)] {
+            let weak = Rc::downgrade(&panel);
+            button.connect_clicked(move |button| {
+                if let Some(panel) = weak.upgrade().filter(|_| button.is_sensitive()) {
+                    if let Some(page) = panel.page.get().checked_add_signed(direction) {
+                        panel.read_page(page);
+                    }
+                }
+            });
+        }
         let close_preview = Rc::new(close_preview);
         let close_click = close_preview.clone();
         let weak = Rc::downgrade(&panel);
@@ -960,6 +1101,15 @@ impl PreviewPanel {
                         }
                         panel.line.grab_focus();
                         panel.line.select_region(0, -1);
+                        return gtk4::glib::Propagation::Stop;
+                    }
+                    if matches!(key, gtk4::gdk::Key::o | gtk4::gdk::Key::O)
+                        && mods & gtk4::accelerator_get_default_mod_mask()
+                            == gtk4::gdk::ModifierType::CONTROL_MASK
+                        && panel.open_default.is_mapped()
+                        && panel.open_default.is_sensitive()
+                    {
+                        panel.open_default.emit_clicked();
                         return gtk4::glib::Propagation::Stop;
                     }
                     if matches!(key, gtk4::gdk::Key::r | gtk4::gdk::Key::R)
@@ -1226,7 +1376,14 @@ impl PreviewPanel {
                 }
             }
         });
-        if from_terminal {
+        if panel.codex {
+            let focus = close.downgrade();
+            gtk4::glib::idle_add_local_once(move || {
+                if let Some(button) = focus.upgrade().filter(|button| button.is_mapped()) {
+                    button.grab_focus();
+                }
+            });
+        } else if from_terminal {
             panel.focus_on_first_map(relative);
         }
         for button in [&panel.confirm, &panel.reload] {
@@ -1235,6 +1392,9 @@ impl PreviewPanel {
             button.connect_clicked(move |button| {
                 if let Some(panel) = weak.upgrade() {
                     let had_focus = button.has_focus();
+                    if button == &panel.confirm && button.is_mapped() && button.is_sensitive() {
+                        panel.read_approved.set(true);
+                    }
                     panel.read();
                     if had_focus && (!button.is_mapped() || !button.is_sensitive()) {
                         close.grab_focus();
@@ -1693,7 +1853,15 @@ impl PreviewPanel {
     }
 
     fn read(self: &Rc<Self>) {
-        if !self.active.get() || self.loading.get() || !self.source_is_current() {
+        self.read_page(self.page.get());
+    }
+
+    fn read_page(self: &Rc<Self>, page: usize) {
+        if !self.active.get()
+            || !self.read_approved.get()
+            || self.loading.get()
+            || !self.source_is_current()
+        {
             return;
         }
         let Some(target) = self.target.borrow().clone() else {
@@ -1703,10 +1871,28 @@ impl PreviewPanel {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
             .is_err()
         {
-            self.show_read_status("Another preview is still reading. Try again shortly.");
+            if self.codex && !self.loaded.get() {
+                // A just-retired panel can still be finishing a bounded decode.
+                // Retry only while this request owns the visible sidebar.
+                self.loading.set(true);
+                self.reload.set_sensitive(false);
+                self.show_read_status("Waiting for the previous preview…");
+                let weak = Rc::downgrade(self);
+                gtk4::glib::timeout_add_local_once(Duration::from_millis(100), move || {
+                    if let Some(panel) = weak.upgrade().filter(|p| p.active.get()) {
+                        panel.loading.set(false);
+                        panel.read_page(page);
+                    }
+                });
+            } else {
+                self.show_read_status("Another preview is still reading. Try again shortly.");
+            }
             return;
         }
         self.loading.set(true);
+        self.open_default.set_sensitive(false);
+        let document = self.document;
+
         self.approval.set_visible(false);
         self.tools.set_visible(true);
         self.reload.set_sensitive(false);
@@ -1729,6 +1915,11 @@ impl PreviewPanel {
                     }
                 }
                 let _reader = ReleaseReader;
+                if document {
+                    let result = load_document(target.path, page);
+                    let _ = tx.send(result);
+                    return;
+                }
                 let result = if matches!(target.mode, ReadMode::LiteralFirst) {
                     reader::read_reference(&target.path)
                 } else {
@@ -1742,14 +1933,15 @@ impl PreviewPanel {
                         location: target.mode.location(),
                     })
                 };
-                let _ = tx.send(result);
+                let _ = tx.send(result.map(|preview| (preview, String::new(), 1)));
             })
             .is_err()
         {
             READER_BUSY.store(false, Ordering::Release);
-            self.finish(Err(std::io::Error::other(
-                "Could not start the preview reader",
-            )));
+            self.finish(
+                page,
+                Err(std::io::Error::other("Could not start the preview reader")),
+            );
             return;
         }
 
@@ -1770,15 +1962,44 @@ impl PreviewPanel {
                     Err(std::io::Error::other("Preview reader stopped"))
                 }
             };
-            panel.finish(result);
+            panel.finish(page, result);
             gtk4::glib::ControlFlow::Break
         });
     }
 
-    fn finish(self: &Rc<Self>, result: std::io::Result<LoadedPreview>) {
+    fn update_page_controls(&self, page: usize, pages: usize) {
+        // GTK drops focus when the clicked button becomes insensitive at a
+        // boundary. Keep Escape and Ctrl+O in this preview, but never steal
+        // focus back if the user moved elsewhere during the asynchronous read.
+        let at_start = page == 0;
+        let at_end = page + 1 == pages;
+        let move_focus =
+            (at_start && self.previous_page.is_focus()) || (at_end && self.next_page.is_focus());
+        self.page_controls.set_visible(pages > 1);
+        self.previous_page.set_sensitive(!at_start);
+        self.next_page.set_sensitive(!at_end);
+        self.page_label.set_text(&format!("{} / {pages}", page + 1));
+        if move_focus {
+            if pages == 1 {
+                self.reload.grab_focus();
+            } else if at_end {
+                self.previous_page.grab_focus();
+            } else {
+                self.next_page.grab_focus();
+            }
+        }
+    }
+
+    fn finish(
+        self: &Rc<Self>,
+        page: usize,
+        result: std::io::Result<(LoadedPreview, String, usize)>,
+    ) {
         self.loading.set(false);
         self.reload.set_sensitive(true);
-        let preview = match result {
+        self.open_default
+            .set_sensitive(self.remote.is_none() && self.read_approved.get());
+        let (preview, label, pages) = match result {
             Ok(preview) => preview,
             Err(error) => {
                 let description = match error.kind() {
@@ -1802,6 +2023,14 @@ impl PreviewPanel {
                 return;
             }
         };
+        let changed_page = self.page.replace(page) != page;
+        if changed_page {
+            self.seek.set(None);
+            self.line.set_text("");
+            self.image_scroll.vadjustment().set_value(0.0);
+            self.image_scroll.hadjustment().set_value(0.0);
+        }
+        self.update_page_controls(page, pages);
         let previous = self
             .loaded
             .get()
@@ -1824,7 +2053,8 @@ impl PreviewPanel {
         self.body.set_visible(true);
         match preview.content {
             PreviewContent::Text(source) => {
-                let same_kind = matches!(previous.as_deref(), Some("source" | "markdown"));
+                let same_kind =
+                    !changed_page && matches!(previous.as_deref(), Some("source" | "markdown"));
                 let buffer = self.text.buffer();
                 let (start, end) = buffer.bounds();
                 let changed = !same_kind || buffer.text(&start, &end, true).as_str() != source;
@@ -1878,7 +2108,17 @@ impl PreviewPanel {
                         self.rebuild_markdown_view();
                     }
                 }
-                self.set_meta_chips(&[(lang_label, true), (&byte_size, false)]);
+                self.set_meta_chips(&[
+                    (
+                        if label.is_empty() || label == "Source" {
+                            lang_label
+                        } else {
+                            &label
+                        },
+                        true,
+                    ),
+                    (&byte_size, false),
+                ]);
                 let target = preview
                     .location
                     .map(|location| (location.line, location.column))
@@ -1921,7 +2161,10 @@ impl PreviewPanel {
                 self.find_tools.set_visible(false);
                 self.update_matches();
                 let dims = format!("{} × {} px", image.width, image.height);
-                self.set_meta_chips(&[(&ext_upper, true), (&dims, false)]);
+                self.set_meta_chips(&[
+                    (if label.is_empty() { &ext_upper } else { &label }, true),
+                    (&dims, false),
+                ]);
                 let bytes = gtk4::glib::Bytes::from_owned(image.pixels);
                 let texture = gtk4::gdk::MemoryTexture::new(
                     image.width as i32,
@@ -2166,6 +2409,9 @@ impl PreviewState {
             retired.active.set(false);
             retired.cancel_scroll();
             stack.remove(&retired.root);
+            if let Some(restore) = retired.restore_inspector.take() {
+                restore();
+            }
             if let Some(origin) =
                 focus_origin.filter(|origin| origin.is_mapped() && origin.root() == stack.root())
             {
@@ -2176,8 +2422,20 @@ impl PreviewState {
 }
 
 impl UiState {
-    fn show_terminal_file_preview(&self, origin: &gtk4::Widget, target: ReadTarget) {
+    fn show_terminal_file_preview(self: &Rc<Self>, origin: &gtk4::Widget, target: ReadTarget) {
+        // Consecutive Codex files share the original pre-preview layout.
+        let restore = if target.mode == ReadMode::Codex {
+            self.local_preview
+                .current
+                .borrow()
+                .as_ref()
+                .and_then(|active| active.restore_inspector.take())
+                .or_else(|| super::reference_shell::capture_inspector(self))
+        } else {
+            None
+        };
         let panel = self.local_preview.present(&self.side_stack, target, None);
+        panel.restore_inspector.replace(restore);
         panel.focus_origin.set(Some(origin));
         super::reference_shell::sync_inspector(self, true);
     }
@@ -2347,6 +2605,8 @@ mod tests {
         state.present(&stack, ReadTarget::terminal(reference.clone(), None), None);
         let panel = state.current.borrow().as_ref().unwrap().clone();
         assert!(panel.approval.is_visible() && !panel.loading.get());
+        assert!(!panel.open_default.is_sensitive());
+        assert!(!panel.reload.is_sensitive());
         panel.confirm.emit_clicked();
         let target_visible = || {
             let Some(scroll) = panel.text.vadjustment() else {
@@ -2463,6 +2723,39 @@ mod tests {
         assert!(!image.active.get());
         assert_eq!(stack.visible_child_name().as_deref(), Some("files"));
         assert!(stack.child_by_name(PAGE).is_none());
+
+        let csv = fixture.join("sample.csv");
+        std::fs::write(&csv, "item,count\nApple,3").unwrap();
+        let doc = state.present(
+            &stack,
+            ReadTarget {
+                path: csv,
+                mode: ReadMode::Codex,
+            },
+            None,
+        );
+        wait("verified Codex file", &|| {
+            doc.loaded.get() && doc.open_default.is_mapped()
+        });
+        assert!(doc.open_default.is_sensitive());
+        assert!(!doc.approval.is_visible());
+        assert!(!doc.page_controls.is_visible());
+        doc.update_page_controls(0, 2);
+        wait("page buttons", &|| doc.next_page.is_mapped());
+        assert!(doc.next_page.grab_focus());
+        doc.update_page_controls(1, 2);
+        assert!(doc.previous_page.is_focus());
+        doc.update_page_controls(0, 2);
+        assert!(doc.next_page.is_focus());
+        assert!(doc.open_default.grab_focus());
+        doc.update_page_controls(1, 2);
+        assert!(doc.open_default.is_focus());
+        assert!(doc.previous_page.grab_focus());
+        doc.update_page_controls(0, 1);
+        assert!(doc.reload.is_focus());
+        assert_eq!(window.width(), 280);
+        state.close(&stack);
+        assert!(!doc.active.get());
         window.close();
         std::fs::remove_dir_all(fixture).unwrap();
     }

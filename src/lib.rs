@@ -18,6 +18,7 @@ mod terminal_remote;
 mod terminal_remote_gtk;
 
 mod cli_tab;
+mod codex_document;
 mod codex_presentation;
 mod tab_filter;
 #[path = "../vendor/tab_scope.rs"]

@@ -327,6 +327,28 @@ pub(super) fn apply_inspector_geometry(
     }
 }
 
+fn inspector_chrome(ui: &UiState) -> Option<Rc<InspectorChrome>> {
+    unsafe {
+        ui.window
+            .data::<std::rc::Weak<InspectorChrome>>(INSPECTOR_CHROME_KEY)
+            .and_then(|ptr| ptr.as_ref().upgrade())
+    }
+}
+
+/// A temporary Codex preview should not permanently open a hidden inspector.
+/// Keep the window's responsive mode and any existing inspector intact.
+pub(super) fn capture_inspector(ui: &Rc<UiState>) -> Option<Box<dyn FnOnce()>> {
+    let controller = inspector_chrome(ui)?;
+    let requested = controller.requested.get();
+    let ui = Rc::downgrade(ui);
+    Some(Box::new(move || {
+        if let (Some(ui), Some(frame)) = (ui.upgrade(), controller.frame.upgrade()) {
+            controller.requested.set(requested);
+            controller.sync(&ui, frame.width(), frame.height());
+        }
+    }))
+}
+
 /// Optional AI/Tasks content shares the inspector slot, but its legacy width
 /// preference must never become a second writer of the common shell geometry.
 /// Only an explicit user Open action requests visibility; background syncing
@@ -335,11 +357,7 @@ pub(crate) fn sync_inspector(ui: &UiState, reveal: bool) -> bool {
     if !ui.window.has_css_class("reference-shell") {
         return false;
     }
-    let controller = unsafe {
-        ui.window
-            .data::<std::rc::Weak<InspectorChrome>>(INSPECTOR_CHROME_KEY)
-            .and_then(|ptr| ptr.as_ref().upgrade())
-    };
+    let controller = inspector_chrome(ui);
     if let Some(controller) = controller {
         if let (Some(frame), Some(ui)) = (
             controller.frame.upgrade(),
