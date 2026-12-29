@@ -395,7 +395,9 @@ fn refreshed_selection(previous: &[Entry], selected: usize, next: &[Entry]) -> O
 
 fn palette_navigation_hint(accept: Option<&Accept>) -> &'static str {
     match accept {
-        Some(Accept::Action(_)) => "↑↓ Navigate  ·  ↵ Select  ·  Esc Close",
+        Some(Accept::Action(_)) | Some(Accept::SetWallpaper(_)) => {
+            "↑↓ Navigate  ·  ↵ Select  ·  Esc Close"
+        }
         Some(Accept::TypeCommand(_)) => "↑↓ Navigate  ·  ↵ Insert for review  ·  Esc Close",
         Some(Accept::PrepareWorkflow(_)) => "↑↓ Navigate  ·  ↵ Prepare workflow  ·  Esc Close",
         Some(Accept::AskAi(_)) => "↑↓ Navigate  ·  ↵ Draft command  ·  Esc Close",
@@ -755,7 +757,14 @@ impl UiState {
             MAX_PALETTE_RESULTS,
             snapshot.opened_at,
         );
+        crate::palette::mark_current_wallpaper(&mut entries, self.config.borrow().welcome_theme);
         if std::env::var_os("FORGE_SAFE_MODE").is_some() {
+            for entry in &mut entries {
+                if matches!(entry.accept, Accept::SetWallpaper(_)) {
+                    entry.accept = Accept::Unavailable;
+                    entry.sublabel = Some("Wallpaper changes are unavailable in safe mode".into());
+                }
+            }
             entries.retain(|entry| {
                 !matches!(&entry.accept, Accept::Action(action) if !action.available_in_safe_mode())
             });
@@ -832,6 +841,7 @@ impl UiState {
                 );
             }
             Accept::Action(action) => self.execute_action(action),
+            Accept::SetWallpaper(theme) => self.select_workspace_wallpaper(theme),
             Accept::Unavailable => {}
             accept => {
                 let Some(pane) = self.palette_input_target(target) else {
@@ -864,7 +874,7 @@ impl UiState {
                             self.show_workflow_args_dialog(workflow.clone(), pane);
                         }
                     }
-                    Accept::Action(_) | Accept::Unavailable => {
+                    Accept::Action(_) | Accept::SetWallpaper(_) | Accept::Unavailable => {
                         unreachable!("only pane-scoped choices reach this branch")
                     }
                 }

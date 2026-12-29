@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use crate::block_view::BlockOutcome;
 use crate::keybindings::{Action, KeybindingMap};
+use crate::welcome_scene::WelcomeTheme;
 use crate::workflows::Workflow;
 
 const FUZZY_SCORE_WEIGHT: i64 = 10_000;
@@ -74,6 +75,7 @@ impl Query {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Accept {
     Action(Action),
+    SetWallpaper(WelcomeTheme),
     TypeCommand(Arc<str>),
     AskAi(String),
     PrepareWorkflow(PathBuf),
@@ -410,7 +412,9 @@ fn chinese_terminal_action(query: &str) -> Option<Action> {
         "复制当前目录" | "复制工作目录" | "复制目录" => {
             Some(Action::CopyCurrentDirectory)
         }
-        "切换壁纸" | "显示壁纸" | "隐藏壁纸" => Some(Action::ToggleWorkspaceWallpaper),
+        "切换壁纸" => Some(Action::ToggleWorkspaceWallpaper),
+        "显示壁纸" => Some(Action::ShowWorkspaceWallpaper),
+        "隐藏壁纸" => Some(Action::HideWorkspaceWallpaper),
         "切换壁纸动画" | "壁纸动画" => Some(Action::ToggleWallpaperAnimation),
         "下一张壁纸" | "下一个壁纸" => Some(Action::NextWallpaper),
         "上一张壁纸" | "上一个壁纸" => Some(Action::PreviousWallpaper),
@@ -650,6 +654,81 @@ pub(crate) fn gather(
     )
 }
 
+/// Wallpaper requests are scoped to built-in commands. Unknown prefixed
+/// names return an inert row and cannot fall through to shell history or AI.
+fn wallpaper_entries(query: &str, kbmap: &KeybindingMap, limit: usize) -> Option<Vec<Entry>> {
+    let action = WelcomeTheme::visibility_query(query)
+        .map(|show| {
+            if show {
+                Action::ShowWorkspaceWallpaper
+            } else {
+                Action::HideWorkspaceWallpaper
+            }
+        })
+        .or_else(|| {
+            let (field, value) = query.trim().split_once([':', '：'])?;
+            if !(field.eq_ignore_ascii_case("wallpaper") || field == "壁纸") {
+                return None;
+            }
+            match value.trim().to_ascii_lowercase().as_str() {
+                "toggle" => Some(Action::ToggleWorkspaceWallpaper),
+                "motion" => Some(Action::ToggleWallpaperAnimation),
+                "next" => Some(Action::NextWallpaper),
+                "previous" => Some(Action::PreviousWallpaper),
+                _ => None,
+            }
+        });
+    if let Some(action) = action {
+        let binding = kbmap.binding_display(&action);
+        return Some(vec![Entry {
+            tier: 0,
+            score: i64::MAX,
+            label: action.name().into(),
+            sublabel: None,
+            right: (!binding.is_empty()).then_some(binding),
+            accept: Accept::Action(action),
+        }]);
+    }
+    let needle = WelcomeTheme::palette_query(query)?;
+    let exact = WelcomeTheme::from_name(needle);
+    let mut themes: Vec<_> = WelcomeTheme::ALL
+        .into_iter()
+        .filter(|theme| theme.matches_query(needle))
+        .collect();
+    themes.sort_by_key(|theme| Some(*theme) != exact);
+    let mut entries: Vec<_> = themes
+        .into_iter()
+        .take(limit)
+        .map(|theme| Entry {
+            tier: 0,
+            score: i64::MAX,
+            label: theme.command_label().into(),
+            sublabel: Some(theme.command_id().into()),
+            right: None,
+            accept: Accept::SetWallpaper(theme),
+        })
+        .collect();
+    if entries.is_empty() {
+        entries.push(Entry {
+            tier: 0,
+            score: 0,
+            label: "No wallpaper matches".into(),
+            sublabel: Some("Use wallpaper: to list all 12 wallpapers".into()),
+            right: None,
+            accept: Accept::Unavailable,
+        });
+    }
+    Some(entries)
+}
+
+pub(crate) fn mark_current_wallpaper(entries: &mut [Entry], current: WelcomeTheme) {
+    for entry in entries {
+        if let Accept::SetWallpaper(theme) = entry.accept {
+            entry.right = (theme == current).then(|| "Current".into());
+        }
+    }
+}
+
 pub(crate) fn gather_at(
     query: &Query,
     keybindings: &KeybindingMap,
@@ -660,6 +739,11 @@ pub(crate) fn gather_at(
 ) -> Vec<Entry> {
     if limit == 0 {
         return Vec::new();
+    }
+    if matches!(query.mode, PaletteMode::All | PaletteMode::Commands) {
+        if let Some(entries) = wallpaper_entries(&query.text, keybindings, limit) {
+            return entries;
+        }
     }
     if query.mode == PaletteMode::History {
         return HistoryMatches::search_at(&query.text, history, opened_at).page(history, 0, limit);
@@ -860,6 +944,109 @@ fn match_score(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wallpaper_names_stay_in_command_modes_and_preserve_the_gallery() {
+        let keys = KeybindingMap::from_defaults();
+        for mode in [PaletteMode::All, PaletteMode::Commands] {
+            for text in ["wallpaper:", "壁纸："] {
+                let mut rows = gather(&Query::parse(text, mode), &keys, &[], &[], 40);
+                assert_eq!(rows.len(), WelcomeTheme::ALL.len());
+                for (row, theme) in rows.iter().zip(WelcomeTheme::ALL) {
+                    assert_eq!(row.accept, Accept::SetWallpaper(theme));
+                    assert_eq!(row.label, theme.command_label());
+                }
+                mark_current_wallpaper(&mut rows, WelcomeTheme::Aurora);
+                assert_eq!(
+                    rows.iter()
+                        .filter(|row| row.right.as_deref() == Some("Current"))
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    rows.iter()
+                        .find(|row| row.right.as_deref() == Some("Current"))
+                        .unwrap()
+                        .accept,
+                    Accept::SetWallpaper(WelcomeTheme::Aurora)
+                );
+            }
+            for theme in WelcomeTheme::ALL {
+                for text in [
+                    theme.as_str().to_uppercase(),
+                    format!("wallpaper:{}", theme.as_str()),
+                    format!("壁纸：{}", theme.chinese_name()),
+                    theme.chinese_name().into(),
+                ] {
+                    let rows = gather(&Query::parse(&text, mode), &keys, &[], &[], 40);
+                    assert_eq!(rows[0].accept, Accept::SetWallpaper(theme), "{text}");
+                }
+            }
+        }
+        for raw in ["wallpaper:not-a-scene", "壁纸：不存在的场景"] {
+            let rows = gather(&Query::parse(raw, PaletteMode::All), &keys, &[], &[], 40);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].accept, Accept::Unavailable);
+            assert!(!rows[0].accept.is_available());
+        }
+        assert!(gather(
+            &Query::parse("wallpaper:", PaletteMode::All),
+            &keys,
+            &[],
+            &[],
+            0
+        )
+        .is_empty());
+        for raw in ["@wallpaper:aurora", ":wallpaper:aurora"] {
+            assert!(
+                !gather(&Query::parse(raw, PaletteMode::All), &keys, &[], &[], 40)
+                    .iter()
+                    .any(|row| matches!(row.accept, Accept::SetWallpaper(_)))
+            );
+        }
+        let ai = gather(
+            &Query::parse("?wallpaper:aurora", PaletteMode::All),
+            &keys,
+            &[],
+            &[],
+            40,
+        );
+        assert!(ai
+            .iter()
+            .any(|row| matches!(&row.accept,Accept::AskAi(value) if value=="wallpaper:aurora")));
+    }
+
+    #[test]
+    fn wallpaper_visibility_is_explicit_and_reserved_operations_keep_their_actions() {
+        let keys = KeybindingMap::from_defaults();
+        for (text, action) in [
+            ("wallpaper:show", Action::ShowWorkspaceWallpaper),
+            ("Show wallpaper", Action::ShowWorkspaceWallpaper),
+            ("显示壁纸", Action::ShowWorkspaceWallpaper),
+            ("wallpaper:hide", Action::HideWorkspaceWallpaper),
+            ("Hide wallpaper", Action::HideWorkspaceWallpaper),
+            ("隐藏壁纸", Action::HideWorkspaceWallpaper),
+            ("wallpaper:toggle", Action::ToggleWorkspaceWallpaper),
+            ("wallpaper:motion", Action::ToggleWallpaperAnimation),
+            ("wallpaper:next", Action::NextWallpaper),
+            ("wallpaper:previous", Action::PreviousWallpaper),
+        ] {
+            let rows = gather(&Query::parse(text, PaletteMode::All), &keys, &[], &[], 40);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].accept, Accept::Action(action), "{text}");
+        }
+        for action in [
+            Action::ShowWorkspaceWallpaper,
+            Action::HideWorkspaceWallpaper,
+        ] {
+            assert!(keys.binding_display(&action).is_empty());
+            assert_eq!(
+                Action::from_config_key(action.config_key().unwrap()),
+                Some(action)
+            );
+            assert!(!action.available_in_safe_mode());
+        }
+    }
 
     #[test]
     fn editor_overflow_cannot_authorize_a_valid_history_prefix() {
