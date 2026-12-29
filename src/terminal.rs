@@ -1019,11 +1019,17 @@ pub(crate) fn show_rename_dialog_with_strip(
             let trimmed = text.trim();
             if !trimmed.is_empty() {
                 let title = jterm_core::review_input::safe_inline_display(trimmed, 512);
+                custom_title_clone.set(true);
                 label_clone.set_text(&title);
                 if !private_title_clone.get() {
-                    strip_label_clone.set_text(&title);
+                    // Accepting an unchanged automatic title still makes it
+                    // manual. Both the strip and its mirror must drop status.
+                    if strip_label_clone.text() == title {
+                        strip_label_clone.notify("label");
+                    } else {
+                        strip_label_clone.set_text(&title);
+                    }
                 }
-                custom_title_clone.set(true);
             }
         }
     });

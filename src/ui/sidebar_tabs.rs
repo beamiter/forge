@@ -203,6 +203,7 @@ impl UiState {
             &[label.upcast_ref()],
         )]);
         let title = crate::jvide_tab::TabTitle::mirror(&row.title, &label);
+        crate::jvide_tab::TabTitle::bind_status(&button, &row.title, &label);
         if let Some(source) = &row.connection {
             let connection = Label::new(None);
             for property in ["label", "visible", "css-classes", "tooltip-text"] {

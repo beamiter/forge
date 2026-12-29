@@ -433,9 +433,7 @@ impl UiState {
         button.update_relation(&[gtk4::accessible::Relation::LabelledBy(
             &[label.upcast_ref()],
         )]);
-        button.update_property(&[gtk4::accessible::Property::Description(
-            "Activate terminal tab",
-        )]);
+        crate::jvide_tab::TabTitle::bind_status(button, label, label);
 
         let keys = EventControllerKey::new();
         keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
