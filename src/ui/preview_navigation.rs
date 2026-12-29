@@ -18,7 +18,9 @@ pub(crate) struct SourceMatches {
 }
 
 fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    // Match the Unicode word class used by terminal Find, plus numeric
+    // neighbours such as fractions and superscripts.
+    regex_syntax::is_word_character(c) || c.is_numeric()
 }
 
 impl SourceMatches {
@@ -38,47 +40,72 @@ impl SourceMatches {
         self.hits.clear();
         self.clear_active();
         self.truncated = false;
-        if query.is_empty() {
+        if query.is_empty() || query.contains('\n') {
             return;
         }
-        let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(query))
-            .case_insensitive(!match_case)
-            .build()
-        else {
-            return;
+        // Search the contiguous snapshot once. Do not start the matcher for
+        // every line or construct an index when the query finds nothing.
+        let literal = memchr::memmem::Finder::new(query);
+        let folded = if match_case {
+            None
+        } else {
+            let Ok(pattern) = regex::RegexBuilder::new(&regex::escape(query))
+                .case_insensitive(true)
+                .build()
+            else {
+                return;
+            };
+            Some(pattern)
+        };
+        let next = |from: usize| {
+            if let Some(pattern) = &folded {
+                pattern.find_at(source, from).map(|m| m.range())
+            } else {
+                let start = from + literal.find(&source.as_bytes()[from..])?;
+                Some(start..start + query.len())
+            }
         };
         let check_left = whole_word && query.chars().next().is_some_and(is_word_char);
         let check_right = whole_word && query.chars().next_back().is_some_and(is_word_char);
         let can_overlap = (check_left || check_right) && query.chars().any(|c| !is_word_char(c));
-        'source: for (row, line) in source.lines().enumerate() {
-            let mut from = 0;
-            while let Some(hit) = pattern.find_at(line, from) {
-                from = hit.end();
-                if (check_left
-                    && line[..hit.start()]
-                        .chars()
-                        .next_back()
-                        .is_some_and(is_word_char))
-                    || (check_right && line[hit.end()..].chars().next().is_some_and(is_word_char))
-                {
-                    // In "xfoo.foo.foo", the rejected first "foo.foo" contains
-                    // the start of a valid one. A plain identifier has no such
-                    // interior boundary. Accepted matches never overlap.
-                    if can_overlap {
-                        from = line.ceil_char_boundary(hit.start() + 1);
-                    }
-                    continue;
-                }
-                if self.hits.len() == MATCH_LIMIT {
-                    self.truncated = true;
-                    break 'source;
-                }
-                self.hits.push(Occurrence {
-                    line: row + 1,
-                    start: hit.start(),
-                    end: hit.end(),
-                });
+        let (mut row, mut line_start, mut counted) = (1, 0, 0);
+        let mut from = 0;
+        while let Some(hit) = next(from) {
+            from = hit.end;
+            // Preserve str::lines semantics even for unnormalized CRLF input.
+            if query.ends_with('\r') && source[hit.end..].starts_with('\n') {
+                continue;
             }
+            if (check_left
+                && source[..hit.start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_word_char))
+                || (check_right && source[hit.end..].chars().next().is_some_and(is_word_char))
+            {
+                // In "xfoo.foo.foo", the rejected first "foo.foo" contains
+                // the start of a valid one. A plain identifier has no such
+                // interior boundary. Accepted matches never overlap.
+                if can_overlap {
+                    from = source.ceil_char_boundary(hit.start + 1);
+                }
+                continue;
+            }
+            if self.hits.len() == MATCH_LIMIT {
+                self.truncated = true;
+                break;
+            }
+            let mut breaks = memchr::memchr_iter(b'\n', &source.as_bytes()[counted..hit.start]);
+            if let Some(last) = breaks.next_back() {
+                line_start = counted + last + 1;
+                row += 1 + breaks.count();
+            }
+            counted = hit.end;
+            self.hits.push(Occurrence {
+                line: row,
+                start: hit.start - line_start,
+                end: hit.end - line_start,
+            });
         }
         self.current = previous.and_then(|hit| self.hits.binary_search(&hit).ok());
     }
@@ -307,6 +334,62 @@ mod tests {
         );
         matches.update_with_options("aaa aaaa", "aa", true, true);
         assert!(matches.is_empty());
+    }
+
+    #[test]
+    fn whole_word_keeps_marks_connector_punctuation_and_numbers_with_their_base() {
+        let mut matches = SourceMatches::default();
+        let text = "e\u{301} e² e_ e号 e\u{203f} e\u{903} E";
+        matches.update_with_options(text, "e", false, true);
+        assert_eq!(
+            matches.hits(None),
+            &[Occurrence {
+                line: 1,
+                start: text.len() - 1,
+                end: text.len()
+            }]
+        );
+        matches.update_with_options("e\u{301}x e\u{301}", "e\u{301}", true, true);
+        assert_eq!(
+            matches.hits(None),
+            &[Occurrence {
+                line: 1,
+                start: 5,
+                end: 8
+            }]
+        );
+    }
+
+    #[test]
+    fn sparse_search_preserves_line_offsets_and_never_matches_across_lines() {
+        let mut matches = SourceMatches::default();
+        let text = format!("\n{}🚀a.a.a\r\n\r\n雪A.A", "λ\n".repeat(50000));
+        for case in [true, false] {
+            matches.update(&text, "a.a", case);
+            assert_eq!(
+                matches.hits(Some(50002)),
+                &[Occurrence {
+                    line: 50002,
+                    start: 4,
+                    end: 7
+                }]
+            );
+            assert_eq!(matches.hits(None).len(), if case { 1 } else { 2 });
+            if !case {
+                assert_eq!(
+                    matches.hits(Some(50004)),
+                    &[Occurrence {
+                        line: 50004,
+                        start: 3,
+                        end: 6
+                    }]
+                );
+            }
+            for query in ["a\r", "\r\n", "\n雪", "\n", "absent"] {
+                matches.update(&text, query, case);
+                assert!(matches.is_empty(), "{query:?}");
+            }
+        }
     }
 
     #[test]

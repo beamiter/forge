@@ -154,7 +154,8 @@ fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     if metadata.len() > limit {
         return Err(size_error(limit));
     }
-    let mut bytes = Vec::new();
+    // The extra byte still detects a file that grew past the limit after stat.
+    let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
     file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(non_lookup_error)?;
@@ -192,17 +193,32 @@ fn source_text(bytes: Vec<u8>) -> io::Result<String> {
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| io::Error::other("Preview requires UTF-8 source text"))?;
-    // Display CRLF as one line break without rewriting the source file.
-    // Lone CR remains a visible escape; it must never act as cursor movement.
-    let text = text.replace("\r\n", "\n");
-    // Render controls explicitly, including bidi direction and invisible formatting.
-    // GTK treats U+2029 as a paragraph delimiter, but source line numbers use LF.
-    Ok(text.chars().flat_map(|c| {
-        if (c.is_control() && c != '\n' && c != '\t')
-            || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2029}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}') {
-            c.escape_unicode().collect::<Vec<_>>()
-        } else { vec![c] }
-    }).collect())
+    // Keep the original UTF-8 allocation for ordinary source. Copy unchanged
+    // spans only when the file actually needs normalization or escaping.
+    let mut output = String::new();
+    let mut start = 0;
+    for (i, ch) in text.char_indices() {
+        // GTK treats U+2029 as a paragraph delimiter, but source lines use LF.
+        let escape = (ch.is_control() && ch != '\n' && ch != '\t')
+            || matches!(ch, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2029}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+        if !escape {
+            continue;
+        }
+        if start == 0 {
+            output.reserve(text.len());
+        }
+        output.push_str(&text[start..i]);
+        start = i + ch.len_utf8();
+        // Drop just the CR in CRLF. A lone CR must remain a visible escape.
+        if ch != '\r' || !text[start..].starts_with('\n') {
+            output.extend(ch.escape_unicode());
+        }
+    }
+    if start == 0 {
+        return Ok(text);
+    }
+    output.push_str(&text[start..]);
+    Ok(output)
 }
 
 #[cfg(target_os = "linux")]
@@ -372,6 +388,20 @@ mod tests {
             io::ErrorKind::NotFound
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn source_text_reuses_plain_utf8_and_escapes_adjacent_controls() {
+        let data = "e\u{301}\t汉字\n🚀\n".repeat(4096).into_bytes();
+        let original = data.as_ptr();
+        let text = super::source_text(data).unwrap();
+        assert_eq!(text.as_ptr(), original);
+        assert_eq!(
+            super::source_text("\r\n中\r\r\n\t\u{200b}\u{2029}🚀\r".as_bytes().to_vec()).unwrap(),
+            "\n中\\u{d}\n\t\\u{200b}\\u{2029}🚀\\u{d}"
+        );
+        assert!(super::source_text(vec![0xff]).is_err());
+        assert!(super::source_text(b"ab\0c".to_vec()).is_err());
     }
 
     #[test]
