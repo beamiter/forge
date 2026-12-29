@@ -15,7 +15,8 @@ INTEGRATION = Path(__file__).resolve().parent / 'shell-integration/forge.bash'
 cleanup_owned = runpy.run_path(str(Path(__file__).with_name('test-bash-osc-transport.py')))['cleanup_owned']
 
 
-def observe(setup, commands, values=None):
+def observe(setup, commands, values=None, *, raw_urls=False):
+    decode = bytes if raw_urls else unquote_to_bytes
     with tempfile.TemporaryDirectory(prefix='forge-command-') as temp:
         root = Path(temp)
         (root / 'import').write_text('external owned fixture entry\n')
@@ -72,7 +73,7 @@ def observe(setup, commands, values=None):
                 for fields_item in fields:
                     packet_ids.append(fields_item[b'id'])
                     assert fields_item[b'id'].endswith(f'-{len(packet_ids)}'.encode()), packet_ids
-                result.append([unquote_to_bytes(f[b'cmdline_url'])
+                result.append([decode(f[b'cmdline_url'])
                                if b'cmdline_url' in f else None for f in fields])
             if values is not None:
                 for name in values:
@@ -232,6 +233,15 @@ class Metadata(unittest.TestCase):
             self.assertEqual(len(command.encode()), size)
             self.assertEqual(observe('', [command]),
                              [[command.encode() if size == 16384 else None]])
+
+    def test_command_url_joins_exact_bytes_independently_of_ifs(self):
+        commands = [": 'A._~-09/中%;%s*?[x]=a+b'", ": x"]
+        # Bash 5 can inherit the user's integer attributes on local variables.
+        setup = "shopt -s localvar_inherit 2>/dev/null || :; declare -i escaped=0; IFS=,"
+        self.assertEqual(observe(setup, commands, raw_urls=True), [
+            [b"%3A%20%27A._~-09%2F%E4%B8%AD%25%3B%25s%2A%3F%5Bx%5D%3Da%2Bb%27"],
+            [b"%3A%20x"],
+        ])
 
     def test_functrace_and_prompt_expansion(self):
         self.assertEqual(observe('set -T', [':; :', ':']), [[b':; :'], [b':']])

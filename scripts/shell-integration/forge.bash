@@ -98,16 +98,22 @@ __forge_history_command_url() {
     local __forge_history_number __forge_history_text
     __forge_history_entry || return
     [[ $__forge_history_number == "$expected" && ${HISTCMD:-} == "$expected" ]] || return
-    local LC_ALL=C i ch out= 2>/dev/null || return 1
+    local LC_ALL=C i ch __forge_escaped 2>/dev/null || return 1
     (( ${#__forge_history_text} > 0 && ${#__forge_history_text} <= 16384 )) || return
+    # Format each byte once. Reformatting the growing prefix on every
+    # escape can stall the shell before a long Unicode command runs.
+    local -a __forge_encoded=() 2>/dev/null || return 1
     for ((i = 0; i < ${#__forge_history_text}; i++)); do
         ch=${__forge_history_text:i:1}
         case $ch in
-            [A-Za-z0-9._~-]) out+=$ch ;;
-            *) builtin printf -v out '%s%%%02X' "$out" "'$ch" ;;
+            [A-Za-z0-9._~-]) __forge_encoded[i]=$ch ;;
+            *)
+                builtin printf -v __forge_escaped '%%%02X' "'$ch" || return 1
+                __forge_encoded[i]=$__forge_escaped
+                ;;
         esac
     done
-    __forge_command_url=$out
+    builtin printf -v __forge_command_url '%s' "${__forge_encoded[@]}"
 }
 
 __forge_command_seq=0

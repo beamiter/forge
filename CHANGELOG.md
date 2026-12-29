@@ -6,6 +6,8 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Avoid repeatedly copying Bash command metadata while encoding long
+  commands with non-ASCII characters.
 - Keep held Enter, keypad Enter and Space from typing into a terminal
   after keyboard activation of a tab button.
 - Resume Find from the selected line or heading in file previews. Refresh
