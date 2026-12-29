@@ -14,6 +14,7 @@ use jterm_core::quick_select::{
     MAX_ITEMS,
 };
 use std::{
+    cell::OnceCell,
     collections::{HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -35,6 +36,9 @@ pub(crate) struct Item {
     search: String,
     parent_key: directory_scope::ParentKey,
     origin: Origin,
+    // A snapshot never changes its values. Cache invalid authorities too,
+    // so typing another host or port term does not parse the same row again.
+    endpoint: OnceCell<Option<Endpoint>>,
     // Filename offsets and source lines are derived together on the first
     // file filter and reused across edits to the same frozen snapshot.
     file: Option<FileParts>,
@@ -73,10 +77,9 @@ enum FilterError {
     Column,
 }
 
-#[derive(Clone, Copy)]
-enum Host<'a> {
+enum Host {
     Ip(IpAddr),
-    Name(&'a str),
+    Name(Box<str>),
 }
 
 // Percent-encoded credentials are data. Do not turn %40 into a second '@'.
@@ -94,10 +97,10 @@ fn valid_userinfo(text: &str) -> bool {
     !text.is_empty()
 }
 
-impl<'a> Host<'a> {
+impl Host {
     // Compare IPs by value, including compressed IPv6. Accept only ASCII
     // DNS labels and never decode escapes or resolve a name over the network.
-    fn parse(text: &'a str) -> Option<Self> {
+    fn parse(text: &str) -> Option<Self> {
         if let Some(ip) = text.strip_prefix('[') {
             return Some(Self::Ip(IpAddr::V6(ip.strip_suffix(']')?.parse().ok()?)));
         }
@@ -119,19 +122,18 @@ impl<'a> Host<'a> {
         {
             return None;
         }
-        Some(Self::Name(name))
+        Some(Self::Name(name.into()))
     }
 }
 
 // Host and port constraints must use the same validated authority. Only
 // retain an explicit port, even for a URL with a well-known default.
-#[derive(Clone, Copy)]
-struct Endpoint<'a> {
-    host: Host<'a>,
+struct Endpoint {
+    host: Host,
     port: Option<u16>,
 }
 
-impl<'a> Endpoint<'a> {
+impl Endpoint {
     fn address(value: &str) -> Option<Self> {
         if let Ok(ip) = value.parse() {
             return Some(Self {
@@ -156,12 +158,12 @@ impl<'a> Endpoint<'a> {
             return None;
         }
         Some(Self {
-            host: Host::Name("localhost"),
+            host: Host::Name("localhost".into()),
             port: Some(explicit_port(port)?),
         })
     }
 
-    fn url(value: &'a str) -> Option<Self> {
+    fn url(value: &str) -> Option<Self> {
         let (scheme, rest) = value.split_once("://")?;
         let authority = rest.split(['/', '?', '#']).next()?;
         let file = scheme.eq_ignore_ascii_case("file");
@@ -197,13 +199,13 @@ impl<'a> Endpoint<'a> {
     }
 }
 
-struct HostGroup<'a> {
+struct HostGroup {
     exclude: bool,
-    patterns: Vec<(Host<'a>, bool)>,
+    patterns: Vec<(Host, bool)>,
 }
 
-impl<'a> HostGroup<'a> {
-    fn parse(list: &'a str, exclude: bool) -> Option<Self> {
+impl HostGroup {
+    fn parse(list: &str, exclude: bool) -> Option<Self> {
         let mut patterns = Vec::new();
         for text in list.split([',', '，', '、']) {
             let suffix = text.strip_prefix("*.");
@@ -216,15 +218,15 @@ impl<'a> HostGroup<'a> {
         Some(Self { exclude, patterns })
     }
 
-    fn matches(&self, host: Option<Host>) -> bool {
+    fn matches(&self, host: Option<&Host>) -> bool {
         let Some(host) = host else {
             return self.exclude;
         };
         self.patterns
             .iter()
-            .any(|&(pattern, subdomains)| match (host, pattern) {
+            .any(|(pattern, subdomains)| match (host, pattern) {
                 (Host::Ip(ip), Host::Ip(expected)) => ip == expected,
-                (Host::Name(name), Host::Name(expected)) if subdomains => {
+                (Host::Name(name), Host::Name(expected)) if *subdomains => {
                     let (prefix, suffix) = name.split_at(name.len().saturating_sub(expected.len()));
                     prefix.ends_with('.') && suffix.eq_ignore_ascii_case(expected)
                 }
@@ -421,6 +423,7 @@ impl QuickSelect {
                 parent_key: directory_scope::ParentKey::default(),
                 kind,
                 origin,
+                endpoint: OnceCell::new(),
                 search,
                 file: None,
                 value,
@@ -704,12 +707,15 @@ impl QuickSelect {
                 }
                 if !hosts.is_empty() || !ports.is_empty() {
                     // Validate the original authority before any Unicode case folding.
-                    let endpoint = match item.kind {
-                        "URL" => Endpoint::url(&item.value),
-                        "Address" => Endpoint::address(&item.value),
-                        _ => None,
-                    };
-                    let host = endpoint.map(|e| e.host);
+                    let endpoint = item
+                        .endpoint
+                        .get_or_init(|| match item.kind {
+                            "URL" => Endpoint::url(&item.value),
+                            "Address" => Endpoint::address(&item.value),
+                            _ => None,
+                        })
+                        .as_ref();
+                    let host = endpoint.map(|e| &e.host);
                     let port = endpoint.and_then(|e| e.port);
                     if !hosts.iter().all(|group| group.matches(host))
                         || !ports.iter().all(|group| group.matches(port))
@@ -1393,6 +1399,31 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn endpoint_filters_cache_only_inspected_rows_of_the_current_snapshot() {
+        let mut picker = QuickSelect::new();
+        let original = "HTTPS://Api.Example.org:00443/src/Foo.rs";
+        picker.scan(original);
+        picker.scan_archive("https://bad..host:443/", std::iter::empty());
+        assert_eq!(picker.len(), 2);
+        picker.filter("type:url");
+        assert!(picker
+            .items
+            .iter()
+            .all(|item| item.endpoint.get().is_none()));
+
+        picker.filter("source:grid port:443");
+        assert_eq!(picker.copy_all().as_deref(), Some(original));
+        assert!(matches!(picker.items[0].endpoint.get(), Some(Some(_))));
+        assert!(picker.items[1].endpoint.get().is_none());
+
+        picker.filter("host:*.example.org");
+        assert_eq!(picker.copy_all().as_deref(), Some(original));
+        assert!(matches!(picker.items[1].endpoint.get(), Some(None)));
+        picker.filter("-port:443");
+        assert_eq!(picker.copy_all().as_deref(), Some("https://bad..host:443/"));
     }
 
     #[test]
