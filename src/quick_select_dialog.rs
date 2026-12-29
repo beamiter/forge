@@ -788,6 +788,91 @@ impl Results {
     }
 }
 
+type MarkAction = fn(&Rc<Results>);
+
+fn mark_action(key: Key, mods: ModifierType) -> Option<MarkAction> {
+    let ctrl = ModifierType::CONTROL_MASK;
+    let shift = ModifierType::SHIFT_MASK;
+    Some(match key {
+        Key::Insert if mods.is_empty() => |r| r.toggle_selected(),
+        Key::F2 if mods.is_empty() => |r| r.update_marks(QuickSelect::mark_matches),
+        Key::F2 if mods == ctrl => |r| r.update_marks(QuickSelect::unmark_matches),
+        Key::F2 if mods == shift => |r| r.update_marks(QuickSelect::clear_marks),
+        Key::F2 if mods == (ctrl | shift) => |r| r.update_marks(QuickSelect::invert_matches),
+        Key::F3 if mods.is_empty() => Results::toggle_review,
+        Key::F3 if mods == ctrl => |r| r.update_marks(QuickSelect::keep_visible_marks),
+        Key::F3 if mods == shift => Results::mark_range,
+        Key::F4 if mods.is_empty() => |r| r.update_marks(QuickSelect::undo_marks),
+        Key::F4 if mods == shift => |r| r.update_marks(QuickSelect::redo_marks),
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, Default)]
+enum MarkPress {
+    #[default]
+    Up,
+    Held,
+    Interrupted,
+    OnRelease(MarkAction),
+}
+
+#[derive(Default)]
+struct MarkKeys {
+    keys: [Cell<MarkPress>; 5],
+}
+
+impl MarkKeys {
+    fn key(&self, key: Key) -> Option<&Cell<MarkPress>> {
+        let index = match key {
+            Key::F2 => 0,
+            Key::F3 => 1,
+            Key::F4 => 2,
+            Key::F5 => 3,
+            Key::Insert => 4,
+            _ => return None,
+        };
+        Some(&self.keys[index])
+    }
+
+    fn press(&self, key: Key) -> MarkPress {
+        // Any repeat or intervening key cancels a tentative tap.
+        for state in &self.keys {
+            if matches!(state.get(), MarkPress::OnRelease(_)) {
+                state.set(MarkPress::Held);
+            }
+        }
+        self.key(key)
+            .map_or(MarkPress::Up, |state| state.replace(MarkPress::Held))
+    }
+
+    fn activate(&self, key: Key, previous: MarkPress, action: MarkAction) -> Option<MarkAction> {
+        // A release may have gone to a different window. Accept a clean
+        // tap on release, but never replay a stream of repeats.
+        match previous {
+            MarkPress::Up => return Some(action),
+            MarkPress::Interrupted => self.key(key)?.set(MarkPress::OnRelease(action)),
+            _ => {}
+        }
+        None
+    }
+
+    fn blur(&self) {
+        for state in &self.keys {
+            if !matches!(state.get(), MarkPress::Up) {
+                state.set(MarkPress::Interrupted);
+            }
+        }
+    }
+
+    fn release(&self, key: Key) -> Option<MarkAction> {
+        match self.key(key)?.replace(MarkPress::Up) {
+            MarkPress::OnRelease(action) => Some(action),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn present(
     window: &adw::ApplicationWindow,
     owner: &gtk::Widget,
@@ -1191,33 +1276,55 @@ pub(crate) fn present(
     let weak_filters = filters.downgrade();
     let weak_mark_menu = mark_menu.downgrade();
     // Releasing a modifier while holding a shortcut must not change the action.
-    let held = Rc::new(
-        [Key::F2, Key::F3, Key::F4, Key::F5, Key::Insert].map(|key| (key, Cell::new(false))),
-    );
-    let track = move |key: Key, pressed: bool| {
-        held.iter()
-            .find(|(tracked, _)| *tracked == key)
-            .is_some_and(|(_, down)| down.replace(pressed))
-    };
+    let held = Rc::new(MarkKeys::default());
+    let on_blur = window.connect_is_active_notify({
+        let held = held.clone();
+        move |window| {
+            if !window.is_active() {
+                held.blur();
+            }
+        }
+    });
+    keys.connect_key_released({
+        let held = held.clone();
+        let results = Rc::downgrade(&results);
+        let owner = owner.downgrade();
+        let closing = closing.clone();
+        move |controller, key, _, _| {
+            let Some(action) = held.release(key) else {
+                return;
+            };
+            if closing.get()
+                || controller
+                    .current_event()
+                    .is_none_or(|event| event.event_type() != gtk::gdk::EventType::KeyRelease)
+            {
+                return;
+            }
+            if let (Some(results), Some(owner)) = (results.upgrade(), owner.upgrade()) {
+                if !results.input.composing() && owner_is_current(&owner, &results.list) {
+                    action(&results);
+                }
+            }
+        }
+    });
     // A menu can take focus between a shortcut's press and release.
     // Observe both sides without handling the popover's keys here.
-    let watch_release = |controller: &gtk::EventControllerKey| {
-        let track = track.clone();
-        controller.connect_key_released(move |_, key, _, _| {
-            track(key, false);
-        });
-    };
-    watch_release(&keys);
     for popup in [&filters, &mark_menu, &keyboard]
         .into_iter()
         .filter_map(|menu| menu.popover())
     {
         let menu_keys = gtk::EventControllerKey::new();
         menu_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        watch_release(&menu_keys);
-        let track = track.clone();
+        menu_keys.connect_key_released({
+            let held = held.clone();
+            move |_, key, _, _| {
+                held.release(key);
+            }
+        });
+        let held = held.clone();
         menu_keys.connect_key_pressed(move |_, key, _, _| {
-            track(key, true);
+            held.press(key);
             false.into()
         });
         popup.add_controller(menu_keys);
@@ -1231,7 +1338,7 @@ pub(crate) fn present(
         if key_closing.get() {
             return true.into();
         }
-        let repeat = track(key, true);
+        let previous = held.press(key);
         if find_input.composing() {
             return false.into();
         }
@@ -1290,50 +1397,17 @@ pub(crate) fn present(
             }
             return true.into();
         }
-        if key == Key::F2 {
-            let update: fn(&mut QuickSelect) -> RowMask = if mods.is_empty() {
-                QuickSelect::mark_matches
-            } else if mods == ModifierType::CONTROL_MASK {
-                QuickSelect::unmark_matches
-            } else if mods == ModifierType::SHIFT_MASK {
-                QuickSelect::clear_marks
-            } else if mods == (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK) {
-                QuickSelect::invert_matches
-            } else {
-                return false.into();
-            };
-            if !repeat {
-                results.update_marks(update);
-            }
-        } else if key == Key::F3 && mods == ModifierType::CONTROL_MASK {
-            if !repeat {
-                results.update_marks(QuickSelect::keep_visible_marks);
-            }
-        } else if key == Key::F3 && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
-            if !repeat {
-                if mods.is_empty() {
-                    results.toggle_review();
-                } else {
-                    results.mark_range();
-                }
-            }
-        } else if key == Key::F4 && (mods.is_empty() || mods == ModifierType::SHIFT_MASK) {
-            if !repeat {
-                results.update_marks(if mods.is_empty() {
-                    QuickSelect::undo_marks
-                } else {
-                    QuickSelect::redo_marks
-                });
+        if let Some(action) = mark_action(key, mods) {
+            if let Some(run) = held.activate(key, previous, action) {
+                run(&results);
             }
         } else if key == Key::F5 && mods.is_empty() {
-            if !repeat {
+            // Refresh discards all marks. Require an observed release before
+            // rearming it, even when focus moved away during the press.
+            if matches!(previous, MarkPress::Up) {
                 if let Some(query) = weak_query.upgrade() {
                     refresh(&query);
                 }
-            }
-        } else if key == Key::Insert && mods.is_empty() {
-            if !repeat {
-                results.toggle_selected();
             }
         } else if key == Key::Escape {
             close_picker(&dialog, &key_closing);
@@ -1461,10 +1535,15 @@ pub(crate) fn present(
             });
         }
     });
+    let on_blur = RefCell::new(Some(on_blur));
+    let weak_window = window.downgrade();
     let on_hide = RefCell::new(Some(on_hide));
     let weak = owner.downgrade();
     dialog.connect_closed(move |_| {
         closing.set(true);
+        if let (Some(window), Some(id)) = (weak_window.upgrade(), on_blur.take()) {
+            window.disconnect(id);
+        }
         if let (Some(owner), Some(id)) = (weak.upgrade(), on_hide.take()) {
             owner.disconnect(id);
         }

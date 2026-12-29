@@ -39,6 +39,42 @@ fn snapshot() -> Snapshot {
 }
 
 #[test]
+fn interrupted_mark_shortcuts_accept_one_clean_tap_and_never_repeat() {
+    let keys = MarkKeys::default();
+    for key in [Key::Insert, Key::F2, Key::F3, Key::F4] {
+        let action = mark_action(key, ModifierType::empty()).unwrap();
+        let press = || keys.activate(key, keys.press(key), action);
+        assert!(press().is_some());
+        assert!(press().is_none());
+        keys.blur();
+        // Released in another window, then tapped once in the picker.
+        assert!(press().is_none());
+        assert!(keys.release(key).is_some());
+        assert!(keys.release(key).is_none());
+
+        for intervening in [key, Key::x] {
+            assert!(press().is_some());
+            keys.blur();
+            assert!(press().is_none());
+            keys.press(intervening);
+            assert!(keys.release(key).is_none());
+        }
+        assert!(press().is_some());
+        keys.blur();
+        assert!(press().is_none());
+        keys.blur();
+        assert!(keys.release(key).is_none());
+    }
+    assert!(mark_action(Key::Insert, ModifierType::SHIFT_MASK).is_none());
+    assert!(mark_action(Key::F5, ModifierType::empty()).is_none());
+    assert!(matches!(keys.press(Key::F5), MarkPress::Up));
+    keys.blur();
+    assert!(matches!(keys.press(Key::F5), MarkPress::Interrupted));
+    assert!(keys.release(Key::F5).is_none());
+    assert!(matches!(keys.press(Key::F5), MarkPress::Up));
+}
+
+#[test]
 #[ignore = "requires an isolated GTK display and clipboard"]
 fn filtered_navigation_and_preedit_keep_the_current_row() {
     adw::init().unwrap();
