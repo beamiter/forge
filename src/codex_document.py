@@ -297,6 +297,25 @@ def json_preview(value):
     return "".join(parts)
 
 
+def delimited_encoding(data):
+    import codecs
+
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    if data.isascii():
+        return "utf-8"
+    # Determine the encoding of the entire file before interpreting quotes.
+    # A non-UTF-8 byte in the last row can change how the header is decoded.
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        chunk = 64 * 1024
+        for i in range(0, len(data), chunk):
+            decoder.decode(data[i:i + chunk], final=i + chunk >= len(data))
+    except UnicodeDecodeError:
+        return "gb18030"
+    return "utf-8-sig" if data.startswith(codecs.BOM_UTF8) else "utf-8"
+
+
 def data_file():
     import csv
     import json
@@ -311,21 +330,19 @@ def data_file():
 
         value = plistlib.loads(data)
         return emit("PLIST", json.dumps(value, ensure_ascii=False, indent=2, default=display))
-    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
-        raw = data.decode("utf-16")
-    else:
-        try:
-            raw = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raw = data.decode("gb18030")
-    del data
     if ext in ("csv", "tsv", "tab", "psv"):
+        # Keep a single bounded snapshot. A full StringIO copy of decoded
+        # rows would use four bytes per character even for ASCII exports.
+        stream = io.TextIOWrapper(io.BytesIO(data), encoding=delimited_encoding(data), newline="")
+        del data
         delimiter = "|" if ext == "psv" else "\t"
         if ext == "csv":
             # Compare logical rows. Sniffer counts physical lines on some
             # Python versions, misreading quoted multiline exports as commas.
+            sample_text = stream.read(8192)
+
             def score(candidate):
-                sample = csv.reader(io.StringIO(raw[:8192], newline=""), delimiter=candidate)
+                sample = csv.reader(io.StringIO(sample_text, newline=""), delimiter=candidate)
                 widths = [len(row) for row in itertools.islice(sample, 32) if row]
                 if not widths or widths[0] < 2:
                     return (0, 0)
@@ -336,12 +353,23 @@ def data_file():
             tied = [candidate for candidate, rank in scores.items() if rank == best]
             # Decimal commas may look as consistent as field separators.
             # A quoted field later in the file can resolve the ambiguity.
-            delimiter = tied[0] if len(tied) == 1 else max(tied, key=lambda c: raw.count(c + '"'))
+            delimiter = tied[0]
+            if len(tied) > 1:
+                stream.seek(0)
+                counts = dict.fromkeys(tied, 0)
+                # A delimiter and its opening quote may straddle two reads.
+                carry = ""
+                while chunk := stream.read(64 * 1024):
+                    chunk = carry + chunk
+                    for c in tied:
+                        counts[c] += chunk.count(c + '"')
+                    carry = chunk[-1:]
+                delimiter = max(tied, key=counts.get)
+            stream.seek(0)
         # A half-written quoted record must not swallow the remaining rows
         # and turn a failed refresh into a seemingly shorter document.
-        stream = io.StringIO(raw, newline="")
-        del raw
-        reader = csv.reader(stream, delimiter=delimiter, strict=True)
+        # Iterating a TextIOWrapper directly disables tell() during iteration.
+        reader = csv.reader(iter(stream.readline, ""), delimiter=delimiter, strict=True)
         # Determine shape from every logical record, including ragged exports.
         # Validate through EOF before treating a page as stale on refresh.
         header = next(reader, [])
@@ -369,6 +397,14 @@ def data_file():
 
         body = table(itertools.chain([project(header)], map(project, rows)), limit=201)
         return emit(ext.upper() + span, body, pages)
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raw = data.decode("utf-16")
+    else:
+        try:
+            raw = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raw = data.decode("gb18030")
+    del data
     if ext in ("log", "srt", "vtt", "lrc"):
         return log_page(raw)
     if ext in ("jsonl", "ndjson"):

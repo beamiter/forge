@@ -261,6 +261,44 @@ class Documents(unittest.TestCase):
         self.assertIn("201–400 / 400", label)
         self.assertIn("red, ↵ small", body)
 
+    def test_csv_delimiter_tie_resolves_across_a_chunk_boundary(self):
+        raw = "SKU;Price,EUR;Description,EN\r\n" + "id;4,99;red, small\r\n" * 400
+        prefix = ";4,99;"
+        raw += "x" * (65536 - len(raw) - len(prefix)) + prefix + '"red,\nsmall"\r\n'
+        self.assertEqual(raw[65535:65537], ';"')
+        for data in (raw.encode("utf-8-sig"), b"\xfe\xff" + raw.encode("utf-16-be")):
+            pages, label, body = decode("records", "csv", data, 2)
+            self.assertEqual(pages, 3)
+            self.assertIn("401–401 / 401", label)
+            self.assertIn("Price,EUR", body)
+            self.assertTrue(body.endswith("red, ↵ small"))
+
+    def test_delimited_encoding_uses_the_tail_before_decoding_the_header(self):
+        # The header is valid UTF-8 as well as GB18030. Only the last row
+        # establishes the encoding for the entire table.
+        data = b"\xc3\xa9\tlabel\n" + (b"id\t" + b"a" * 340 + b"\n") * 200
+        data += "201\t中".encode("gb18030")
+        pages, _, body = decode("records", "tsv", data, 1)
+        self.assertEqual(pages, 2)
+        self.assertTrue(body.startswith("茅"))
+        self.assertTrue(body.endswith("中"))
+        # A partial UTF-8 BOM is a complete GB18030 character.
+        self.assertEqual(decode("records", "tab", b"\xef\xbb")[2], "锘")
+        with self.assertRaises(subprocess.CalledProcessError) as broken:
+            decode("records", "tsv", data + b"\xff", 2)
+        self.assertNotEqual(broken.exception.returncode, 42)
+
+    def test_delimited_page_seek_preserves_split_multibyte_characters_and_crlf(self):
+        prefix = b"id\tvalue\r\n" + b"x\ttext\r\n" * 199 + b"200\t"
+        for bom, encoding in ((b"", "utf-8"), (b"\xef\xbb\xbf", "utf-8"), (b"", "gb18030")):
+            for boundary in ("🚀\r\n", "\r\n"):
+                raw = bom + prefix + b"z" * (65535 - len(bom) - len(prefix))
+                raw += (boundary + '201\t"行\n末"').encode(encoding)
+                pages, label, body = decode("records", "tsv", raw, 1)
+                self.assertEqual(pages, 2)
+                self.assertIn("201–201 / 201", label)
+                self.assertEqual(body.splitlines()[-1], "201 │ 行 ↵ 末")
+
     def test_delimited_pages_follow_logical_rows_when_final_record_adds_columns(self):
         # Blank records count, while quoted newlines at both block boundaries
         # do not. Only the final row establishes that each block has 3 pages.
