@@ -6,6 +6,14 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Reuse unchanged command palette rows while typing. Clicking an outdated
+  result refreshes the list without activating a command.
+- Speed up Files refreshes when many folders disappear. Ignore late scan
+  results when a removed folder reappears at the same path.
+- Keep a visible search match in view when toggling **Wrap**. Improve
+  line jumps near the end of long source previews.
+- Speed up paging through large CSV, TSV and pipe-delimited files while
+  still checking the entire file for malformed records.
 - Keep keyboard focus on the selected command palette result across
   navigation and page changes so Space accepts the highlighted row.
 - Restore terminal focus after double-clicking a file in the sidebar.
