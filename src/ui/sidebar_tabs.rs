@@ -199,6 +199,10 @@ impl UiState {
                 .sync_create()
                 .build();
         }
+        button.update_relation(&[gtk4::accessible::Relation::LabelledBy(
+            &[label.upcast_ref()],
+        )]);
+        let title = crate::jvide_tab::TabTitle::mirror(&row.title, &label);
         if let Some(source) = &row.connection {
             let connection = Label::new(None);
             for property in ["label", "visible", "css-classes", "tooltip-text"] {
@@ -209,10 +213,10 @@ impl UiState {
             }
             let content = gtk4::Box::new(Orientation::Horizontal, 4);
             content.append(&connection);
-            content.append(&label);
+            content.append(&title);
             button.set_child(Some(&content));
         } else {
-            button.set_child(Some(&label));
+            button.set_child(Some(&title));
         }
 
         // Selection hangs off `clicked`, not `toggled`: GTK4 emits `clicked`

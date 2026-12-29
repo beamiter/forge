@@ -1005,6 +1005,7 @@ impl UiState {
             }
         });
 
+        let custom_title = Rc::new(Cell::new(leaf.is_remote()));
         // Full strip shape: title/process/pin/close children are deliberately the
         // same as a freshly spawned tab, so helpers and CSS do not special-case
         // pane-move tabs.
@@ -1032,7 +1033,8 @@ impl UiState {
         conn_dot.set_visible(false);
         let strip_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         strip_box.append(&conn_dot);
-        strip_box.append(&strip_label);
+        let strip_title = crate::jvide_tab::TabTitle::new(&strip_label, &custom_title);
+        strip_box.append(&strip_title);
         strip_box.append(&process_label);
         strip_box.append(&pin_icon);
         strip_box.append(&close_icon);
@@ -1064,7 +1066,6 @@ impl UiState {
         // Header and strip rename remain in lockstep.
         // Remote tabs intentionally keep their host label instead of allowing
         // OSC title/cwd updates to replace it, matching ordinary remote tabs.
-        let custom_title = Rc::new(Cell::new(leaf.is_remote()));
         attach_tab_custom_title_cell(&page_widget, custom_title.clone());
         // A pane may be detached more than once. Each binding is scoped to the
         // tab identity assigned by this move, so older callbacks become inert
@@ -2829,7 +2830,8 @@ impl UiState {
 
         let strip_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         strip_box.append(&conn_dot);
-        strip_box.append(&strip_label);
+        let strip_title = crate::jvide_tab::TabTitle::new(&strip_label, &custom_title);
+        strip_box.append(&strip_title);
         strip_box.append(&process_label);
         strip_box.append(&pin_icon);
         strip_box.append(&strip_close_icon);

@@ -50,6 +50,7 @@ def main():
     assert compact(title + ' { "Private" } else { &tab_name }));') in compact(moved)
     for line in [
         'strip_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);',
+        'let strip_title = crate::jvide_tab::TabTitle::new(&strip_label, &custom_title);',
         'strip_label.set_hexpand(true);', 'strip_label.set_xalign(0.0);',
         'process_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);',
         'process_label.set_max_width_chars(15);',
@@ -57,7 +58,7 @@ def main():
     ]:
         assert compact(line) in compact(moved), line
         assert compact(line) in compact(shape), line
-    order = ['&conn_dot', '&strip_label', '&process_label', '&pin_icon']
+    order = ['&conn_dot', '&strip_title', '&process_label', '&pin_icon']
     for text in [moved, shape]:
         positions = [text.index(f'strip_box.append({child});') for child in order]
         assert positions == sorted(positions)

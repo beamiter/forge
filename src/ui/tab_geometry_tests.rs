@@ -56,6 +56,7 @@ fn settle() {
 }
 
 fn tab(label_text: String, status: bool, width: i32) -> (ToggleButton, Label, gtk::Image) {
+    let custom_title = std::rc::Rc::new(std::cell::Cell::new(false));
     let strip_label = Label::new(Some(&label_text));
     strip_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     strip_label.set_hexpand(true);
@@ -89,7 +90,8 @@ fn tab(label_text: String, status: bool, width: i32) -> (ToggleButton, Label, gt
 
     let strip_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
     strip_box.append(&conn_dot);
-    strip_box.append(&strip_label);
+    let strip_title = crate::jvide_tab::TabTitle::new(&strip_label, &custom_title);
+    strip_box.append(&strip_title);
     strip_box.append(&process_label);
     strip_box.append(&pin_icon);
     strip_box.append(&strip_close_icon);

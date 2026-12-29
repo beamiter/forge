@@ -8,6 +8,8 @@ mod onboarding;
 #[path = "../vendor/welcome_scene.rs"]
 mod welcome_scene;
 
+#[path = "../src/jvide_tab.rs"]
+mod jvide_tab;
 #[path = "../src/jvide_title.rs"]
 mod jvide_title;
 #[path = "../src/terminal_vim.rs"]
@@ -146,14 +148,13 @@ fn jvide_title_is_temporary_even_when_pty_reads_split_utf8() {
 #[path = "../src/ui/workspace_menu.rs"]
 mod workspace_menu;
 
-#[test]
+#[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn jvide_menu_tracks_active_and_background_titles_in_place() {
     use gtk4::pango::EllipsizeMode;
     use gtk4::prelude::*;
     use gtk4::{Button, Label, MenuButton, Notebook, Orientation, Popover, Window};
 
-    gtk4::init().expect("GTK display");
     let notebook = Notebook::new();
     let first = Label::new(Some("Shell"));
     let second = Label::new(Some("JVide · 项目.rs"));

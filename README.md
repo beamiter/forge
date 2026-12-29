@@ -389,8 +389,7 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 左侧工作区切换菜单打开时，当前标签和后台标签的文件名与状态标记会直接
 更新，保留正在选择的菜单项。私密标签的菜单项和悬浮提示只显示 `Private`。
 重命名私密标签时输入框留空，取消或提交空名称均保留原来的标题。
-当文件名较长时，标题栏、标签、侧栏和切换菜单会从中间省略文字，优先保留
-两端的状态标记和扩展名。悬停可查看完整的公开标题。
+文件名较长时，标题栏和切换菜单从中间省略文字，保留文件名末尾。
 如需关闭标题同步，可在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title = 0`。
 
 从 tmux、screen、Zellij 或编辑器内嵌终端直接运行 `forge --terminal`，
@@ -403,6 +402,10 @@ SSH 会话、显式命令和为子进程单独指定的环境变量保持原样�
 `readonly` 或 `nomodifiable`。在 `~/.vimrc.before` 中设置
 `let g:jvide_terminal_title_readonly = 0` 可隐藏 `[RO]`，设置
 `let g:jvide_terminal_title_others = 0` 可隐藏 `[*]`。
+
+顶部或侧栏标签放不下完整标题时，会优先显示状态标记和文件名末尾，例如
+`[RO] …main.rs`。标签特别窄时可缩成 `+`、`*`、`RO` 或 `R`。
+拉宽标签会恢复完整标题。悬停提示、搜索和屏幕阅读器始终使用完整的公开标题。
 
 Forge 会复核 JVide 自动标题。收到以点开头的文件名、`id_ed25519` 等凭据名或 `client.pem` 等密钥文件名时，只显示 `JVide`。如果传来的文件名带有目录、不可见格式字符或超过 48 个 Unicode 字符，也会隐藏文件名和状态标记。普通 Shell 标题和手动命名保持原样。
 
