@@ -1399,9 +1399,9 @@ pub(crate) fn block_css(config: &Config) -> String {
             border-bottom-color: rgba({acc_r},{acc_g},{acc_b},0.46);
         }}
         .unified-navigation button {{
-            min-width: 26px;
-            min-height: 26px;
-            padding: 2px 6px;
+            min-width: 22px;
+            min-height: 24px;
+            padding: 2px 3px;
             border-radius: 6px;
             color: {fg_hex};
             background-color: transparent;
@@ -1419,6 +1419,25 @@ pub(crate) fn block_css(config: &Config) -> String {
         .unified-navigation button:focus-visible {{
             outline: 2px solid {accent};
             outline-offset: 1px;
+        }}
+        .unified-navigation .unified-navigation-dot {{
+            min-width: 6px;
+            min-height: 6px;
+            border-radius: 999px;
+            margin-left: 3px;
+            margin-right: 1px;
+            background-color: {ok_hex};
+            transition: background-color 120ms ease;
+        }}
+        .unified-navigation .unified-navigation-dot.dot-live {{
+            background-color: {ok_hex};
+        }}
+        .unified-navigation .unified-navigation-dot.dot-selected,
+        .unified-navigation .unified-navigation-dot.dot-reading {{
+            background-color: {accent};
+        }}
+        .unified-navigation .unified-navigation-dot.dot-unread {{
+            background-color: {warn_hex};
         }}
         .unified-navigation .unified-navigation-status {{
             font-family: {font_stack};
@@ -1444,7 +1463,7 @@ pub(crate) fn block_css(config: &Config) -> String {
             border-color: rgba({warn_r},{warn_g},{warn_b},0.56);
         }}
         .unified-navigation button.unified-live-button.unified-live-away {{
-            padding: 2px 9px;
+            padding: 2px 7px;
             border-radius: 999px;
             background-color: rgba({acc_r},{acc_g},{acc_b},0.16);
             border: 1px solid rgba({acc_r},{acc_g},{acc_b},0.42);
@@ -1454,7 +1473,7 @@ pub(crate) fn block_css(config: &Config) -> String {
             background-color: rgba({acc_r},{acc_g},{acc_b},0.26);
         }}
         .unified-navigation button.unified-live-button.unified-live-unread {{
-            padding: 2px 10px;
+            padding: 2px 8px;
             border-radius: 999px;
             background-color: {accent};
             border: 1px solid rgba({acc_r},{acc_g},{acc_b},0.85);
@@ -2334,7 +2353,7 @@ mod tests {
             );
 
             let palette = crate::ui::terminal_palette_css(cfg);
-            for token in ["@PAPER@", "@INK@", "@ACCENT@", "@WARN@"] {
+            for token in ["@PAPER@", "@INK@", "@ACCENT@", "@WARN@", "@OK@"] {
                 assert!(
                     !palette.contains(token),
                     "unresolved palette token {token} in terminal_palette_css"
@@ -2343,8 +2362,12 @@ mod tests {
             assert!(palette.contains(".reference-developer-active searchbar > revealer > box"));
             assert!(palette.contains(".reference-developer-active searchbar button:checked"));
             assert!(palette.contains(".unified-bookmark-button.bookmarked"));
+            assert!(palette.contains(".unified-navigation-dot.dot-live"));
+            assert!(palette.contains(".unified-navigation-dot.dot-unread"));
             assert!(palette.contains(&cfg.background.to_string()));
             assert!(palette.contains(&cfg.foreground.to_string()));
+            assert!(css.contains(".unified-navigation .unified-navigation-dot.dot-live"));
+            assert!(css.contains(".unified-navigation .unified-navigation-dot.dot-unread"));
         }
 
         // Light and dark themes must produce distinct searchbar/navigation palettes.
@@ -2353,13 +2376,15 @@ mod tests {
             crate::ui::terminal_palette_css(&light),
         );
 
-        // Browse & Review dialogs isolate outcome pills from light terminal themes.
+        // Browse & Review dialogs isolate outcome pills and bookmark badges from light terminal themes.
         let dialogs_css = include_str!("../ui/reference_dialogs.css");
         for selector in [
             ".forge-workspace-dialog label.block-status-ok",
             ".forge-workspace-dialog label.block-status-bad",
             ".forge-workspace-dialog label.block-status-interrupted",
             ".forge-workspace-dialog button.toggle:checked",
+            ".forge-workspace-dialog .review-bookmark-badge",
+            ".forge-workspace-dialog .snapshot-output-frame textview",
         ] {
             assert!(
                 dialogs_css.contains(selector),

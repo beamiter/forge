@@ -54,6 +54,16 @@
 .reference-shell .unified-navigation .unified-navigation-status {
   color: @INK@;
 }
+.reference-shell .unified-navigation .unified-navigation-dot.dot-live {
+  background: @OK@;
+}
+.reference-shell .unified-navigation .unified-navigation-dot.dot-selected,
+.reference-shell .unified-navigation .unified-navigation-dot.dot-reading {
+  background: @ACCENT@;
+}
+.reference-shell .unified-navigation .unified-navigation-dot.dot-unread {
+  background: @WARN@;
+}
 .reference-shell .unified-navigation button {
   color: @INK@;
 }

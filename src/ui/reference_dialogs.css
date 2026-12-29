@@ -421,3 +421,19 @@ dialog.forge-workspace-dialog {
     outline: 2px solid @ACCENT@;
     outline-offset: -2px;
 }
+.forge-workspace-dialog .review-bookmark-badge {
+    font-family: "DejaVu Sans Mono", monospace;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: rgba(242, 197, 114, 0.16);
+    border: 1px solid rgba(242, 197, 114, 0.42);
+    color: #f2c572;
+}
+.forge-workspace-dialog .snapshot-output-frame textview,
+.forge-workspace-dialog .snapshot-output-frame textview text {
+    background: #0d1522;
+    color: #dce7f7;
+    caret-color: #dce7f7;
+}

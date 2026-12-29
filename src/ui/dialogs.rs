@@ -4428,6 +4428,8 @@ impl UiState {
         let slow_toggle_for_close = slow_toggle.clone();
         let background_toggle_for_close = background_toggle.clone();
         let bookmarked_toggle_for_close = bookmarked_toggle.clone();
+        let window_for_close = self.window.downgrade();
+        let term_focus_for_close = term_view.focus_widget().downgrade();
         dialog.connect_closed(move |closed_dialog| {
             closing.set(true);
             search_generation_for_close.set(search_generation_for_close.get().wrapping_add(1));
@@ -4462,6 +4464,16 @@ impl UiState {
                     background_toggle_for_close.is_active(),
                     bookmarked_toggle_for_close.is_active(),
                 );
+                let no_next_dialog = window_for_close
+                    .upgrade()
+                    .is_some_and(|window| window.visible_dialog().is_none());
+                if no_next_dialog {
+                    if let Some(widget) = term_focus_for_close.upgrade() {
+                        if widget.is_mapped() {
+                            widget.grab_focus();
+                        }
+                    }
+                }
             }
         });
 
@@ -6574,6 +6586,14 @@ impl UiState {
         });
         dialog.add_controller(key_controller);
 
+        let term_focus = term_view.focus_widget().downgrade();
+        dialog.connect_closed(move |_| {
+            if let Some(widget) = term_focus.upgrade() {
+                if widget.is_mapped() {
+                    widget.grab_focus();
+                }
+            }
+        });
         dialog.present(Some(&self.window));
     }
 }

@@ -245,17 +245,49 @@ impl super::TermView {
     /// metadata and weak pane references; opening it cannot change terminal
     /// selection, scroll, PTY input, or the live grid's dimensions.
     pub(crate) fn show_command_output_review(self: &Rc<Self>) -> Result<(), String> {
-        let parent = self
-            .widget()
-            .root()
-            .and_downcast::<gtk4::Window>()
-            .ok_or_else(|| "The source pane is no longer available.".to_string())?;
         let mut selected = self.selected_block_ids.borrow().clone();
         if selected.is_empty() {
             if let Some(id) = self.navigated_record_id.get() {
                 selected.insert(id);
             }
         }
+        self.show_command_output_review_with_selection(selected)
+    }
+
+    /// Compare one completed Unified command record directly against its most
+    /// recent earlier comparable run of the same command.
+    pub(crate) fn compare_unified_record_with_previous(
+        self: &Rc<Self>,
+        record_id: u64,
+    ) -> Result<(), String> {
+        let previous_id = {
+            let records = self.render_backend.records();
+            match &records {
+                super::BackendRecords::Metadata(zones) => {
+                    super::unified_navigation::previous_comparable_unified_run(zones, record_id)
+                }
+                super::BackendRecords::Blocks(_) => None,
+            }
+        }
+        .ok_or_else(|| {
+            "No earlier completed run of this command with retained output is available to compare."
+                .to_string()
+        })?;
+        let mut selected = HashSet::with_capacity(2);
+        selected.insert(previous_id);
+        selected.insert(record_id);
+        self.show_command_output_review_with_selection(selected)
+    }
+
+    fn show_command_output_review_with_selection(
+        self: &Rc<Self>,
+        selected: HashSet<u64>,
+    ) -> Result<(), String> {
+        let parent = self
+            .widget()
+            .root()
+            .and_downcast::<gtk4::Window>()
+            .ok_or_else(|| "The source pane is no longer available.".to_string())?;
         let (choices, total) = output_review_choices(&self.render_backend.records(), &selected)?;
         if choices.is_empty() {
             return Err("No completed command records are retained in this pane yet.".into());
@@ -328,6 +360,7 @@ impl super::TermView {
             .vexpand(true)
             .child(&result)
             .build();
+        result_scroll.add_css_class("snapshot-output-frame");
         root.append(&result_scroll);
         let controls = Rc::new(OutputReviewControls {
             owner: Rc::downgrade(self),
@@ -337,26 +370,44 @@ impl super::TermView {
             compare: compare.downgrade(),
             exports: [markdown.downgrade(), json.downgrade()],
         });
+        let bookmarks = self.bookmarks.borrow();
         let mut searchable = Vec::new();
         for choice in choices {
             let check = gtk4::CheckButton::new();
             let text = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-            for (value, dim) in [(&choice.command, false), (&choice.context, true)] {
-                let label = gtk4::Label::new(Some(value));
-                label.set_xalign(0.0);
-                label.set_wrap(true);
-                label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-                label.set_max_width_chars(72);
-                if dim {
-                    label.add_css_class("dim-label");
-                }
-                text.append(&label);
+            let title_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let cmd_label = gtk4::Label::new(Some(&choice.command));
+            cmd_label.set_xalign(0.0);
+            cmd_label.set_wrap(true);
+            cmd_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            cmd_label.set_max_width_chars(72);
+            cmd_label.add_css_class("debug-value-mono");
+            title_row.append(&cmd_label);
+            let is_bookmarked = bookmarks.contains(choice.id);
+            if is_bookmarked {
+                let star = gtk4::Label::new(Some("★"));
+                star.add_css_class("review-bookmark-badge");
+                star.set_valign(gtk4::Align::Center);
+                star.set_tooltip_text(Some("Bookmarked in this pane"));
+                title_row.append(&star);
             }
+            text.append(&title_row);
+
+            let ctx_label = gtk4::Label::new(Some(&choice.context));
+            ctx_label.set_xalign(0.0);
+            ctx_label.set_wrap(true);
+            ctx_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+            ctx_label.set_max_width_chars(72);
+            ctx_label.add_css_class("dim-label");
+            text.append(&ctx_label);
+
             check.set_child(Some(&text));
-            check.update_property(&[gtk4::accessible::Property::Label(&format!(
-                "{} · {}",
-                choice.command, choice.context
-            ))]);
+            let accessible = if is_bookmarked {
+                format!("{} · Bookmarked · {}", choice.command, choice.context)
+            } else {
+                format!("{} · {}", choice.command, choice.context)
+            };
+            check.update_property(&[gtk4::accessible::Property::Label(&accessible)]);
             check.set_active(controls.selected.borrow().contains(&choice.id));
             let controls = controls.clone();
             check.connect_toggled(move |check| {
@@ -376,6 +427,7 @@ impl super::TermView {
             ));
             list.append(&check);
         }
+        drop(bookmarks);
         filter.connect_search_changed(move |filter| {
             let query = filter.text().to_lowercase();
             for (check, text) in &searchable {
@@ -421,6 +473,15 @@ impl super::TermView {
             }
         });
         window.add_controller(keys);
+        let owner_for_close = Rc::downgrade(self);
+        window.connect_close_request(move |_| {
+            if let Some(owner) = owner_for_close.upgrade() {
+                if owner.widget().is_mapped() {
+                    owner.grab_focus();
+                }
+            }
+            glib::Propagation::Proceed
+        });
         window.set_child(Some(&root));
         window.present();
         filter.grab_focus();

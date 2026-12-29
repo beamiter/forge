@@ -350,6 +350,7 @@ impl UiState {
                 ui.execute_unified_navigation_for(&view, action);
             }
         });
+        view.install_unified_context_menu();
     }
 
     /// Append finished Block commands to the cross-session command history.

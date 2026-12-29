@@ -7829,6 +7829,18 @@ trait RenderBackend {
     fn record_scroll_value(&self, _block_id: u64) -> Option<f64> {
         None
     }
+    /// Resolve the completed Unified command zone at widget-local `(x, y)`.
+    /// When `gutter_only` is true, only clicks strictly inside the left rail
+    /// gutter (`0 <= x < content_x`) match so native text selection is untouched.
+    fn unified_zone_at_point(
+        &self,
+        _widget: &gtk4::Widget,
+        _x: f64,
+        _y: f64,
+        _gutter_only: bool,
+    ) -> Option<u64> {
+        None
+    }
     /// Reveal the start of the currently running command on the live surface.
     /// Unified overrides this so sticky-header clicks jump to the running
     /// command's prompt rather than the top of the entire session scrollback.
@@ -12515,6 +12527,53 @@ impl RenderBackend for UnifiedBackend {
         }
     }
 
+    fn unified_zone_at_point(
+        &self,
+        widget: &gtk4::Widget,
+        x: f64,
+        y: f64,
+        gutter_only: bool,
+    ) -> Option<u64> {
+        match &self.surface {
+            #[cfg(forge_shared_terminal)]
+            UnifiedSurface::Shared(terminal) => {
+                let screen = terminal.screen();
+                let point = widget.compute_point(
+                    screen,
+                    &gtk4::graphene::Point::new(x as f32, y as f32),
+                )?;
+                let (left, top, _, ch) = terminal.cell_metrics();
+                let content_x = f64::from(left);
+                if gutter_only && (f64::from(point.x()) < 0.0 || f64::from(point.x()) >= content_x)
+                {
+                    return None;
+                }
+                let row_index = unified_chrome::painted_row_at_y(
+                    f64::from(point.y()),
+                    f64::from(top),
+                    f64::from(ch.max(1)),
+                )?;
+                let transcript = terminal.transcript()?;
+                let row = transcript
+                    .painted_zone_rows()
+                    .into_iter()
+                    .find(|row| row.row == row_index)?;
+                (row.completed && self.chrome.is_completed_zone(row.id)).then_some(row.id)
+            }
+            #[cfg(any(test, forge_legacy_renderer))]
+            UnifiedSurface::Legacy(legacy) => {
+                if gutter_only {
+                    return None;
+                }
+                let point = widget.compute_point(
+                    &legacy.vte,
+                    &gtk4::graphene::Point::new(x as f32, y as f32),
+                )?;
+                self.chrome.completed_zone_at_y(&legacy.vte, f64::from(point.y()))
+            }
+        }
+    }
+
     fn reveal_running_command_start(&self) -> bool {
         match &self.surface {
             #[cfg(forge_shared_terminal)]
@@ -16981,6 +17040,7 @@ impl TermView {
         // mistake them for a user drag.
         let user_scrolled_up: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let navigated_record_id: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
+        let hovered_rail_record_id: Rc<Cell<Option<u64>>> = Rc::new(Cell::new(None));
         let programmatic_scroll: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let scroll_debouncer = ScrollDebouncer::with_scroll_lock(
             user_scrolled_up.clone(),
@@ -18347,6 +18407,7 @@ impl TermView {
                         config_for_cb.clone(),
                         block_bookmarks.clone(),
                         navigated_record_id.clone(),
+                        hovered_rail_record_id.clone(),
                         Rc::new(move |proof| {
                             if let Some(slot) = image_layer_for_retention.upgrade() {
                                 if let Some(layer) = slot.borrow().as_ref() {
@@ -18383,6 +18444,7 @@ impl TermView {
                         config_for_cb.clone(),
                         block_bookmarks.clone(),
                         navigated_record_id.clone(),
+                        hovered_rail_record_id.clone(),
                         #[cfg(any(test, forge_legacy_renderer))]
                         Rc::new(|_| {}),
                         &shared,
@@ -18730,81 +18792,183 @@ impl TermView {
             // alternate-screen TUIs, and terminal mouse-reporting apps are never intercepted.
             #[cfg(forge_shared_terminal)]
             if let Some(shared) = shared_active.as_ref() {
-                let click = gtk4::GestureClick::new();
-                click.set_button(gtk4::gdk::BUTTON_PRIMARY);
-                click.set_propagation_phase(gtk4::PropagationPhase::Capture);
-                let terminal = Rc::downgrade(shared);
-                let fullscreen = fullscreen.clone();
-                let bstate = bstate.clone();
-                let mouse_reporting = mouse_reporting_mode.clone();
-                let cursor = navigated_record_id.clone();
-                let records = unified_records.clone();
-                let chrome_surface = active.borrow().unified_chrome_surface.downgrade();
-                let nav = Rc::downgrade(navigation);
-                click.connect_pressed(move |gesture, n_press, x, y| {
-                    if n_press != 1
-                        || fullscreen.get()
-                        || bstate.get() == BlockState::AltScreen
-                        || mouse_reporting.get().is_reporting()
-                    {
-                        return;
-                    }
-                    let modifiers = gtk4::gdk::ModifierType::CONTROL_MASK
-                        | gtk4::gdk::ModifierType::SHIFT_MASK
-                        | gtk4::gdk::ModifierType::ALT_MASK
-                        | gtk4::gdk::ModifierType::SUPER_MASK;
-                    if gesture.current_event_state().intersects(modifiers) {
-                        return;
-                    }
-                    let Some(terminal) = terminal.upgrade() else {
+                {
+                    let click = gtk4::GestureClick::new();
+                    click.set_button(gtk4::gdk::BUTTON_PRIMARY);
+                    click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+                    let terminal = Rc::downgrade(shared);
+                    let fullscreen = fullscreen.clone();
+                    let bstate = bstate.clone();
+                    let mouse_reporting = mouse_reporting_mode.clone();
+                    let cursor = navigated_record_id.clone();
+                    let records = unified_records.clone();
+                    let chrome_surface = active.borrow().unified_chrome_surface.downgrade();
+                    let nav = Rc::downgrade(navigation);
+                    click.connect_pressed(move |gesture, n_press, x, y| {
+                        if n_press != 1
+                            || fullscreen.get()
+                            || bstate.get() == BlockState::AltScreen
+                            || mouse_reporting.get().is_reporting()
+                        {
+                            return;
+                        }
+                        let modifiers = gtk4::gdk::ModifierType::CONTROL_MASK
+                            | gtk4::gdk::ModifierType::SHIFT_MASK
+                            | gtk4::gdk::ModifierType::ALT_MASK
+                            | gtk4::gdk::ModifierType::SUPER_MASK;
+                        if gesture.current_event_state().intersects(modifiers) {
+                            return;
+                        }
+                        let Some(terminal) = terminal.upgrade() else {
+                            return;
+                        };
+                        let (left, top, _cw, ch) = terminal.cell_metrics();
+                        let content_x = f64::from(left);
+                        if x < 0.0 || x >= content_x {
+                            return;
+                        }
+                        let Some(transcript) = terminal.transcript() else {
+                            return;
+                        };
+                        let rows: Vec<_> = transcript
+                            .painted_zone_rows()
+                            .into_iter()
+                            .map(|row| (row.row, row.id, row.completed))
+                            .collect();
+                        let Some(zone_id) = unified_navigation::hit_test_left_rail_zone(
+                            x,
+                            y,
+                            content_x,
+                            f64::from(top),
+                            f64::from(ch.max(1)),
+                            &rows,
+                        ) else {
+                            return;
+                        };
+                        let exists = records
+                            .borrow()
+                            .records
+                            .iter()
+                            .any(|record| record.id == zone_id);
+                        if !exists {
+                            return;
+                        }
+                        let next = if cursor.get() == Some(zone_id) {
+                            None
+                        } else {
+                            Some(zone_id)
+                        };
+                        cursor.set(next);
+                        if let Some(surface) = chrome_surface.upgrade() {
+                            surface.queue_draw();
+                        }
+                        if let Some(nav) = nav.upgrade() {
+                            nav.schedule_refresh();
+                        }
+                        gesture.set_state(gtk4::EventSequenceState::Claimed);
+                    });
+                    shared.screen().add_controller(click);
+                }
+
+                // Subtle left-rail hover highlight and pointer cursor cue strictly
+                // inside `0 <= x < content_x` so left-rail click-to-select is
+                // discoverable without touching normal text-grid motion or cursors.
+                let motion = gtk4::EventControllerMotion::new();
+                let terminal_for_hover = Rc::downgrade(shared);
+                let fullscreen_for_hover = fullscreen.clone();
+                let bstate_for_hover = bstate.clone();
+                let mouse_for_hover = mouse_reporting_mode.clone();
+                let records_for_hover = unified_records.clone();
+                let hovered_for_motion = hovered_rail_record_id.clone();
+                let chrome_for_hover = active.borrow().unified_chrome_surface.downgrade();
+                let saved_cursor: Rc<RefCell<Option<Option<gtk4::gdk::Cursor>>>> =
+                    Rc::new(RefCell::new(None));
+                let saved_cursor_for_leave = saved_cursor.clone();
+                let hovered_for_leave = hovered_rail_record_id.clone();
+                let chrome_for_leave = chrome_for_hover.clone();
+                let terminal_for_leave = terminal_for_hover.clone();
+                motion.connect_motion(move |_, x, y| {
+                    let clear_hover = |terminal: &shared_active::SharedActiveTerminal| {
+                        if hovered_for_motion.replace(None).is_some() {
+                            if let Some(previous) = saved_cursor.borrow_mut().take() {
+                                terminal.screen().set_cursor(previous.as_ref());
+                            }
+                            if let Some(surface) = chrome_for_hover.upgrade() {
+                                surface.queue_draw();
+                            }
+                        }
+                    };
+                    let Some(terminal) = terminal_for_hover.upgrade() else {
                         return;
                     };
+                    if fullscreen_for_hover.get()
+                        || bstate_for_hover.get() == BlockState::AltScreen
+                        || mouse_for_hover.get().is_reporting()
+                    {
+                        clear_hover(&terminal);
+                        return;
+                    }
                     let (left, top, _cw, ch) = terminal.cell_metrics();
                     let content_x = f64::from(left);
                     if x < 0.0 || x >= content_x {
+                        clear_hover(&terminal);
                         return;
                     }
-                    let Some(transcript) = terminal.transcript() else {
-                        return;
-                    };
-                    let rows: Vec<_> = transcript
-                        .painted_zone_rows()
-                        .into_iter()
-                        .map(|row| (row.row, row.id, row.completed))
-                        .collect();
-                    let Some(zone_id) = unified_navigation::hit_test_left_rail_zone(
-                        x,
-                        y,
-                        content_x,
-                        f64::from(top),
-                        f64::from(ch.max(1)),
-                        &rows,
-                    ) else {
-                        return;
-                    };
-                    let exists = records
-                        .borrow()
-                        .records
-                        .iter()
-                        .any(|record| record.id == zone_id);
-                    if !exists {
-                        return;
+                    let hit = terminal.transcript().and_then(|transcript| {
+                        let rows: Vec<_> = transcript
+                            .painted_zone_rows()
+                            .into_iter()
+                            .map(|row| (row.row, row.id, row.completed))
+                            .collect();
+                        let zone_id = unified_navigation::hit_test_left_rail_zone(
+                            x,
+                            y,
+                            content_x,
+                            f64::from(top),
+                            f64::from(ch.max(1)),
+                            &rows,
+                        )?;
+                        records_for_hover
+                            .borrow()
+                            .records
+                            .iter()
+                            .any(|record| record.id == zone_id)
+                            .then_some(zone_id)
+                    });
+                    let previous_hit = hovered_for_motion.replace(hit);
+                    if previous_hit != hit {
+                        match (previous_hit.is_some(), hit.is_some()) {
+                            (false, true) => {
+                                let screen = terminal.screen();
+                                *saved_cursor.borrow_mut() = Some(screen.cursor());
+                                screen.set_cursor_from_name(Some("pointer"));
+                            }
+                            (true, false) => {
+                                if let Some(previous) = saved_cursor.borrow_mut().take() {
+                                    terminal.screen().set_cursor(previous.as_ref());
+                                }
+                            }
+                            _ => {}
+                        }
+                        if let Some(surface) = chrome_for_hover.upgrade() {
+                            surface.queue_draw();
+                        }
                     }
-                    let next = if cursor.get() == Some(zone_id) {
-                        None
-                    } else {
-                        Some(zone_id)
-                    };
-                    cursor.set(next);
-                    if let Some(surface) = chrome_surface.upgrade() {
-                        surface.queue_draw();
-                    }
-                    if let Some(nav) = nav.upgrade() {
-                        nav.schedule_refresh();
-                    }
-                    gesture.set_state(gtk4::EventSequenceState::Claimed);
                 });
-                shared.screen().add_controller(click);
+                motion.connect_leave(move |_| {
+                    if hovered_for_leave.replace(None).is_some() {
+                        if let (Some(terminal), Some(previous)) = (
+                            terminal_for_leave.upgrade(),
+                            saved_cursor_for_leave.borrow_mut().take(),
+                        ) {
+                            terminal.screen().set_cursor(previous.as_ref());
+                        }
+                        if let Some(surface) = chrome_for_leave.upgrade() {
+                            surface.queue_draw();
+                        }
+                    }
+                });
+                shared.screen().add_controller(motion);
             }
         }
 

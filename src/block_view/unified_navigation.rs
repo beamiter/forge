@@ -311,6 +311,106 @@ pub(super) fn hit_test_left_rail_zone(
         .map(|(_, id, _)| *id)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum UnifiedStatusDotTone {
+    Live,
+    Selected,
+    Reading,
+    Unread,
+}
+
+impl UnifiedStatusDotTone {
+    pub(super) fn css_class(self) -> &'static str {
+        match self {
+            Self::Live => "dot-live",
+            Self::Selected => "dot-selected",
+            Self::Reading => "dot-reading",
+            Self::Unread => "dot-unread",
+        }
+    }
+}
+
+pub(super) fn status_dot_tone(
+    ready: bool,
+    reading: bool,
+    has_cursor: bool,
+    unread: u32,
+) -> UnifiedStatusDotTone {
+    if !ready {
+        UnifiedStatusDotTone::Live
+    } else if reading && unread > 0 {
+        UnifiedStatusDotTone::Unread
+    } else if has_cursor {
+        UnifiedStatusDotTone::Selected
+    } else if reading {
+        UnifiedStatusDotTone::Reading
+    } else {
+        UnifiedStatusDotTone::Live
+    }
+}
+
+/// Find the newest earlier completed non-background run of the same command
+/// where both records retain output snapshots suitable for comparison.
+pub(super) fn previous_comparable_unified_run(
+    zones: &UnifiedZoneStore,
+    record_id: u64,
+) -> Option<u64> {
+    let target_index = zones
+        .records
+        .iter()
+        .position(|record| record.id == record_id)?;
+    let target = &zones.records[target_index];
+    if target.is_background || zones.snapshot(target.id).is_none() {
+        return None;
+    }
+    let needle = target.cmd.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    zones
+        .records
+        .iter()
+        .take(target_index)
+        .rev()
+        .find(|candidate| {
+            !candidate.is_background
+                && zones.snapshot(candidate.id).is_some()
+                && candidate.cmd.trim() == needle
+        })
+        .map(|candidate| candidate.id)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct UnifiedZoneContextSummary {
+    pub(super) copyable: bool,
+    pub(super) bookmarked: bool,
+    pub(super) comparable_previous_id: Option<u64>,
+    pub(super) reinputtable: bool,
+}
+
+pub(super) fn unified_zone_context_summary(
+    zones: &UnifiedZoneStore,
+    record_id: u64,
+    bookmarked: bool,
+    bracketed_paste: bool,
+) -> Option<UnifiedZoneContextSummary> {
+    let record = zones
+        .records
+        .iter()
+        .find(|record| record.id == record_id && !record.is_background)?;
+    let copyable = record.command_source != super::CommandTextSource::ScreenAfterTruncation
+        && copyable_command(&record.cmd);
+    let comparable_previous_id = previous_comparable_unified_run(zones, record_id);
+    let reinputtable =
+        copyable && super::selected_command_recall_is_lossless(&record.cmd, bracketed_paste);
+    Some(UnifiedZoneContextSummary {
+        copyable,
+        bookmarked,
+        comparable_previous_id,
+        reinputtable,
+    })
+}
+
 /// Rc data contains no strong VTE, backend or TermView reference. Native
 /// signals schedule one idle refresh through a Weak navigation strip.
 pub(super) struct NavigationBindings {
@@ -346,6 +446,7 @@ pub(super) struct NavigationBar {
     pub(super) review: gtk4::Button,
     pub(super) live: gtk4::Button,
     live_label: gtk4::Label,
+    status_dot: gtk4::Box,
     pub(super) status: gtk4::Label,
     refresh_pending: Cell<bool>,
     suspended: Cell<bool>,
@@ -435,13 +536,20 @@ impl NavigationBar {
         live_content.append(&live_label);
         live.set_child(Some(&live_content));
 
+        let status_dot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        status_dot.add_css_class("unified-navigation-dot");
+        status_dot.add_css_class("dot-live");
+        status_dot.set_valign(gtk4::Align::Center);
+        status_dot.set_can_target(false);
+        status_dot.set_focusable(false);
+
         let status = gtk4::Label::new(Some("Live"));
         status.add_css_class("unified-navigation-status");
         status.set_xalign(0.0);
         status.set_hexpand(true);
         status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         status.set_width_chars(1);
-        status.set_margin_start(6);
+        status.set_margin_start(4);
         status.set_margin_end(6);
         previous.set_sensitive(false);
         next.set_sensitive(false);
@@ -450,6 +558,7 @@ impl NavigationBar {
         live.set_sensitive(false);
         root.append(&previous);
         root.append(&next);
+        root.append(&status_dot);
         root.append(&status);
         for button in [&bookmark, &copy, &find, &browse, &review, &live] {
             root.append(button);
@@ -465,6 +574,7 @@ impl NavigationBar {
             review,
             live,
             live_label,
+            status_dot,
             status,
             refresh_pending: Cell::new(false),
             suspended: Cell::new(false),
@@ -628,6 +738,14 @@ impl NavigationBar {
                 bar.status
                     .update_property(&[gtk4::accessible::Property::Label(&label)]);
             }
+            let dot_tone = status_dot_tone(ready, reading, current.is_some(), unread);
+            for class in ["dot-live", "dot-selected", "dot-reading", "dot-unread"] {
+                if class == dot_tone.css_class() {
+                    bar.status_dot.add_css_class(class);
+                } else {
+                    bar.status_dot.remove_css_class(class);
+                }
+            }
             bar.previous
                 .set_sensitive(ready && (count > 0 || current.is_some()));
             bar.next
@@ -682,6 +800,21 @@ impl NavigationBar {
                 }
             }
         }));
+        {
+            let keys = gtk4::EventControllerKey::new();
+            let terminal_for_esc = terminal.downgrade();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                if key == gtk4::gdk::Key::Escape {
+                    if let Some(terminal) = terminal_for_esc.upgrade() {
+                        terminal.grab_focus();
+                    }
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+            self.root.add_controller(keys);
+        }
         if let Some(adjustment) = adjustment {
             let fullscreen_for_range = fullscreen.clone();
             let reading_for_range = reading.clone();
@@ -737,6 +870,21 @@ impl super::TermView {
                 self.active.borrow().unified_chrome_surface.queue_draw();
             }
             bar.schedule_refresh();
+        }
+    }
+
+    pub(crate) fn return_focus_from_unified_navigation_bar(&self) {
+        let Some(bar) = &self.unified_navigation else {
+            return;
+        };
+        let Some(root) = bar.root.root().and_downcast::<gtk4::Window>() else {
+            return;
+        };
+        let Some(focused) = gtk4::prelude::GtkWindowExt::focus(&root) else {
+            return;
+        };
+        if focused == bar.root || focused.is_ancestor(&bar.root) {
+            self.active.borrow().grab_focus();
         }
     }
 
@@ -884,22 +1032,18 @@ impl super::TermView {
         true
     }
 
-    pub(crate) fn copy_current_command(&self) -> Result<(), &'static str> {
+    pub(crate) fn copy_unified_record_command(&self, record_id: u64) -> Result<(), &'static str> {
         if self.unified_navigation.is_none()
             || self.fullscreen.get()
             || self.bstate.get() == super::BlockState::AltScreen
         {
             return Err("Navigate to a command in Unified mode before copying it.");
         }
-        let id = self
-            .navigated_record_id
-            .get()
-            .ok_or("Navigate to a command before copying it.")?;
         let command = {
             let records = self.render_backend.records();
             let record = records
                 .iter()
-                .find(|record| record.id() == id)
+                .find(|record| record.id() == record_id)
                 .ok_or("This command is no longer retained; nothing was copied.")?;
             let command = record.command();
             if matches!(record, super::BackendRecordRef::Metadata { record, .. }
@@ -914,6 +1058,257 @@ impl super::TermView {
         };
         self.root.clipboard().set_text(&command);
         Ok(())
+    }
+
+    pub(crate) fn copy_current_command(&self) -> Result<(), &'static str> {
+        if self.unified_navigation.is_none()
+            || self.fullscreen.get()
+            || self.bstate.get() == super::BlockState::AltScreen
+        {
+            return Err("Navigate to a command in Unified mode before copying it.");
+        }
+        let id = self
+            .navigated_record_id
+            .get()
+            .ok_or("Navigate to a command before copying it.")?;
+        self.copy_unified_record_command(id)
+    }
+
+    pub(crate) fn reinput_unified_record(&self, record_id: u64) -> Result<(), &'static str> {
+        if self.unified_navigation.is_none()
+            || self.fullscreen.get()
+            || self.bstate.get() == super::BlockState::AltScreen
+        {
+            return Err("Cannot reinput a command while a full-screen app is active.");
+        }
+        let bracketed_paste = self.bracketed_paste.get();
+        let command = {
+            let records = self.render_backend.records();
+            let record = records
+                .iter()
+                .find(|record| record.id() == record_id)
+                .ok_or("This command is no longer retained.")?;
+            if record.is_background() {
+                return Err("Background output has no command to reinput.");
+            }
+            if matches!(record, super::BackendRecordRef::Metadata { record, .. }
+                if record.command_source == super::CommandTextSource::ScreenAfterTruncation)
+            {
+                return Err("Only a truncated command was retained; nothing was reinserted.");
+            }
+            let command = record.command();
+            if !copyable_command(command)
+                || !super::selected_command_recall_is_lossless(command, bracketed_paste)
+            {
+                return Err("This command cannot be losslessly reinserted at the prompt.");
+            }
+            command.to_owned()
+        };
+        let suggestion = super::click_cursor::suggestion_rgb(&self.config.borrow().palette);
+        if self
+            .verified_submission
+            .try_recall_command(&command, bracketed_paste, suggestion)
+        {
+            self.active.borrow().grab_focus();
+            Ok(())
+        } else {
+            Err("Wait for an idle shell prompt before reinserting a command.")
+        }
+    }
+
+    /// Install zone-aware right-click context actions on Unified surfaces
+    /// without interfering with native selection, links, AltScreen, or app
+    /// mouse reporting. Right-clicking outside a completed command zone leaves
+    /// the event unclaimed so native menus pass through unchanged.
+    pub(crate) fn install_unified_context_menu(self: &Rc<Self>) {
+        if self.unified_navigation.is_none() {
+            return;
+        }
+        let target = self.active.borrow().focus_widget();
+        let right_click = gtk4::GestureClick::new();
+        right_click.set_button(gtk4::gdk::BUTTON_SECONDARY);
+        right_click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak_view = Rc::downgrade(self);
+        let open_popover = Rc::new(std::cell::RefCell::new(
+            glib::WeakRef::<gtk4::Popover>::new(),
+        ));
+        right_click.connect_pressed(move |gesture, n_press, x, y| {
+            if n_press != 1 {
+                return;
+            }
+            let Some(view) = weak_view.upgrade() else {
+                return;
+            };
+            if view.fullscreen.get()
+                || view.bstate.get() == super::BlockState::AltScreen
+                || view.mouse_reporting_mode.get().is_reporting()
+            {
+                return;
+            }
+            let widget = view.active.borrow().focus_widget();
+            let Some(record_id) = view
+                .render_backend
+                .unified_zone_at_point(&widget, x, y, false)
+            else {
+                return;
+            };
+            let summary = {
+                let records = view.render_backend.records();
+                let bookmarked = view.bookmarks.borrow().contains(record_id);
+                let bracketed = view.bracketed_paste.get();
+                match &records {
+                    super::BackendRecords::Metadata(zones) => {
+                        unified_zone_context_summary(zones, record_id, bookmarked, bracketed)
+                    }
+                    super::BackendRecords::Blocks(_) => None,
+                }
+            };
+            let Some(summary) = summary else {
+                return;
+            };
+            if let Some(existing) = open_popover.borrow().upgrade() {
+                existing.popdown();
+            }
+
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+
+            let popover = gtk4::Popover::new();
+            popover.add_css_class("forge-popup");
+            popover.add_css_class("terminal-context-menu");
+            popover.set_parent(&widget);
+            popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            popover.set_has_arrow(false);
+            *open_popover.borrow_mut() = popover.downgrade();
+            let guard_focus =
+                crate::ui::reference_shell::guard_history_popup_focus(&widget, &popover);
+
+            let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+            vbox.add_css_class("menu");
+
+            let make_item = |label: &str| -> gtk4::Button {
+                let btn = gtk4::Button::with_label(label);
+                btn.set_has_frame(false);
+                btn.set_halign(gtk4::Align::Fill);
+                if let Some(child) = btn.child() {
+                    child.set_halign(gtk4::Align::Start);
+                }
+                btn.add_css_class("flat");
+                btn
+            };
+
+            // Preserve native text selection copy and clipboard paste first.
+            if view.cross_selection.has_text_selection() {
+                let item = make_item("Copy");
+                let pop = popover.downgrade();
+                let v = Rc::downgrade(&view);
+                item.connect_clicked(move |_| {
+                    if let Some(pop) = pop.upgrade() {
+                        pop.popdown();
+                    }
+                    if let Some(v) = v.upgrade() {
+                        v.copy_to_clipboard();
+                    }
+                });
+                vbox.append(&item);
+            }
+            {
+                let item = make_item("Paste");
+                let pop = popover.downgrade();
+                let v = Rc::downgrade(&view);
+                item.connect_clicked(move |_| {
+                    if let Some(pop) = pop.upgrade() {
+                        pop.popdown();
+                    }
+                    if let Some(v) = v.upgrade() {
+                        v.paste_from_clipboard();
+                    }
+                });
+                vbox.append(&item);
+            }
+
+            vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+            {
+                let item = make_item("Copy Command");
+                item.set_sensitive(summary.copyable);
+                let pop = popover.downgrade();
+                let v = Rc::downgrade(&view);
+                item.connect_clicked(move |_| {
+                    if let Some(pop) = pop.upgrade() {
+                        pop.popdown();
+                    }
+                    if let Some(v) = v.upgrade() {
+                        let _ = v.copy_unified_record_command(record_id);
+                    }
+                });
+                vbox.append(&item);
+            }
+            {
+                let item = make_item(if summary.bookmarked {
+                    "Remove Bookmark"
+                } else {
+                    "Bookmark Command"
+                });
+                let pop = popover.downgrade();
+                let v = Rc::downgrade(&view);
+                item.connect_clicked(move |_| {
+                    if let Some(pop) = pop.upgrade() {
+                        pop.popdown();
+                    }
+                    if let Some(v) = v.upgrade() {
+                        let _ = v.toggle_record_bookmark(record_id);
+                    }
+                });
+                vbox.append(&item);
+            }
+            {
+                let item = make_item("Compare with Previous Run");
+                item.set_sensitive(summary.comparable_previous_id.is_some());
+                let pop = popover.downgrade();
+                let v = Rc::downgrade(&view);
+                item.connect_clicked(move |_| {
+                    if let Some(pop) = pop.upgrade() {
+                        pop.popdown();
+                    }
+                    if let Some(v) = v.upgrade() {
+                        let _ = v.compare_unified_record_with_previous(record_id);
+                    }
+                });
+                vbox.append(&item);
+            }
+            {
+                let item = make_item("Reinput Command");
+                item.set_sensitive(summary.reinputtable);
+                let pop = popover.downgrade();
+                let v = Rc::downgrade(&view);
+                item.connect_clicked(move |_| {
+                    if let Some(pop) = pop.upgrade() {
+                        pop.popdown();
+                    }
+                    if let Some(v) = v.upgrade() {
+                        let _ = v.reinput_unified_record(record_id);
+                    }
+                });
+                vbox.append(&item);
+            }
+
+            popover.set_child(Some(&vbox));
+            let pop_unparent = popover.downgrade();
+            let focus_back = widget.downgrade();
+            popover.connect_closed(move |_| {
+                if let Some(pop) = pop_unparent.upgrade() {
+                    pop.unparent();
+                }
+                if let Some(w) = focus_back.upgrade() {
+                    if w.is_mapped() {
+                        w.grab_focus();
+                    }
+                }
+            });
+            guard_focus();
+            popover.popup();
+        });
+        target.add_controller(right_click);
     }
 }
 
@@ -1113,5 +1508,116 @@ mod tests {
             hit_test_left_rail_zone(f64::NAN, 10.0, 8.0, 8.0, 18.0, &rows),
             None
         );
+    }
+
+    #[test]
+    fn status_dot_tone_tracks_live_selected_reading_and_unread() {
+        assert_eq!(
+            status_dot_tone(false, false, false, 0),
+            UnifiedStatusDotTone::Live
+        );
+        assert_eq!(
+            status_dot_tone(true, false, false, 0),
+            UnifiedStatusDotTone::Live
+        );
+        assert_eq!(
+            status_dot_tone(true, false, true, 0),
+            UnifiedStatusDotTone::Selected
+        );
+        assert_eq!(
+            status_dot_tone(true, true, false, 0),
+            UnifiedStatusDotTone::Reading
+        );
+        assert_eq!(
+            status_dot_tone(true, true, true, 0),
+            UnifiedStatusDotTone::Selected
+        );
+        assert_eq!(
+            status_dot_tone(true, true, false, 3),
+            UnifiedStatusDotTone::Unread
+        );
+        assert_eq!(
+            status_dot_tone(true, true, true, 2),
+            UnifiedStatusDotTone::Unread
+        );
+        assert_eq!(UnifiedStatusDotTone::Live.css_class(), "dot-live");
+        assert_eq!(UnifiedStatusDotTone::Selected.css_class(), "dot-selected");
+        assert_eq!(UnifiedStatusDotTone::Reading.css_class(), "dot-reading");
+        assert_eq!(UnifiedStatusDotTone::Unread.css_class(), "dot-unread");
+    }
+
+    #[test]
+    fn unified_zone_context_summary_resolves_previous_run_and_action_flags() {
+        let mut zones = UnifiedZoneStore::new();
+        let push = |zones: &mut UnifiedZoneStore,
+                    id: u64,
+                    cmd: &str,
+                    out: Option<&str>,
+                    bg: bool,
+                    truncated: bool| {
+            zones
+                .records
+                .push_back(super::super::CompletedCommandRecord {
+                    id,
+                    cmd: cmd.to_owned(),
+                    exit_code: Some(0),
+                    start_time_ms: Some(1_000),
+                    end_time_ms: Some(1_025),
+                    duration_ms: Some(25),
+                    cwd: Some("/tmp".to_owned()),
+                    is_background: bg,
+                    completion_provenance: super::super::CompletionProvenance::ShellReported,
+                    command_source: if truncated {
+                        super::super::CommandTextSource::ScreenAfterTruncation
+                    } else {
+                        super::super::CommandTextSource::ShellReported
+                    },
+                    start_mark_seen: true,
+                });
+            if let Some(plain) = out {
+                zones.snapshots.insert(
+                    id,
+                    super::super::ZoneOutputSnapshot {
+                        plain: plain.to_owned(),
+                        truncated: false,
+                    },
+                );
+            }
+        };
+        push(&mut zones, 1, "cargo test", Some("old ok\n"), false, false);
+        push(&mut zones, 2, "ls -la", Some("files\n"), false, false);
+        push(&mut zones, 3, "cargo test", None, false, false);
+        push(
+            &mut zones,
+            4,
+            "  cargo test  ",
+            Some("new ok\n"),
+            false,
+            false,
+        );
+        push(&mut zones, 5, "", Some("bg\n"), true, false);
+        push(&mut zones, 6, "echo hi", Some("hi\n"), false, true);
+
+        // Record 4 matches earlier record 1 (skips record 3 which has no retained output).
+        let summary4 = unified_zone_context_summary(&zones, 4, true, true).unwrap();
+        assert!(summary4.copyable);
+        assert!(summary4.bookmarked);
+        assert_eq!(summary4.comparable_previous_id, Some(1));
+        assert!(summary4.reinputtable);
+
+        // Record 2 has no earlier matching run.
+        let summary2 = unified_zone_context_summary(&zones, 2, false, true).unwrap();
+        assert!(summary2.copyable);
+        assert!(!summary2.bookmarked);
+        assert_eq!(summary2.comparable_previous_id, None);
+        assert!(summary2.reinputtable);
+
+        // Record 5 (background) has no command zone actions.
+        assert_eq!(unified_zone_context_summary(&zones, 5, false, true), None);
+
+        // Record 6 (truncated command) cannot be copied or reinserted.
+        let summary6 = unified_zone_context_summary(&zones, 6, false, true).unwrap();
+        assert!(!summary6.copyable);
+        assert!(!summary6.reinputtable);
     }
 }

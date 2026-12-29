@@ -1345,14 +1345,18 @@ impl UiState {
             }
             Action::CopyCurrentCommand => {
                 let message = match view.copy_current_command() {
-                    Ok(()) => "Current command copied.",
+                    Ok(()) => {
+                        view.return_focus_from_unified_navigation_bar();
+                        "Current command copied."
+                    }
                     Err(message) => message,
                 };
                 self.toast_overlay.add_toast(adw::Toast::new(message));
             }
             Action::ToggleCurrentCommandBookmark => {
-                if let Err(message) = view.toggle_current_command_bookmark() {
-                    self.toast_overlay.add_toast(adw::Toast::new(message));
+                match view.toggle_current_command_bookmark() {
+                    Ok(_) => view.return_focus_from_unified_navigation_bar(),
+                    Err(message) => self.toast_overlay.add_toast(adw::Toast::new(message)),
                 }
             }
             Action::ToggleSearch => self.show_search_for(view),

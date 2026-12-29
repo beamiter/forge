@@ -24,6 +24,7 @@ pub(crate) fn terminal_palette_css(config: &crate::config::Config) -> String {
         .replace("@INK@", &config.foreground.to_string())
         .replace("@ACCENT@", &semantic.accent.to_string())
         .replace("@WARN@", &semantic.warning.to_string())
+        .replace("@OK@", &semantic.success.to_string())
 }
 
 /// Configuration broadcasts include temporarily detached pane trees, unlike

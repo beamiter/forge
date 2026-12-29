@@ -392,6 +392,7 @@ fn paint_badge(
     y: f64,
     font_family: &str,
     colors: &crate::config::SemanticColors,
+    light_bg: bool,
     record: &ZoneChromeRecord,
     completed: bool,
     bookmarked: bool,
@@ -435,6 +436,7 @@ fn paint_badge(
     let badge_y = y + (cell_height - badge_height) / 2.0;
     let color = zone_badge_color(record, completed, bookmarked, colors);
     let radius = (badge_height * 0.45).min(BADGE_CORNER_RADIUS);
+    let (fill_alpha, stroke_alpha, text_alpha) = zone_badge_alphas(light_bg);
 
     rounded_rect_path(
         cr,
@@ -448,14 +450,14 @@ fn paint_badge(
         f64::from(color.red()),
         f64::from(color.green()),
         f64::from(color.blue()),
-        0.16,
+        fill_alpha,
     );
     let _ = cr.fill_preserve();
     cr.set_source_rgba(
         f64::from(color.red()),
         f64::from(color.green()),
         f64::from(color.blue()),
-        0.42,
+        stroke_alpha,
     );
     cr.set_line_width(1.0);
     let _ = cr.stroke();
@@ -464,13 +466,54 @@ fn paint_badge(
         f64::from(color.red()),
         f64::from(color.green()),
         f64::from(color.blue()),
-        0.96,
+        text_alpha,
     );
     cr.move_to(
         badge_x + BADGE_PAD_X - extents.x_bearing(),
         badge_y + (badge_height - extents.height()) / 2.0 - extents.y_bearing(),
     );
     let _ = cr.show_text(&badge);
+}
+
+pub(super) fn is_light_background(bg: &gtk4::gdk::RGBA) -> bool {
+    let luminance = 0.2126 * f64::from(bg.red())
+        + 0.7152 * f64::from(bg.green())
+        + 0.0722 * f64::from(bg.blue());
+    luminance > 0.5
+}
+
+pub(super) fn painted_row_at_y(y: f64, content_y: f64, cell_height: f64) -> Option<usize> {
+    if !y.is_finite()
+        || !content_y.is_finite()
+        || !cell_height.is_finite()
+        || cell_height <= 0.0
+        || y < content_y
+    {
+        return None;
+    }
+    let row = ((y - content_y) / cell_height).floor();
+    if !row.is_finite() || row < 0.0 {
+        return None;
+    }
+    Some(row as usize)
+}
+
+pub(super) fn zone_badge_alphas(light_bg: bool) -> (f64, f64, f64) {
+    if light_bg {
+        (0.14, 0.54, 1.0)
+    } else {
+        (0.16, 0.42, 0.96)
+    }
+}
+
+pub(super) fn zone_band_fill_alpha(selected: bool, hovered: bool, light_bg: bool) -> Option<f64> {
+    if selected {
+        Some(if light_bg { 0.11 } else { 0.085 })
+    } else if hovered {
+        Some(if light_bg { 0.06 } else { 0.045 })
+    } else {
+        None
+    }
 }
 
 pub(super) fn bookmark_indicator_geometry(
@@ -491,19 +534,39 @@ pub(super) fn zone_row_hairlines(
     is_head: bool,
     is_tail: bool,
     tone: ZoneChromeTone,
+    hovered: bool,
+    light_bg: bool,
     colors: &crate::config::SemanticColors,
 ) -> (
     Option<(gtk4::gdk::RGBA, f64)>,
     Option<(gtk4::gdk::RGBA, f64)>,
 ) {
+    let selected_alpha = if light_bg { 0.72 } else { 0.62 };
+    let hover_alpha = if light_bg { 0.38 } else { 0.30 };
     let top = is_head.then(|| {
         if tone == ZoneChromeTone::Selected {
-            (colors.accent, 0.62)
+            (colors.accent, selected_alpha)
+        } else if hovered {
+            (colors.accent, hover_alpha)
         } else {
-            zone_divider_style(tone, colors)
+            let (color, alpha) = zone_divider_style(tone, colors);
+            let adjusted = if light_bg {
+                (alpha + 0.08).min(0.85)
+            } else {
+                alpha
+            };
+            (color, adjusted)
         }
     });
-    let bottom = (is_tail && tone == ZoneChromeTone::Selected).then_some((colors.accent, 0.62));
+    let bottom = if !is_tail {
+        None
+    } else if tone == ZoneChromeTone::Selected {
+        Some((colors.accent, selected_alpha))
+    } else if hovered {
+        Some((colors.accent, hover_alpha))
+    } else {
+        None
+    };
     (top, bottom)
 }
 
@@ -528,18 +591,20 @@ fn paint_bookmark_rail_indicator(
     rail_width: f64,
     row_y: f64,
     cell_height: f64,
+    light_bg: bool,
     colors: &crate::config::SemanticColors,
 ) {
     let (cx, cy, radius) = bookmark_indicator_geometry(x_gutter, rail_width, row_y, cell_height);
     let color = colors.warning;
     let tau = std::f64::consts::TAU;
+    let halo_alpha = if light_bg { 0.34 } else { 0.28 };
     // Soft outer halo keeps the bead readable on both dark and light themes,
     // even when the left rail itself uses the warning tone (slow/interrupted).
     cr.set_source_rgba(
         f64::from(color.red()),
         f64::from(color.green()),
         f64::from(color.blue()),
-        0.28,
+        halo_alpha,
     );
     cr.new_sub_path();
     cr.arc(cx, cy, radius + 0.8, 0.0, tau);
@@ -566,22 +631,35 @@ fn paint_zone_row_band(
     is_head: bool,
     is_tail: bool,
     bookmarked: bool,
+    hovered: bool,
+    light_bg: bool,
     tone: ZoneChromeTone,
     colors: &crate::config::SemanticColors,
 ) {
     let band_width = (f64::from(width) - x_gutter).max(0.0);
-    if tone == ZoneChromeTone::Selected && band_width > 0.0 {
-        let accent = colors.accent;
-        cr.set_source_rgba(
-            f64::from(accent.red()),
-            f64::from(accent.green()),
-            f64::from(accent.blue()),
-            0.085,
-        );
-        cr.rectangle(x_gutter, row_y, band_width, cell_height + 0.5);
-        let _ = cr.fill();
+    if band_width > 0.0 {
+        if let Some(fill_alpha) =
+            zone_band_fill_alpha(tone == ZoneChromeTone::Selected, hovered, light_bg)
+        {
+            let accent = colors.accent;
+            cr.set_source_rgba(
+                f64::from(accent.red()),
+                f64::from(accent.green()),
+                f64::from(accent.blue()),
+                fill_alpha,
+            );
+            cr.rectangle(x_gutter, row_y, band_width, cell_height + 0.5);
+            let _ = cr.fill();
+        }
     }
-    let (rail_color, rail_alpha, rail_width) = zone_rail_style(tone, colors);
+    let (mut rail_color, mut rail_alpha, mut rail_width) = zone_rail_style(tone, colors);
+    if hovered && tone != ZoneChromeTone::Selected {
+        rail_color = colors.accent;
+        rail_alpha = if light_bg { 0.92 } else { 0.88 };
+        rail_width = SELECTED_GUTTER_WIDTH;
+    } else if light_bg && tone != ZoneChromeTone::Selected {
+        rail_alpha = (rail_alpha + 0.12).min(0.95);
+    }
     cr.set_source_rgba(
         f64::from(rail_color.red()),
         f64::from(rail_color.green()),
@@ -592,7 +670,8 @@ fn paint_zone_row_band(
     let _ = cr.fill();
 
     if band_width > 0.0 {
-        let (top_hairline, bottom_hairline) = zone_row_hairlines(is_head, is_tail, tone, colors);
+        let (top_hairline, bottom_hairline) =
+            zone_row_hairlines(is_head, is_tail, tone, hovered, light_bg, colors);
         if let Some((div_color, div_alpha)) = top_hairline {
             cr.set_source_rgba(
                 f64::from(div_color.red()),
@@ -617,7 +696,15 @@ fn paint_zone_row_band(
     }
 
     if is_head && bookmarked {
-        paint_bookmark_rail_indicator(cr, x_gutter, rail_width, row_y, cell_height, colors);
+        paint_bookmark_rail_indicator(
+            cr,
+            x_gutter,
+            rail_width,
+            row_y,
+            cell_height,
+            light_bg,
+            colors,
+        );
     }
 }
 
@@ -1550,6 +1637,7 @@ impl UnifiedChrome {
         config: Rc<RefCell<super::Config>>,
         bookmarks: super::SharedBookmarks,
         navigated_record_id: Rc<Cell<Option<u64>>>,
+        hovered_record_id: Rc<Cell<Option<u64>>>,
         #[cfg(any(test, forge_legacy_renderer))] retained_floor_observer: RetainedFloorObserver,
         shared: &Rc<super::shared_active::SharedActiveTerminal>,
     ) -> Self {
@@ -1575,7 +1663,13 @@ impl UnifiedChrome {
             #[cfg(any(test, forge_legacy_renderer))]
             retained_floor_observer,
         };
-        chrome.connect_shared(shared, config, bookmarks, navigated_record_id);
+        chrome.connect_shared(
+            shared,
+            config,
+            bookmarks,
+            navigated_record_id,
+            hovered_record_id,
+        );
         chrome
     }
 
@@ -1586,6 +1680,7 @@ impl UnifiedChrome {
         config: Rc<RefCell<super::Config>>,
         bookmarks: super::SharedBookmarks,
         navigated_record_id: Rc<Cell<Option<u64>>>,
+        hovered_record_id: Rc<Cell<Option<u64>>>,
     ) {
         let surface = self.surface.downgrade();
         let transcript = terminal
@@ -1617,11 +1712,16 @@ impl UnifiedChrome {
                 let y = f64::from(origin.y()) + f64::from(top);
                 let ch = f64::from(ch.max(1));
                 let x_gutter = (x - SELECTED_GUTTER_WIDTH - 1.5).max(1.0);
-                let (colors, font_family) = {
+                let (colors, font_family, light_bg) = {
                     let cfg = config.borrow();
-                    (cfg.semantic_colors(), badge_font_family(&cfg))
+                    (
+                        cfg.semantic_colors(),
+                        badge_font_family(&cfg),
+                        is_light_background(&cfg.background),
+                    )
                 };
                 let selected_id = navigated_record_id.get();
+                let hovered_id = hovered_record_id.get();
                 let bookmarks = bookmarks.borrow();
                 let records = records.borrow();
                 let geometry = BadgeLayout {
@@ -1645,6 +1745,7 @@ impl UnifiedChrome {
                     };
                     let completed = row.completed && records.is_completed(row.id);
                     let selected = selected_id == Some(row.id);
+                    let hovered = !selected && completed && hovered_id == Some(row.id);
                     let bookmarked = bookmarks.contains(row.id);
                     let is_tail =
                         is_zone_tail_row(&painted_rows, index, |item| (item.row as i64, item.id));
@@ -1658,6 +1759,8 @@ impl UnifiedChrome {
                         row.heading,
                         is_tail,
                         bookmarked,
+                        hovered,
+                        light_bg,
                         tone,
                         &colors,
                     );
@@ -1671,6 +1774,7 @@ impl UnifiedChrome {
                             row_y,
                             &font_family,
                             &colors,
+                            light_bg,
                             record,
                             completed,
                             bookmarked,
@@ -1698,6 +1802,7 @@ impl UnifiedChrome {
         config: Rc<RefCell<super::Config>>,
         bookmarks: super::SharedBookmarks,
         navigated_record_id: Rc<Cell<Option<u64>>>,
+        hovered_record_id: Rc<Cell<Option<u64>>>,
         retained_floor_observer: RetainedFloorObserver,
     ) -> Self {
         let cache = Rc::new(RefCell::new(KnownHeadCache::default()));
@@ -1709,6 +1814,7 @@ impl UnifiedChrome {
         let config_for_draw = config;
         let bookmarks_for_draw = bookmarks;
         let navigated_for_draw = navigated_record_id;
+        let hovered_for_draw = hovered_record_id;
         let cache_for_draw = cache.clone();
         let projection_for_draw = projection.clone();
         let calibration_anchor_for_draw = calibration_anchor.clone();
@@ -1830,11 +1936,16 @@ impl UnifiedChrome {
                 return;
             }
 
-            let (colors, font_family) = {
+            let (colors, font_family, light_bg) = {
                 let cfg = config_for_draw.borrow();
-                (cfg.semantic_colors(), badge_font_family(&cfg))
+                (
+                    cfg.semantic_colors(),
+                    badge_font_family(&cfg),
+                    is_light_background(&cfg.background),
+                )
             };
             let selected_id = navigated_for_draw.get();
+            let hovered_id = hovered_for_draw.get();
             let bookmarks = bookmarks_for_draw.borrow();
             let x_gutter = content_x + GUTTER_X;
             let geometry = BadgeLayout {
@@ -1862,6 +1973,7 @@ impl UnifiedChrome {
                 let y = content_y + row_y;
                 let completed = authority.is_completed(line.zone_id);
                 let selected = selected_id == Some(line.zone_id);
+                let hovered = !selected && completed && hovered_id == Some(line.zone_id);
                 let bookmarked = bookmarks.contains(line.zone_id);
                 let is_tail =
                     is_zone_tail_row(&lines, index, |item| (item.absolute_row, item.zone_id));
@@ -1875,6 +1987,8 @@ impl UnifiedChrome {
                     line.is_head,
                     is_tail,
                     bookmarked,
+                    hovered,
+                    light_bg,
                     tone,
                     &colors,
                 );
@@ -1894,6 +2008,7 @@ impl UnifiedChrome {
                     y,
                     &font_family,
                     &colors,
+                    light_bg,
                     record,
                     completed,
                     bookmarked,
@@ -2267,6 +2382,39 @@ impl UnifiedChrome {
             adjustment.page_size(),
             terminal.char_height().max(1),
         )
+    }
+
+    pub(super) fn is_completed_zone(&self, zone_id: u64) -> bool {
+        self.authority.borrow().is_completed(zone_id)
+    }
+
+    #[cfg(any(test, forge_legacy_renderer))]
+    pub(super) fn completed_zone_at_y(&self, terminal: &Terminal, y: f64) -> Option<u64> {
+        let projection = self.projection.get()?;
+        if projection.row_epoch != self.row_epoch.get() {
+            return None;
+        }
+        let adjustment = terminal.vadjustment()?;
+        let cell_height = terminal.char_height().max(1) as f64;
+        let border = gtk4::prelude::ScrollableExt::border(terminal);
+        let content_y = border
+            .as_ref()
+            .map_or(0.0, |border| f64::from(border.top()));
+        let visible_row = painted_row_at_y(y, content_y, cell_height)?;
+        let top_ring_row =
+            adjustment_row_at_probe_band(adjustment.value(), 0, terminal.char_height().max(1))
+                .and_then(|top| top.checked_add(projection.row_offset))?;
+        let target_row = top_ring_row.checked_add(visible_row as i64)?;
+        let authority = self.authority.borrow();
+        let zone_id = authority.active.iter().find_map(|record| {
+            let span = authority.trusted_span(record.id)?;
+            (authority.is_completed(record.id)
+                && span.row_epoch == projection.row_epoch
+                && span.head <= target_row
+                && span.end_exclusive.is_some_and(|end| target_row < end))
+                .then_some(record.id)
+        })?;
+        Some(zone_id)
     }
 
     pub(super) fn set_alt_screen(&self, alt_screen: bool) {
@@ -3818,23 +3966,87 @@ mod tests {
         assert!(is_zone_tail_row(&rows, 4, |r| *r));
 
         // Selected zone head gets top accent hairline, not bottom.
-        let (top, bottom) = zone_row_hairlines(true, false, ZoneChromeTone::Selected, &colors);
+        let (top, bottom) =
+            zone_row_hairlines(true, false, ZoneChromeTone::Selected, false, false, &colors);
         assert_eq!(top, Some((colors.accent, 0.62)));
         assert_eq!(bottom, None);
 
         // Selected zone tail gets bottom accent hairline, not top.
-        let (top, bottom) = zone_row_hairlines(false, true, ZoneChromeTone::Selected, &colors);
+        let (top, bottom) =
+            zone_row_hairlines(false, true, ZoneChromeTone::Selected, false, false, &colors);
         assert_eq!(top, None);
         assert_eq!(bottom, Some((colors.accent, 0.62)));
 
         // Single-row selected zone gets both top and bottom accent hairlines.
-        let (top, bottom) = zone_row_hairlines(true, true, ZoneChromeTone::Selected, &colors);
+        let (top, bottom) =
+            zone_row_hairlines(true, true, ZoneChromeTone::Selected, false, false, &colors);
         assert_eq!(top, Some((colors.accent, 0.62)));
         assert_eq!(bottom, Some((colors.accent, 0.62)));
 
         // Non-selected zones keep only their subtle top head divider.
-        let (top, bottom) = zone_row_hairlines(true, true, ZoneChromeTone::Success, &colors);
+        let (top, bottom) =
+            zone_row_hairlines(true, true, ZoneChromeTone::Success, false, false, &colors);
         assert!(top.is_some());
         assert_eq!(bottom, None);
+    }
+
+    #[test]
+    fn hovered_zone_and_light_theme_calibrate_hairlines_fills_and_badges() {
+        let dark_cfg = crate::config::Config::safe_defaults();
+        let mut light_cfg = crate::config::Config::safe_defaults();
+        light_cfg.background = gtk4::gdk::RGBA::new(0.97, 0.96, 0.93, 1.0);
+        light_cfg.foreground = gtk4::gdk::RGBA::new(0.14, 0.16, 0.20, 1.0);
+        assert!(!is_light_background(&dark_cfg.background));
+        assert!(is_light_background(&light_cfg.background));
+
+        let dark_colors = dark_cfg.semantic_colors();
+        let light_colors = light_cfg.semantic_colors();
+
+        // Hovering a non-selected zone frames top and bottom softly (distinct from selected).
+        let (hover_top, hover_bottom) = zone_row_hairlines(
+            true,
+            true,
+            ZoneChromeTone::Success,
+            true,
+            false,
+            &dark_colors,
+        );
+        assert_eq!(hover_top, Some((dark_colors.accent, 0.30)));
+        assert_eq!(hover_bottom, Some((dark_colors.accent, 0.30)));
+
+        // Light themes boost selected/hover hairlines, band fills, and badge strokes for readability.
+        let (light_sel_top, light_sel_bottom) = zone_row_hairlines(
+            true,
+            true,
+            ZoneChromeTone::Selected,
+            false,
+            true,
+            &light_colors,
+        );
+        assert_eq!(light_sel_top, Some((light_colors.accent, 0.72)));
+        assert_eq!(light_sel_bottom, Some((light_colors.accent, 0.72)));
+
+        assert!(
+            zone_band_fill_alpha(true, false, true).unwrap()
+                > zone_band_fill_alpha(true, false, false).unwrap()
+        );
+        assert!(
+            zone_band_fill_alpha(false, true, true).unwrap()
+                > zone_band_fill_alpha(false, true, false).unwrap()
+        );
+        assert_eq!(zone_band_fill_alpha(false, false, false), None);
+
+        let (_, dark_stroke, dark_text) = zone_badge_alphas(false);
+        let (_, light_stroke, light_text) = zone_badge_alphas(true);
+        assert!(light_stroke > dark_stroke);
+        assert!(light_text >= dark_text);
+
+        // Row y hit-testing maps finite rows cleanly and rejects invalid inputs.
+        assert_eq!(painted_row_at_y(8.0, 8.0, 18.0), Some(0));
+        assert_eq!(painted_row_at_y(25.9, 8.0, 18.0), Some(0));
+        assert_eq!(painted_row_at_y(26.0, 8.0, 18.0), Some(1));
+        assert_eq!(painted_row_at_y(7.9, 8.0, 18.0), None);
+        assert_eq!(painted_row_at_y(f64::NAN, 8.0, 18.0), None);
+        assert_eq!(painted_row_at_y(20.0, 8.0, 0.0), None);
     }
 }
