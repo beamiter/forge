@@ -2374,6 +2374,17 @@ impl PreviewPanel {
                 self.update_matches();
             }
             PreviewContent::Image(image) => {
+                // Hiding the focused Find entry or text view drops GTK key events.
+                // Move focus before hiding it, only if the user is still here.
+                if matches!(previous.as_deref(), Some("source" | "markdown"))
+                    && self.owns_focus()
+                    && !self.editing_page()
+                    && !self.previous_page.is_focus()
+                    && !self.next_page.is_focus()
+                {
+                    self.close.grab_focus();
+                }
+                self.find.set_active(false);
                 self.is_markdown.set(false);
                 self.markdown_toggle.set_active(false);
                 self.markdown_toggle.set_visible(false);
@@ -3048,6 +3059,31 @@ mod tests {
         });
         assert_eq!(doc.page_number.text().as_str(), "3");
         assert_eq!(window.width(), 280);
+
+        // Going back from a searchable CBZ index must leave Escape in the panel.
+        let comic_page = |page, content| {
+            doc.finish(Ok(PreviewSnapshot {
+                preview: LoadedPreview {
+                    path: fixture.join("book.cbz"),
+                    content,
+                    location: None,
+                },
+                label: "CBZ".into(),
+                page,
+                pages: 2,
+            }));
+        };
+        comic_page(1, PreviewContent::Text("sample.png".into()));
+        doc.find.set_active(true);
+        doc.find_query.set_text("sample");
+        wait("CBZ index search", &|| doc.find_query.is_mapped());
+        assert!(doc.find_query.grab_focus());
+        comic_page(0, read_exact(&fixture.join("sample.png")).unwrap());
+        wait("CBZ image", &|| doc.picture.is_mapped());
+        assert!(doc.owns_focus() && doc.close.is_focus());
+        assert!(!doc.find.is_active() && !doc.find_tools.is_visible());
+        assert_eq!(doc.find_query.text().as_str(), "sample");
+
         state.close(&stack);
         assert!(!doc.active.get());
         window.close();
