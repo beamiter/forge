@@ -815,6 +815,15 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     press(Key::F3, ModifierType::empty());
     assert!(status.text().starts_with("Showing 1 marked"));
     assert_visible(48);
+    assert_eq!(all.label().as_deref(), Some("Marked"));
+    // The buttons can fit even if the toolbar overflows by a side margin.
+    let toolbar = dialog.child().unwrap();
+    let minimum = toolbar.measure(gtk::Orientation::Horizontal, -1).0;
+    assert!(
+        minimum <= dialog.width(),
+        "Quick Select needs {minimum} px in a {} px dialog",
+        dialog.width()
+    );
     assert_eq!(args.label().as_deref(), Some("Args"));
     assert!(args.is_sensitive());
     for widget in [

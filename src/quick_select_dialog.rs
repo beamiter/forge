@@ -1001,7 +1001,8 @@ pub(crate) fn present(
     compact_title.add_css_class("heading");
     compact_title.set_justify(gtk::Justification::Center);
     compact.add_setter(&header, "title-widget", Some(&compact_title.to_value()));
-    compact.add_setter(&actions, "spacing", Some(&3i32.to_value()));
+    // Leave room for the wider "Marked" label and both margins at 320 px.
+    compact.add_setter(&actions, "spacing", Some(&2i32.to_value()));
     for margin in ["margin-start", "margin-end"] {
         compact.add_setter(&body, margin, Some(&6i32.to_value()));
     }
