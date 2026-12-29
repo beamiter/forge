@@ -414,6 +414,9 @@ struct PreviewPanel {
     find_previous: gtk4::Button,
     find_next: gtk4::Button,
     matches: RefCell<SourceMatches>,
+    dense_syntax: RefCell<Vec<DenseRow>>,
+    dense_matches: RefCell<Vec<DenseRow>>,
+    paint_pending: Cell<bool>,
     cached_source: RefCell<String>,
     cached_outline: RefCell<Vec<OutlineItem>>,
     zoom_bar: gtk4::FlowBox,
@@ -438,6 +441,110 @@ struct PreviewPanel {
     is_markdown: Cell<bool>,
     seek: Cell<Option<(usize, Option<usize>)>>,
     pending_scroll: RefCell<Option<gtk4::TickCallbackId>>,
+}
+
+// Each tag splits a GTK text line into more segments. Thousands of tags on
+// a single line make subsequent lookups quadratic. Keep the complete ranges
+// but only materialize the visible portion of unusually dense lines.
+const DENSE_ROW_THRESHOLD: usize = 192;
+
+struct DenseRow {
+    line: i32,
+    spans: Vec<(std::ops::Range<usize>, usize)>,
+    painted: std::ops::Range<usize>,
+}
+
+impl DenseRow {
+    fn visible_spans(
+        &self,
+        view: &gtk4::TextView,
+        line: &gtk4::TextIter,
+    ) -> std::ops::Range<usize> {
+        let rect = view.visible_rect();
+        if rect.width() <= 1 || rect.height() <= 1 {
+            return 0..0;
+        }
+        let (top, height) = view.line_yrange(line);
+        let left = rect.x().max(view.left_margin());
+        let right = rect.x() + rect.width() - 1;
+        let first_y = top.max(rect.y());
+        let last_y = (top + height - 1).min(rect.y() + rect.height() - 1);
+        // GTK returns None over blank space. The right edge can be past a
+        // wrap, or the entire line can be to the left of the viewport.
+        let at = |x, y| {
+            view.iter_at_location(x, y)
+                .filter(|i| i.line() == self.line)
+        };
+        let first = at(left, first_y).or_else(|| {
+            let mut it = at(right, first_y)?;
+            view.backward_display_line_start(&mut it);
+            Some(it)
+        });
+        let last = at(right, last_y).or_else(|| {
+            let mut it = at(left, last_y)?;
+            view.forward_display_line_end(&mut it);
+            Some(it)
+        });
+        let (Some(first), Some(last)) = (first, last) else {
+            return 0..0;
+        };
+        let (start, end) = (first.line_index() as usize, last.line_index() as usize);
+        let a = self
+            .spans
+            .partition_point(|(span, _)| span.end <= start.min(end));
+        let b = self
+            .spans
+            .partition_point(|(span, _)| span.start <= end.max(start));
+        // A small margin avoids retagging for every scroll increment.
+        if self.painted.start <= a && self.painted.end >= b && self.painted.len() <= b - a + 64 {
+            return self.painted.clone();
+        }
+        a.saturating_sub(16)..(b + 16).min(self.spans.len())
+    }
+
+    fn refresh(
+        &mut self,
+        view: &gtk4::TextView,
+        tags: &[gtk4::TextTag],
+        visible: &std::ops::RangeInclusive<i32>,
+    ) {
+        let in_view = visible.contains(&self.line);
+        if !in_view && self.painted.is_empty() {
+            return;
+        }
+        let buffer = view.buffer();
+        let Some(line) = buffer.iter_at_line(self.line) else {
+            return;
+        };
+        let next = if in_view {
+            self.visible_spans(view, &line)
+        } else {
+            0..0
+        };
+        if self.painted == next {
+            return;
+        }
+        for (range, add) in [(&self.painted, false), (&next, true)] {
+            for i in range.clone().rev() {
+                if self.painted.contains(&i) && next.contains(&i) {
+                    continue;
+                }
+                let (span, style) = &self.spans[i];
+                let mut start = line;
+                let mut end = line;
+                // These UTF-8 offsets are from the same immutable snapshot
+                // as the buffer. Editing tags preserves existing text iters.
+                start.set_line_index(span.start as i32);
+                end.set_line_index(span.end as i32);
+                if add {
+                    buffer.apply_tag(&tags[*style], &start, &end);
+                } else {
+                    buffer.remove_tag(&tags[*style], &start, &end);
+                }
+            }
+        }
+        self.painted = next;
+    }
 }
 
 enum HorizontalTarget {
@@ -1017,6 +1124,9 @@ impl PreviewPanel {
             find_previous,
             find_next,
             matches: RefCell::new(SourceMatches::default()),
+            dense_syntax: RefCell::default(),
+            dense_matches: RefCell::default(),
+            paint_pending: Cell::new(false),
             cached_source: RefCell::new(String::new()),
             cached_outline: RefCell::new(Vec::new()),
             zoom_bar,
@@ -1042,6 +1152,20 @@ impl PreviewPanel {
             seek: Cell::new(None),
             pending_scroll: RefCell::new(None),
         });
+        for adj in [source_scroll.hadjustment(), source_scroll.vadjustment()] {
+            let weak = Rc::downgrade(&panel);
+            adj.connect_value_changed(move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.queue_dense_paint();
+                }
+            });
+            let weak = Rc::downgrade(&panel);
+            adj.connect_changed(move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.queue_dense_paint();
+                }
+            });
+        }
         panel.show_path(path);
         if from_terminal && !relative {
             panel.disclosure.set_text(&target.confirmation_target());
@@ -1630,7 +1754,34 @@ impl PreviewPanel {
         self.meta.set_visible(!chips.is_empty());
     }
 
-    fn apply_syntax_highlighting(&self, source: &str, lang: Language) {
+    fn queue_dense_paint(self: &Rc<Self>) {
+        if self.paint_pending.get()
+            || (self.dense_matches.borrow().is_empty() && self.dense_syntax.borrow().is_empty())
+        {
+            return;
+        }
+        self.paint_pending.set(true);
+        let weak = Rc::downgrade(self);
+        self.text.add_tick_callback(move |view, _| {
+            if let Some(panel) = weak.upgrade() {
+                let rect = view.visible_rect();
+                let first = view.line_at_y(rect.y()).0.line();
+                let last = view.line_at_y(rect.y() + rect.height() - 1).0.line();
+                let visible = first..=last;
+                for row in panel.dense_syntax.borrow_mut().iter_mut() {
+                    row.refresh(view, &panel.syntax_tags, &visible);
+                }
+                for row in panel.dense_matches.borrow_mut().iter_mut() {
+                    row.refresh(view, std::slice::from_ref(&panel.match_tag), &visible);
+                }
+                panel.paint_pending.set(false);
+            }
+            gtk4::glib::ControlFlow::Break
+        });
+    }
+
+    fn apply_syntax_highlighting(self: &Rc<Self>, source: &str, lang: Language) {
+        self.dense_syntax.borrow_mut().clear();
         let buffer = self.text.buffer();
         let (start, end) = buffer.bounds();
         for tag in &self.syntax_tags {
@@ -1641,7 +1792,10 @@ impl PreviewPanel {
         }
         let mut state = LineLexState::default();
         for (row, line) in source.split('\n').enumerate() {
-            for token in tokenize_line_stateful(line, lang, &mut state) {
+            let tokens = tokenize_line_stateful(line, lang, &mut state);
+            let dense = tokens.len() > DENSE_ROW_THRESHOLD;
+            let mut spans = Vec::with_capacity(if dense { tokens.len() } else { 0 });
+            for token in tokens {
                 let tag_idx = match token.kind {
                     TokenKind::Keyword => 0,
                     TokenKind::Type => 1,
@@ -1651,14 +1805,24 @@ impl PreviewPanel {
                     TokenKind::Meta => 5,
                     TokenKind::Deleted => 6,
                 };
-                if let (Some(s), Some(e)) = (
+                if dense {
+                    spans.push((token.range, tag_idx));
+                } else if let (Some(s), Some(e)) = (
                     buffer.iter_at_line_index(row as i32, token.range.start as i32),
                     buffer.iter_at_line_index(row as i32, token.range.end as i32),
                 ) {
                     buffer.apply_tag(&self.syntax_tags[tag_idx], &s, &e);
                 }
             }
+            if dense {
+                self.dense_syntax.borrow_mut().push(DenseRow {
+                    line: row as i32,
+                    spans,
+                    painted: 0..0,
+                });
+            }
         }
+        self.queue_dense_paint();
     }
 
     fn update_gutter_numbers(&self, line_count: i32) {
@@ -1872,7 +2036,7 @@ impl PreviewPanel {
         Some(buffer.text(&start, &end, true))
     }
 
-    fn update_matches(&self) {
+    fn update_matches(self: &Rc<Self>) {
         let query = self.find_query.text();
         let mut matches = self.matches.borrow_mut();
         // Reloading rendered Markdown still replaces its underlying source.
@@ -1902,15 +2066,33 @@ impl PreviewPanel {
         }
     }
 
-    fn update_match_tags(&self) {
+    fn update_match_tags(self: &Rc<Self>) {
+        self.dense_matches.borrow_mut().clear();
         let buffer = self.text.buffer();
         let (start, end) = buffer.bounds();
         buffer.remove_tag(&self.match_tag, &start, &end);
         if self.find_tools.is_visible() {
             let matches = self.matches.borrow();
-            for hit in matches.hits(None) {
-                self.tag_occurrence(&buffer, &self.match_tag, *hit);
+            for row in matches.hits(None).chunk_by(|a, b| a.line == b.line) {
+                // Adjacent matches share a background. Keep their individual
+                // byte ranges in SourceMatches for F3 and the active tag.
+                let runs = row.chunk_by(|a, b| a.end == b.start).map(|run| Occurrence {
+                    end: run.last().unwrap().end,
+                    ..run[0]
+                });
+                if row.len() > DENSE_ROW_THRESHOLD && runs.clone().count() > DENSE_ROW_THRESHOLD {
+                    self.dense_matches.borrow_mut().push(DenseRow {
+                        line: (row[0].line - 1) as i32,
+                        spans: runs.map(|hit| (hit.start..hit.end, 0)).collect(),
+                        painted: 0..0,
+                    });
+                } else {
+                    for hit in runs {
+                        self.tag_occurrence(&buffer, &self.match_tag, hit);
+                    }
+                }
             }
+            self.queue_dense_paint();
         }
         self.update_active_match();
     }
@@ -2456,6 +2638,7 @@ impl PreviewPanel {
                 self.outline_toggle.set_active(false);
                 self.outline_toggle.set_visible(false);
                 self.outline_scroll.set_visible(false);
+                self.dense_syntax.borrow_mut().clear();
                 self.cached_source.borrow_mut().clear();
                 self.cached_outline.borrow_mut().clear();
                 self.wrap_toggle.set_visible(false);
@@ -2576,17 +2759,23 @@ impl PreviewPanel {
             }
             let limit = (scroll.upper() - scroll.page_size()).max(0.0);
             let offset = offset.unwrap_or_else(|| -scroll.page_size() * 0.12);
+            // A wrapped source line can be taller than the viewport. Reveal
+            // the display row containing the match.
+            let (y, x) = match target {
+                HorizontalTarget::Offset(x) => (y, x),
+                HorizontalTarget::MatchStart(index) => {
+                    let Some(hit) = view.buffer().iter_at_line_index(line, index as i32) else {
+                        return gtk4::glib::ControlFlow::Break;
+                    };
+                    let rect = view.iter_location(&hit);
+                    (
+                        rect.y(),
+                        f64::from(rect.x()) - f64::from(view.visible_rect().width()) * 0.2,
+                    )
+                }
+            };
             scroll.set_value((f64::from(y) + offset).clamp(0.0, limit));
             if let Some(horizontal) = view.hadjustment() {
-                let x = match target {
-                    HorizontalTarget::Offset(x) => x,
-                    HorizontalTarget::MatchStart(index) => view
-                        .buffer()
-                        .iter_at_line_index(line, index as i32)
-                        .map_or(0.0, |hit| {
-                            f64::from(view.iter_location(&hit).x()) - horizontal.page_size() * 0.2
-                        }),
-                };
                 horizontal.set_value(x.max(0.0));
             }
             gtk4::glib::ControlFlow::Break
@@ -3306,6 +3495,63 @@ mod tests {
         assert!(!tagged(3, &doc.active_match_tag));
         assert!(!tagged(3, &doc.highlight));
         assert!(tagged(1, &doc.active_match_tag));
+
+        // A single logical line with more tags than fit in the viewport.
+        // Navigation and copying must still cover the entire source.
+        let show_dense = |source: String| {
+            doc.finish(Ok(PreviewSnapshot::single(LoadedPreview {
+                path: fixture.join("dense.rs"),
+                content: PreviewContent::Text(source),
+                location: None,
+            })));
+        };
+        let dense = "0,".repeat(1536);
+        show_dense(dense.clone());
+        doc.find_query.set_text("0");
+        let painted = |index| {
+            let iter = buffer.iter_at_line_index(0, index).unwrap();
+            let pos = doc.text.iter_location(&iter);
+            doc.text.visible_rect().contains_point(pos.x(), pos.y())
+                && iter.has_tag(&doc.match_tag)
+                && iter.has_tag(&doc.syntax_tags[3])
+        };
+        wait("dense first match", &|| painted(0));
+        assert_eq!(doc.find_count.text(), "1536 matches");
+        let last = dense.len() as i32 - 2;
+        assert!(!buffer
+            .iter_at_line_index(0, last)
+            .unwrap()
+            .has_tag(&doc.match_tag));
+        doc.find_previous.emit_clicked();
+        wait("dense last match", &|| painted(last));
+        assert_eq!(doc.selected_source_line().unwrap().as_str(), dense);
+        assert!(!buffer.start_iter().has_tag(&doc.match_tag));
+        doc.wrap_toggle.set_active(true);
+        wait("wrapped long source", &|| {
+            let adj = doc.text.vadjustment().unwrap();
+            adj.upper() > 2.0 * adj.page_size()
+        });
+        doc.find_previous.emit_clicked();
+        wait("wrapped match near end", &|| painted(last - 2));
+        assert_eq!(doc.find_count.text(), "Match 1535 of 1536");
+
+        // Replacing a page before its next frame must drop old dense ranges.
+        doc.find.set_active(false);
+        doc.find.set_active(true);
+        show_dense("é".repeat(4097));
+        assert!(doc.dense_syntax.borrow().is_empty());
+        assert!(doc.dense_matches.borrow().is_empty());
+        doc.find_query.set_text("é");
+        assert_eq!(doc.find_count.text(), "4096+ matches");
+        assert!(doc.dense_matches.borrow().is_empty());
+        doc.find_next.emit_clicked();
+        doc.find_next.emit_clicked();
+        assert_eq!(doc.matches.borrow().active().unwrap().start, 2);
+        assert!(buffer.start_iter().has_tag(&doc.match_tag));
+        assert!(!buffer
+            .iter_at_line_index(0, 8192)
+            .unwrap()
+            .has_tag(&doc.match_tag));
 
         state.close(&stack);
         assert!(!doc.active.get());
