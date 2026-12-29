@@ -6,6 +6,12 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Keep held Enter, keypad Enter and Space from typing into a terminal
+  after keyboard activation of a tab button.
+- Resume Find from the selected line or heading in file previews. Refresh
+  Markdown matches after edits and reset the active match on page changes.
+- Reduce memory use when previewing images and UTF-16 text. Large CSV
+  previews now seek directly to the requested rows after validating the file.
 - Keep held Enter keys from sending extra input to a terminal after a
   unique tab search result takes focus.
 - Keep the clipboard unchanged when a Quick Select batch has no visible
