@@ -105,6 +105,10 @@ fn jvide_title_masks_only_the_display_label() {
         ("JVide [W] · 源码.rs", "JVide [W] · 源码.rs"),
         ("JVide [E] · credentials", "JVide"),
         ("JVide [W] · client.pem", "JVide"),
+        ("JVide [SH]", "JVide [SH]"),
+        ("JVide [SH*]", "JVide [SH*]"),
+        ("JVide [SH] · .env", "JVide"),
+        ("JVide [SH*] /tmp/key", "JVide"),
         ("Shell", "Shell"),
     ] {
         let osc = format!("\x1b]2;{raw}\x07");
@@ -130,6 +134,9 @@ fn jvide_title_is_temporary_even_when_pty_reads_split_utf8() {
         ("\x1b]2;JVide [RO] · 预览.rs\x07", "JVide [RO] · 预览.rs"),
         ("\x1b]2;JVide [E] · 预览.rs\x07", "JVide [E] · 预览.rs"),
         ("\x1b]2;JVide [W] · 预览.rs\x07", "JVide [W] · 预览.rs"),
+        ("\x1b]2;JVide [SH]\x07", "JVide [SH]"),
+        ("\x1b]2;JVide [SH*]\x07", "JVide [SH*]"),
+        ("\x1b]2;JVide [+] · 项目.rs\x07", "JVide [+] · 项目.rs"),
         // :! can set a new title. Rebuild the editor's pair from the outer
         // shell title so neither the next excursion nor exit inherits it.
         ("\x1b[23;2t\x1b[?1049l", "Shell"),
@@ -210,7 +217,12 @@ fn jvide_menu_tracks_active_and_background_titles_in_place() {
     second.set_text("JVide [RO] · 参考.rs");
     assert_eq!(label(&background).text(), "JVide [RO] · 参考.rs");
     assert_eq!(label(&background).ellipsize(), EllipsizeMode::Middle);
-    for title in ["JVide [E] · 参考.rs", "JVide [W] · 参考.rs"] {
+    for title in [
+        "JVide [E] · 参考.rs",
+        "JVide [W] · 参考.rs",
+        "JVide [SH]",
+        "JVide [SH*]",
+    ] {
         second.set_text(title);
         assert_eq!(label(&background).text(), title);
         assert_eq!(label(&background).ellipsize(), EllipsizeMode::Middle);

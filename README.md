@@ -428,6 +428,17 @@ Forge 会复核 JVide 自动标题。收到以点开头的文件名、`id_ed2551
 按回车打开 Shell 或按 Esc 继续编辑。按 `s` 可直接在当前 Vim 中打开本地
 Shell，按 `F8` 隐藏或恢复这个 Shell。
 
+内嵌 Shell 可见时，标签显示 `JVide [SH]`。有可公开显示的本地文件尚未保存时，
+显示 `JVide [SH*]`。窄标签会缩成 `SH` 或 `SH*`，再缩成 `S` 或 `S*`，只够放一个
+字符时优先保留星号。悬停可查看完整标题和说明。标题不携带命令、路径或别名，
+标记后附有额外文字时，Forge 只显示 `JVide`。隐藏 Shell 后恢复编辑器标题。
+要隐藏这两种 Shell 标记，在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title_shell = 0`。
+关闭 `g:jvide_terminal_title_others` 也会隐藏星号。
+
+在 JVide 诊断列表中按 `s` 可回到产生报错的原进程。从源码窗口按 `Space vj` 回到
+原终端，按 `Space vg` 刷新，按 `Space vx` 清除导入的 quickfix 报错。
+要操作当前窗口的位置列表，改用 `Space vJ`、`Space vG`、`Space vX`。
+
 恢复会话时，各本地窗格保留关闭前的模式，包括分屏中的每一侧。修改新标签的默认模式后，
 已有窗格仍按原模式恢复。启动时指定 `forge --mode shell` 可覆盖本窗口的模式，包括恢复的
 本地窗格，已保存的默认设置保持不变。加上 `--no-restore` 可启动空白会话。
