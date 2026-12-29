@@ -3031,6 +3031,10 @@ pub(crate) fn build_file_tree_widgets(
     file_tree.set_single_click_activate(false);
     file_tree.set_show_separators(false);
     file_tree.set_can_focus(true);
+    // Run before the activation handler transfers focus to the terminal.
+    // A held Enter must not submit the path just inserted for review.
+    // Double-clicks without a pressed Enter leave the next key untouched.
+    file_tree.connect_activate(|_, _| crate::enter_ownership::claim_pressed());
     file_tree.update_property(&[gtk4::accessible::Property::Label(
         "Files in current directory",
     )]);
@@ -4671,7 +4675,7 @@ impl UiState {
     /// pointer (or the tree root when the pointer is over empty space).
     pub(crate) fn connect_file_tree_handlers(&self, file_tree: &ListView) {
         let ui = self.clone();
-        file_tree.connect_activate(move |_, position| {
+        file_tree.connect_activate(move |tree, position| {
             let Some((row, entry)) = ui.file_tree_model.row_entry(position) else {
                 return;
             };
@@ -4704,7 +4708,27 @@ impl UiState {
                 }
             };
             if let Some(pane) = ui.current_pane_leaf() {
-                ui.insert_review_text(&pane, &snippet);
+                let row_focus = gtk4::prelude::RootExt::focus(&ui.window)
+                    .filter(|focus| focus.is_ancestor(tree));
+                if !ui.insert_review_text(&pane, &snippet) {
+                    return;
+                }
+                // GTK can refocus the row after the double-click handler.
+                // Only repair that handoff, never steal focus from a newer
+                // owner or switch back to a different terminal.
+                if let Some(row_focus) = row_focus {
+                    let ui = ui.clone();
+                    glib::idle_add_local_once(move || {
+                        if row_focus.has_focus()
+                            && pane.root_widget().is_mapped()
+                            && ui
+                                .current_pane_leaf()
+                                .is_some_and(|current| current.root_widget() == pane.root_widget())
+                        {
+                            pane.grab_focus();
+                        }
+                    });
+                }
             }
         });
 
@@ -8703,7 +8727,7 @@ mod tests {
     #[ignore = "requires a GTK display"]
     fn stable_file_filter_results_do_not_refilter_the_model() {
         gtk4::init().expect("GTK display");
-        let model = FileTreeModel::new(
+        let (model, file_tree) = build_file_tree_widgets(
             Rc::new(RefCell::new(FsLocation::Local)),
             Rc::new(RefCell::new(FsExecutionOverlay::default())),
             Rc::new(RefCell::new(crate::config::Config::safe_defaults())),
@@ -8749,6 +8773,7 @@ mod tests {
         assert_eq!(changes.get(), 2);
         model.apply_filter("FUTURE-MATCH.TXT");
         assert_eq!(changes.get(), 2, "the same matching path stays visible");
+        check_filtered_file_activation_keys(&file_tree);
 
         model.set_root_path(Path::new("/r"));
         assert!(model.set_root_status(
@@ -8853,6 +8878,35 @@ mod tests {
         assert_eq!(model.filter_model.n_items(), 5);
         model.set_show_hidden(false);
         assert_eq!(model.filter_model.n_items(), 4);
+    }
+
+    fn check_filtered_file_activation_keys(tree: &ListView) {
+        use gtk4::gdk::{Key, ModifierType};
+        let window = gtk4::EventControllerKey::new();
+        let terminal = gtk4::EventControllerKey::new();
+        crate::enter_ownership::install_controller(&window);
+        crate::enter_ownership::install_controller(&terminal);
+        let press = |controller: &gtk4::EventControllerKey, key: Key, code: u32| {
+            controller.emit_by_name::<bool>("key-pressed", &[&key, &code, &ModifierType::empty()])
+        };
+        for (key, code) in [(Key::Return, 36), (Key::KP_Enter, 104)] {
+            crate::enter_ownership::reset_for_test();
+            assert!(!press(&window, key, code));
+            tree.emit_by_name::<()>("activate", &[&0u32]);
+            assert!(
+                press(&terminal, key, code),
+                "suppress the held confirmation"
+            );
+            assert!(!press(&terminal, Key::x, 53));
+
+            crate::enter_ownership::reset_for_test();
+            tree.emit_by_name::<()>("activate", &[&0u32]);
+            assert!(
+                !press(&terminal, key, code),
+                "fresh Enter after double-click"
+            );
+        }
+        crate::enter_ownership::reset_for_test();
     }
 
     #[test]
