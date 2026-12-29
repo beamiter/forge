@@ -396,25 +396,26 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 新开的本地交互式 shell 会移除外层终端的会话标记。JVide 可以直接同步新窗标题和明暗。
 SSH 会话、显式命令和为子进程单独指定的环境变量保持原样。
 
-新版 JVide 只显示当前文件名，最多带一个状态标记。`[+]` 表示当前文件有未保存的修改。
+JVide 标签显示当前文件名和状态标记。`[+]` 表示当前文件有未保存的修改。
 当前文件未修改时，若其他可公开显示的本地文件有修改，标题会显示 `[*]`。
 这两种标记都未显示时，`JVide [RO] · main.rs` 表示 Vim 为当前文件设置了
 `readonly` 或 `nomodifiable`。在 `~/.vimrc.before` 中设置
 `let g:jvide_terminal_title_readonly = 0` 可隐藏 `[RO]`，设置
-`let g:jvide_terminal_title_others = 0` 可隐藏 `[*]`。
+`let g:jvide_terminal_title_others = 0` 可隐藏星号。
 
-以上标记都未显示时，`JVide [E] · main.rs` 表示当前文件有终端错误，`[W]` 表示有警告。
-JVide 只检查当前 quickfix 列表和当前窗口位置列表中的终端诊断。
-同一文件同时有错误和警告时优先显示 `[E]`。在 `~/.vimrc.before` 中设置
-`let g:jvide_terminal_title_diagnostics = 0` 可隐藏这两种标记。
+在当前 quickfix 列表和当前窗口的位置列表中，若已导入的终端诊断包含当前文件的
+错误，标签显示 `E`，只有警告时显示 `W`。例如，开始修改 `JVide [E] · main.rs`
+后，标记变为 `[E+]`，只有其他文件尚未保存时显示 `[E*]`。警告对应 `[W+]` 和
+`[W*]`。保存文件会保留已导入的报错。显示 `[RO]` 时优先保留只读标记。
+在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title_diagnostics = 0` 可隐藏诊断字母。
 
 顶部或侧栏标签放不下完整标题时，会优先显示状态标记和文件名末尾，例如
-`[RO] …main.rs`。标签特别窄时可缩成 `+`、`*`、`RO`、`R`、`E` 或 `W`。
+`[RO] …main.rs`。窄标签会把 `[E+]` 缩成 `E+`，只够放一个字符时优先保留 `+` 或 `*`。
 拉宽标签会恢复完整标题。悬停在自动标题上可查看完整的公开标题和标记含义。
 搜索和屏幕阅读器始终使用完整的公开标题。
 
 JVide 自动标题的标记下方会显示一条短线。红色表示错误，琥珀色表示警告，
-蓝色表示有未保存的修改，包括 `[SH*]`。短线会随标签文字的明暗调整，
+编辑时仍保留诊断颜色。只有未保存的修改时短线为蓝色，包括 `[SH*]`。短线会随标签文字的明暗调整，
 屏幕阅读器也能读到标记说明。手动命名或隐藏标题后，短线和说明会一同消失。
 
 Forge 会复核 JVide 自动标题。收到以点开头的文件名、`id_ed25519` 等凭据名或 `client.pem` 等密钥文件名时，只显示 `JVide`。如果传来的文件名带有目录、不可见格式字符或超过 48 个 Unicode 字符，也会隐藏文件名和状态标记。普通 Shell 标题和手动命名保持原样。
@@ -439,7 +440,9 @@ Shell，按 `F8` 隐藏或恢复这个 Shell。
 要隐藏这两种 Shell 标记，在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title_shell = 0`。
 关闭 `g:jvide_terminal_title_others` 也会隐藏星号。
 
-在 JVide 诊断列表中按 `s` 可回到产生报错的原进程。从源码窗口按 `Space vj` 回到
+直连终端开启鼠标且标题空间足够时，可点内嵌 Shell 的「导入报错」将结果放入诊断列表。
+点列表下方的「原终端」可回到产生报错的原进程，点「刷新」可重新读取输出。
+在 JVide 诊断列表中按 `s` 也可回到原进程。从源码窗口按 `Space vj` 回到
 原终端，按 `Space vg` 刷新，按 `Space vx` 清除导入的 quickfix 报错。
 要操作当前窗口的位置列表，改用 `Space vJ`、`Space vG`、`Space vX`。
 
