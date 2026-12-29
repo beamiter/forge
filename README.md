@@ -386,22 +386,25 @@ flatpak build-bundle flatpak-repo io.github.beamiter.forge.flatpak \
 文件名和未保存标记 `[+]`。退出 Vim 后恢复 Shell 标题。自定义标签和隐私
 设置仍然优先。Forge 通过 `JTERM_JVIDE_TUI=title-v1` 告知 JVide 支持这种
 临时标题，远程启动、脚本和 Flatpak 跨环境启动不会获得这项声明。
-左侧工作区切换菜单打开时，当前标签和后台标签的文件名与未保存标记会直接
+左侧工作区切换菜单打开时，当前标签和后台标签的文件名与状态标记会直接
 更新，保留正在选择的菜单项。私密标签的菜单项和悬浮提示只显示 `Private`。
 重命名私密标签时输入框留空，取消或提交空名称均保留原来的标题。
 当文件名较长时，标题栏、标签、侧栏和切换菜单会从中间省略文字，优先保留
-两端的编辑标记和扩展名。悬停可查看完整的公开标题。
+两端的状态标记和扩展名。悬停可查看完整的公开标题。
 如需关闭标题同步，可在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title = 0`。
 
 从 tmux、screen、Zellij 或编辑器内嵌终端直接运行 `forge --terminal`，
 新开的本地交互式 shell 会移除外层终端的会话标记。JVide 可以直接同步新窗标题和明暗。
 SSH 会话、显式命令和为子进程单独指定的环境变量保持原样。
 
-新版 JVide 用 `[+]` 表示当前文件有未保存的修改。切到没有修改的文件后，
-若其他本地文件仍有修改，标题会显示 `[*]`，文件名仍是当前文件。
-如需隐藏 `[*]`，可在 `~/.vimrc.before` 中设置 `let g:jvide_terminal_title_others = 0`。
+新版 JVide 只显示当前文件名，最多带一个状态标记。`[+]` 表示当前文件有未保存的修改。
+当前文件未修改时，若其他可公开显示的本地文件有修改，标题会显示 `[*]`。
+这两种标记都未显示时，`JVide [RO] · main.rs` 表示 Vim 为当前文件设置了
+`readonly` 或 `nomodifiable`。在 `~/.vimrc.before` 中设置
+`let g:jvide_terminal_title_readonly = 0` 可隐藏 `[RO]`，设置
+`let g:jvide_terminal_title_others = 0` 可隐藏 `[*]`。
 
-Forge 会复核 JVide 自动标题。收到以点开头的文件名、`id_ed25519` 等凭据名或 `client.pem` 等密钥文件名时，只显示 `JVide`。如果传来的文件名带有目录、不可见格式字符或超过 48 个 Unicode 字符，也会隐藏文件名和修改标记。普通 Shell 标题和手动命名保持原样。
+Forge 会复核 JVide 自动标题。收到以点开头的文件名、`id_ed25519` 等凭据名或 `client.pem` 等密钥文件名时，只显示 `JVide`。如果传来的文件名带有目录、不可见格式字符或超过 48 个 Unicode 字符，也会隐藏文件名和状态标记。普通 Shell 标题和手动命名保持原样。
 
 启动本地交互式 Shell 时，Forge 根据窗格背景色把 `JTERM_JVIDE_BACKGROUND`
 设为 `light` 或 `dark`。JVide 启动时据此选择明暗。若要固定背景，可在
