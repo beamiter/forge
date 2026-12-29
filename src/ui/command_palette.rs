@@ -334,8 +334,8 @@ fn compact_one_line(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn clear_rows(list: &ListBox) {
-    while let Some(row) = list.row_at_index(0) {
+fn clear_rows_from(list: &ListBox, index: usize) {
+    while let Some(row) = list.row_at_index(index as i32) {
         list.remove(&row);
     }
 }
@@ -353,10 +353,24 @@ fn select_palette_row(list: &ListBox, row: &gtk4::ListBoxRow) {
     }
 }
 
-fn render_rows(list: &ListBox, entries: &[Entry]) {
+fn render_rows(list: &ListBox, previous: &[Entry], entries: &[Entry]) {
     let prior_focus = focused_palette_result(list);
-    clear_rows(list);
-    for entry in entries {
+    clear_rows_from(list, previous.len().min(entries.len()));
+    for (index, entry) in entries.iter().enumerate() {
+        // Scores and tiers affect ordering only. Never recycle a row for a
+        // different action, even if its clipped command looks identical.
+        if let Some(old) = previous.get(index) {
+            if old.label == entry.label
+                && old.sublabel == entry.sublabel
+                && old.right == entry.right
+                && old.accept == entry.accept
+            {
+                continue;
+            }
+            if let Some(row) = list.row_at_index(index as i32) {
+                list.remove(&row);
+            }
+        }
         let title = jterm_core::review_input::safe_inline_display(&entry.label, 16 * 1024);
         let available = entry.accept.is_available();
         let row = adw::ActionRow::builder()
@@ -383,7 +397,7 @@ fn render_rows(list: &ListBox, entries: &[Entry]) {
             label.add_css_class("palette-shortcut");
             row.add_suffix(&label);
         }
-        list.append(&row);
+        list.insert(&row, index as i32);
     }
     if let Some(first) = list.row_at_index(0) {
         list.select_row(Some(&first));
@@ -1355,12 +1369,13 @@ impl UiState {
         toolbar.set_content(Some(&body));
         dialog.set_child(Some(&toolbar));
 
+        let rendered_query = Rc::new(RefCell::new(None::<String>));
         let refresh: PaletteRefreshHandler = {
             let ui = self.clone();
             let list = list.downgrade();
             let entries = entries.clone();
             let snapshot = snapshot.clone();
-            let rendered_query = RefCell::new(None::<String>);
+            let rendered_query = rendered_query.clone();
             let history_notice = history_notice.downgrade();
             let workflow_notice = workflow_notice.downgrade();
             let pages = RefCell::new(HistoryPages {
@@ -1402,8 +1417,8 @@ impl UiState {
                         right: None,
                         accept: Accept::Unavailable,
                     };
-                    entries.replace(vec![warning]);
-                    render_rows(&list, &entries.borrow());
+                    let previous = entries.replace(vec![warning]);
+                    render_rows(&list, &previous, &entries.borrow());
                     sync_palette_chrome(&entries.borrow(), None);
                     *rendered_query.borrow_mut() = Some(query.to_string());
                     return;
@@ -1440,9 +1455,9 @@ impl UiState {
                 }
                 let selected =
                     selected.and_then(|index| refreshed_selection(&entries.borrow(), index, &next));
-                entries.replace(next);
+                let previous = entries.replace(next);
                 let entries = entries.borrow();
-                render_rows(&list, &entries);
+                render_rows(&list, &previous, &entries);
                 sync(&entries);
                 if let Some(row) = selected.and_then(|index| list.row_at_index(index as i32)) {
                     select_palette_row(&list, &row);
@@ -1529,7 +1544,13 @@ impl UiState {
             let filter = filter.downgrade();
             list.connect_row_activated(move |list, row| {
                 if let Some(filter) = filter.upgrade() {
-                    refresh_query(&filter.text());
+                    let query = filter.text();
+                    if rendered_query.borrow().as_deref() != Some(query.as_str()) {
+                        // A click dispatched before search-changed belongs to
+                        // the old query even if its row survives the refresh.
+                        refresh_query(&query);
+                        return;
+                    }
                 }
                 let index = row.index();
                 if index >= 0 && list.row_at_index(index).as_ref() == Some(row) {
@@ -2041,7 +2062,7 @@ mod tests {
             let filter = SearchEntry::new();
             let text = filter.delegate().and_downcast::<gtk4::Text>().unwrap();
             let list = ListBox::new();
-            render_rows(&list, &entries);
+            render_rows(&list, &[], &entries);
             let original = list.row_at_index(0);
             let scroll = ScrolledWindow::builder().child(&list).vexpand(true).build();
             scroll.set_visible(!entries.is_empty());
@@ -2063,7 +2084,7 @@ mod tests {
                 Rc::new(RefCell::new(None)),
                 (&filter, PaletteMode::All),
                 Rc::new(move |_, _| {
-                    render_rows(&refresh, &entries);
+                    render_rows(&refresh, &[], &entries);
                     observed.set(true);
                 }),
                 Rc::new(|_| {}),
@@ -2124,17 +2145,54 @@ mod tests {
             assert!(result_focused());
             // A page switch replaces all rows. A following key may already
             // be queued, before GTK repairs focus at the next layout.
-            render_rows(&list, &commands());
+            render_rows(&list, &[], &commands());
             assert!(list.selected_row().unwrap().has_focus());
             assert!(filter.grab_focus());
-            render_rows(&list, &commands());
+            render_rows(&list, &[], &commands());
             assert!(text.has_focus());
             dialog.force_close();
             wait_for("closed palette", || window.visible_dialog().is_none());
         }
+        check_palette_row_reuse(&window);
         check_history_page_keys(&window);
         check_history_confirmation_keys(&window);
         window.close();
+    }
+
+    fn check_palette_row_reuse(window: &libadwaita::ApplicationWindow) {
+        use super::*;
+
+        let list = ListBox::new();
+        window.set_content(Some(&list));
+        let mut entries = ["first", "second", "third"].map(|command| Entry {
+            tier: 2,
+            score: 5,
+            label: "same preview".into(),
+            sublabel: None,
+            right: None,
+            accept: Accept::TypeCommand(command.into()),
+        });
+        render_rows(&list, &[], &entries);
+        let rows = [0, 1, 2].map(|i| list.row_at_index(i).unwrap());
+        assert!(rows[1].grab_focus());
+        list.select_row(Some(&rows[1]));
+        let before = entries.clone();
+        entries[0].score += 1;
+        entries[1].accept = Accept::TypeCommand("different".into());
+        entries[2].sublabel = Some("changed".into());
+        render_rows(&list, &before, &entries);
+        assert_eq!(list.selected_row().as_ref(), Some(&rows[0]));
+        assert!(rows[0].has_focus());
+        assert!(rows[1].parent().is_none());
+        assert!(rows[2].parent().is_none());
+        let second = list.row_at_index(1).unwrap();
+        assert!(second.grab_focus());
+        render_rows(&list, &entries, &entries[..2]);
+        assert_eq!(list.row_at_index(1).as_ref(), Some(&second));
+        assert!(rows[0].has_focus());
+        assert!(list.row_at_index(2).is_none());
+        render_rows(&list, &entries[..2], &[]);
+        assert!(list.first_child().is_none());
     }
 
     fn check_history_confirmation_keys(window: &libadwaita::ApplicationWindow) {
