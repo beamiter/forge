@@ -151,6 +151,10 @@ fn unified_navigation_preserves_reading_identity_selection_and_tui() {
                 Action::CopyCurrentCommand => view
                     .copy_current_command()
                     .expect("the explicitly chosen command is copyable"),
+                Action::ToggleCurrentCommandBookmark => {
+                    view.toggle_current_command_bookmark()
+                        .expect("the explicitly chosen command can be bookmarked");
+                }
                 _ => panic!("unexpected fixture action {action:?}"),
             }
         }
@@ -298,6 +302,7 @@ fn unified_navigation_preserves_reading_identity_selection_and_tui() {
     for button in [
         &bar.previous,
         &bar.next,
+        &bar.bookmark,
         &bar.copy,
         &bar.find,
         &bar.browse,

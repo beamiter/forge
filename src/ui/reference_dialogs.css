@@ -379,3 +379,45 @@ dialog.forge-workspace-dialog {
     font-size: 11px;
     letter-spacing: 0.4px;
 }
+/* Keep Browse outcome badges legible regardless of whether the active terminal
+   pane uses a light or dark ANSI palette, and give checked filter chips crisp
+   accent framing in Browse & Review dialogs. */
+.forge-workspace-dialog label.block-status-ok {
+    background-color: #12352e;
+    border: 1px solid #2c7a64;
+    color: #39dda0;
+    padding: 1px 7px;
+}
+.forge-workspace-dialog label.block-status-bad {
+    background-color: #3b222e;
+    border: 1px solid #764454;
+    color: #ff7a84;
+    padding: 1px 7px;
+}
+.forge-workspace-dialog label.block-status-interrupted {
+    background-color: @INSPECTOR_CARD@;
+    border: 1px solid @DARK_BORDER@;
+    color: #a9bddb;
+    padding: 1px 7px;
+}
+.forge-workspace-dialog button.toggle:checked {
+    background: @POPUP_SELECTED@;
+    border-color: @ACCENT@;
+    color: #eff5ff;
+    box-shadow: inset 0 0 0 1px alpha(@ACCENT@, .35);
+}
+.forge-workspace-dialog button.toggle:checked:hover {
+    background: mix(@POPUP_SELECTED@, @ACCENT@, .18);
+}
+.forge-workspace-dialog checkbutton {
+    padding: 3px 6px;
+    border-radius: 7px;
+    transition: background-color 110ms ease;
+}
+.forge-workspace-dialog checkbutton:hover {
+    background: alpha(@POPUP_SELECTED@, .65);
+}
+.forge-workspace-dialog checkbutton:focus-visible {
+    outline: 2px solid @ACCENT@;
+    outline-offset: -2px;
+}

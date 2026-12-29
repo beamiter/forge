@@ -225,6 +225,92 @@ pub(super) fn format_navigation_status(
     label
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BookmarkButtonState {
+    pub(super) sensitive: bool,
+    pub(super) bookmarked: bool,
+    pub(super) label: &'static str,
+    pub(super) tooltip: String,
+    pub(super) accessible_label: &'static str,
+}
+
+pub(super) fn bookmark_button_state(
+    has_record: bool,
+    bookmarked: bool,
+    command_preview: Option<&str>,
+) -> BookmarkButtonState {
+    if !has_record {
+        return BookmarkButtonState {
+            sensitive: false,
+            bookmarked: false,
+            label: "☆",
+            tooltip: "Navigate to a retained command before bookmarking it".to_owned(),
+            accessible_label: "Bookmark current command",
+        };
+    }
+    let preview = command_preview
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    if bookmarked {
+        BookmarkButtonState {
+            sensitive: true,
+            bookmarked: true,
+            label: "★",
+            tooltip: preview.map_or_else(
+                || "Remove bookmark from current command".to_owned(),
+                |command| format!("Remove bookmark from current command: {command}"),
+            ),
+            accessible_label: "Remove bookmark from current command",
+        }
+    } else {
+        BookmarkButtonState {
+            sensitive: true,
+            bookmarked: false,
+            label: "☆",
+            tooltip: preview.map_or_else(
+                || "Bookmark current command".to_owned(),
+                |command| format!("Bookmark current command: {command}"),
+            ),
+            accessible_label: "Bookmark current command",
+        }
+    }
+}
+
+/// Hit-test a pointer click strictly inside the left semantic rail gutter
+/// (`0 <= x < content_x`) so native text selection and terminal mouse reporting
+/// over the cell grid (`x >= content_x`) are never intercepted.
+#[cfg_attr(not(any(test, forge_shared_terminal)), allow(dead_code))]
+pub(super) fn hit_test_left_rail_zone(
+    x: f64,
+    y: f64,
+    content_x: f64,
+    content_y: f64,
+    cell_height: f64,
+    rows: &[(usize, u64, bool)],
+) -> Option<u64> {
+    if !x.is_finite()
+        || !y.is_finite()
+        || !content_x.is_finite()
+        || !content_y.is_finite()
+        || !cell_height.is_finite()
+        || content_x <= 0.0
+        || cell_height <= 0.0
+    {
+        return None;
+    }
+    if x < 0.0 || x >= content_x || y < content_y {
+        return None;
+    }
+    let row_index = ((y - content_y) / cell_height).floor();
+    if !row_index.is_finite() || row_index < 0.0 {
+        return None;
+    }
+    let target_row = row_index as usize;
+    rows.iter()
+        .find(|(row, _, completed)| *row == target_row && *completed)
+        .map(|(_, id, _)| *id)
+}
+
 /// Rc data contains no strong VTE, backend or TermView reference. Native
 /// signals schedule one idle refresh through a Weak navigation strip.
 pub(super) struct NavigationBindings {
@@ -237,6 +323,7 @@ pub(super) struct NavigationBindings {
     pub(super) cursor: Rc<Cell<Option<u64>>>,
     pub(super) programmatic: Rc<Cell<bool>>,
     pub(super) records: Rc<std::cell::RefCell<UnifiedZoneStore>>,
+    pub(super) bookmarks: super::SharedBookmarks,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -245,12 +332,14 @@ struct MetadataKey {
     first_id: Option<u64>,
     last_id: Option<u64>,
     current_id: Option<u64>,
+    bookmark_revision: u64,
 }
 
 pub(super) struct NavigationBar {
     pub(super) root: gtk4::Box,
     pub(super) previous: gtk4::Button,
     pub(super) next: gtk4::Button,
+    pub(super) bookmark: gtk4::Button,
     pub(super) copy: gtk4::Button,
     pub(super) find: gtk4::Button,
     pub(super) browse: gtk4::Button,
@@ -295,6 +384,15 @@ impl NavigationBar {
             "Next command; return to live after the newest command",
             "Next command",
         );
+        let bookmark = gtk4::Button::with_label("☆");
+        bookmark.add_css_class("flat");
+        bookmark.add_css_class("unified-bookmark-button");
+        bookmark.set_focus_on_click(false);
+        bookmark.set_focusable(true);
+        bookmark.set_tooltip_text(Some("Navigate to a retained command before bookmarking it"));
+        bookmark.update_property(&[gtk4::accessible::Property::Label(
+            "Bookmark current command",
+        )]);
         let copy = control(
             "edit-copy-symbolic",
             "Copy current command",
@@ -347,18 +445,20 @@ impl NavigationBar {
         status.set_margin_end(6);
         previous.set_sensitive(false);
         next.set_sensitive(false);
+        bookmark.set_sensitive(false);
         copy.set_sensitive(false);
         live.set_sensitive(false);
         root.append(&previous);
         root.append(&next);
         root.append(&status);
-        for button in [&copy, &find, &browse, &review, &live] {
+        for button in [&bookmark, &copy, &find, &browse, &review, &live] {
             root.append(button);
         }
         Rc::new(Self {
             root,
             previous,
             next,
+            bookmark,
             copy,
             find,
             browse,
@@ -411,6 +511,7 @@ impl NavigationBar {
             cursor,
             programmatic,
             records,
+            bookmarks,
         } = bindings;
         let weak = Rc::downgrade(self);
         let weak_adjustment = adjustment.as_ref().map(|adj| adj.downgrade());
@@ -435,15 +536,18 @@ impl NavigationBar {
                 })
                 .is_some();
             let records = records.borrow();
+            let bookmarks = bookmarks.borrow();
             let current = cursor_for_refresh.get();
             let key = MetadataKey {
                 len: records.records.len(),
                 first_id: records.records.front().map(|record| record.id),
                 last_id: records.records.back().map(|record| record.id),
                 current_id: current,
+                bookmark_revision: bookmarks.revision(),
             };
             // Output and adjustment ticks only update scalar state. Inspect
-            // the bounded metadata table when its identity or cursor changes.
+            // the bounded metadata table when its identity, cursor, or
+            // bookmark membership changes.
             if bar.metadata_key.replace(Some(key)) != Some(key) {
                 let count = records
                     .records
@@ -473,6 +577,27 @@ impl NavigationBar {
                 let command_preview = current_record
                     .map(|record| jterm_core::review_input::safe_inline_display(&record.cmd, 180));
                 let summary = current_record.map(|record| format_record_summary(record, position));
+                let current_bookmarked =
+                    current_record.is_some_and(|record| bookmarks.contains(record.id));
+                let bookmark_state = bookmark_button_state(
+                    current_record.is_some(),
+                    current_bookmarked,
+                    command_preview.as_deref(),
+                );
+                bar.bookmark.set_sensitive(bookmark_state.sensitive);
+                if bar.bookmark.label().as_deref() != Some(bookmark_state.label) {
+                    bar.bookmark.set_label(bookmark_state.label);
+                }
+                if bookmark_state.bookmarked {
+                    bar.bookmark.add_css_class("bookmarked");
+                } else {
+                    bar.bookmark.remove_css_class("bookmarked");
+                }
+                bar.bookmark.set_tooltip_text(Some(&bookmark_state.tooltip));
+                bar.bookmark
+                    .update_property(&[gtk4::accessible::Property::Label(
+                        bookmark_state.accessible_label,
+                    )]);
                 bar.copy.set_sensitive(current_record.is_some_and(|record| {
                     !record.is_background
                         && record.command_source != super::CommandTextSource::ScreenAfterTruncation
@@ -485,6 +610,7 @@ impl NavigationBar {
                     )));
                 *bar.current_summary.borrow_mut() = summary;
             }
+            drop(bookmarks);
             let reading = reading_for_refresh.get();
             let unread = unread_for_refresh.get();
             let count = bar.command_count.get();
@@ -634,6 +760,7 @@ impl super::TermView {
         for (button, action) in [
             (&bar.previous, Action::PreviousCommand),
             (&bar.next, Action::NextCommand),
+            (&bar.bookmark, Action::ToggleCurrentCommandBookmark),
             (&bar.copy, Action::CopyCurrentCommand),
             (&bar.find, Action::ToggleSearch),
             (&bar.browse, Action::CrossBlockSearch),
@@ -643,6 +770,26 @@ impl super::TermView {
             let callback = callback.clone();
             button.connect_clicked(move |_| callback(action));
         }
+    }
+
+    pub(crate) fn toggle_current_command_bookmark(&self) -> Result<bool, &'static str> {
+        if self.unified_navigation.is_none()
+            || self.fullscreen.get()
+            || self.bstate.get() == super::BlockState::AltScreen
+        {
+            return Err("Navigate to a command in Unified mode before bookmarking it.");
+        }
+        let id = self
+            .navigated_record_id
+            .get()
+            .ok_or("Navigate to a command before bookmarking it.")?;
+        let now_bookmarked = (self.toggle_bookmark)(id)
+            .ok_or("This command is no longer retained; bookmark was not changed.")?;
+        self.active.borrow().unified_chrome_surface.queue_draw();
+        if let Some(bar) = &self.unified_navigation {
+            bar.schedule_refresh();
+        }
+        Ok(now_bookmarked)
     }
 
     pub(crate) fn navigate_command(
@@ -871,5 +1018,100 @@ mod tests {
         assert!(!copyable_command("echo\u{202e}hidden"));
         assert!(!copyable_command("echo\x1b[31mred"));
         assert!(!copyable_command(&"x".repeat(MAX_COPY_COMMAND_BYTES + 1)));
+    }
+
+    #[test]
+    fn bookmark_button_state_tracks_selection_and_membership() {
+        let idle = bookmark_button_state(false, false, None);
+        assert!(!idle.sensitive);
+        assert!(!idle.bookmarked);
+        assert_eq!(idle.label, "☆");
+        assert_eq!(idle.accessible_label, "Bookmark current command");
+        assert!(idle.tooltip.contains("Navigate to a retained command"));
+
+        let unbookmarked = bookmark_button_state(true, false, Some("cargo test"));
+        assert!(unbookmarked.sensitive);
+        assert!(!unbookmarked.bookmarked);
+        assert_eq!(unbookmarked.label, "☆");
+        assert_eq!(unbookmarked.accessible_label, "Bookmark current command");
+        assert_eq!(unbookmarked.tooltip, "Bookmark current command: cargo test");
+
+        let bookmarked = bookmark_button_state(true, true, Some("cargo test"));
+        assert!(bookmarked.sensitive);
+        assert!(bookmarked.bookmarked);
+        assert_eq!(bookmarked.label, "★");
+        assert_eq!(
+            bookmarked.accessible_label,
+            "Remove bookmark from current command"
+        );
+        assert_eq!(
+            bookmarked.tooltip,
+            "Remove bookmark from current command: cargo test"
+        );
+
+        let empty_preview = bookmark_button_state(true, true, Some("   "));
+        assert_eq!(
+            empty_preview.tooltip,
+            "Remove bookmark from current command"
+        );
+    }
+
+    #[test]
+    fn left_rail_hit_test_strictly_excludes_text_grid_and_pending_zones() {
+        let rows = [
+            (0, 10, true),
+            (1, 10, true),
+            (2, 11, true),
+            (3, 12, false), // pending prompt must not be selectable
+        ];
+        // Strictly inside left gutter (0 <= x < content_x = 8.0) selects completed zone.
+        assert_eq!(
+            hit_test_left_rail_zone(0.0, 8.0, 8.0, 8.0, 18.0, &rows),
+            Some(10)
+        );
+        assert_eq!(
+            hit_test_left_rail_zone(4.5, 30.0, 8.0, 8.0, 18.0, &rows),
+            Some(10)
+        );
+        assert_eq!(
+            hit_test_left_rail_zone(7.99, 44.0, 8.0, 8.0, 18.0, &rows),
+            Some(11)
+        );
+
+        // Text grid boundary (x >= content_x) NEVER matches so native selection is untouched.
+        assert_eq!(
+            hit_test_left_rail_zone(8.0, 44.0, 8.0, 8.0, 18.0, &rows),
+            None
+        );
+        assert_eq!(
+            hit_test_left_rail_zone(40.0, 44.0, 8.0, 8.0, 18.0, &rows),
+            None
+        );
+
+        // Pending zone, negative coords, out-of-bounds rows, and invalid metrics fail closed.
+        assert_eq!(
+            hit_test_left_rail_zone(3.0, 62.0, 8.0, 8.0, 18.0, &rows),
+            None
+        );
+        assert_eq!(
+            hit_test_left_rail_zone(-1.0, 10.0, 8.0, 8.0, 18.0, &rows),
+            None
+        );
+        assert_eq!(
+            hit_test_left_rail_zone(3.0, 2.0, 8.0, 8.0, 18.0, &rows),
+            None
+        );
+        assert_eq!(
+            hit_test_left_rail_zone(3.0, 120.0, 8.0, 8.0, 18.0, &rows),
+            None
+        );
+        assert_eq!(
+            hit_test_left_rail_zone(3.0, 10.0, 0.0, 8.0, 18.0, &rows),
+            None
+        );
+        assert_eq!(
+            hit_test_left_rail_zone(f64::NAN, 10.0, 8.0, 8.0, 18.0, &rows),
+            None
+        );
     }
 }

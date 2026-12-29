@@ -63,6 +63,24 @@
 .reference-shell .unified-navigation button:not(:disabled):active {
   background: alpha(@INK@, 0.20);
 }
+.reference-shell .unified-navigation button.unified-bookmark-button {
+  color: alpha(@INK@, 0.72);
+  border-color: transparent;
+}
+.reference-shell .unified-navigation button.unified-bookmark-button:not(:disabled):hover {
+  color: @WARN@;
+  background: alpha(@WARN@, 0.14);
+}
+.reference-shell .unified-navigation button.unified-bookmark-button.bookmarked {
+  color: @WARN@;
+  background: alpha(@WARN@, 0.16);
+  border-color: alpha(@WARN@, 0.42);
+}
+.reference-shell .unified-navigation button.unified-bookmark-button.bookmarked:not(:disabled):hover {
+  color: @WARN@;
+  background: alpha(@WARN@, 0.24);
+  border-color: alpha(@WARN@, 0.56);
+}
 .reference-shell .unified-navigation button.unified-live-button.unified-live-away {
   background: alpha(@INK@, 0.10);
   border-color: alpha(@INK@, 0.28);
@@ -81,6 +99,52 @@
 .reference-shell .unified-navigation button.unified-live-button.unified-live-unread:hover label {
   background: alpha(@INK@, 0.86);
   color: @PAPER@;
+}
+/* Keep the inline searchbar harmonious with both dark and light terminal themes
+   in Unified and Block modes instead of staying locked to dark navy chrome. */
+window.forge-window.reference-shell .reference-developer-active searchbar > revealer > box {
+  background: mix(@PAPER@, @INK@, 0.05);
+  border-bottom-color: alpha(@INK@, 0.18);
+  color: @INK@;
+}
+window.forge-window.reference-shell .reference-developer-active searchbar searchentry {
+  background: @PAPER@;
+  color: @INK@;
+  caret-color: @INK@;
+  border-color: alpha(@INK@, 0.24);
+}
+window.forge-window.reference-shell .reference-developer-active searchbar searchentry text {
+  color: @INK@;
+  caret-color: @INK@;
+}
+window.forge-window.reference-shell .reference-developer-active searchbar searchentry:focus-within {
+  border-color: @ACCENT@;
+  box-shadow: 0 0 0 2px alpha(@ACCENT@, 0.22);
+}
+window.forge-window.reference-shell .reference-developer-active searchbar button {
+  background: alpha(@INK@, 0.07);
+  border-color: alpha(@INK@, 0.22);
+  color: @INK@;
+}
+window.forge-window.reference-shell .reference-developer-active searchbar button:not(:disabled):hover {
+  background: alpha(@INK@, 0.14);
+  border-color: alpha(@INK@, 0.34);
+  color: @INK@;
+}
+window.forge-window.reference-shell .reference-developer-active searchbar button:not(:disabled):active {
+  background: alpha(@INK@, 0.20);
+}
+window.forge-window.reference-shell .reference-developer-active searchbar button:checked {
+  background: alpha(@ACCENT@, 0.22);
+  border-color: @ACCENT@;
+  color: @INK@;
+}
+window.forge-window.reference-shell .reference-developer-active searchbar button:checked:hover {
+  background: alpha(@ACCENT@, 0.30);
+}
+window.forge-window.reference-shell .reference-developer-active searchbar label.dim-label {
+  color: alpha(@INK@, 0.72);
+  opacity: 1;
 }
 
 /* Let the shared screen paint its own paper, including OSC 11 and resets.

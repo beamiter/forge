@@ -14,6 +14,18 @@ use crate::config::{
 #[cfg(any(test, forge_legacy_renderer))]
 use crate::terminal::collect_terminals;
 
+/// Expand `terminal_palette.css` against the active terminal theme so Unified
+/// navigation, bookmark toggles, and inline searchbars remain crisp on both
+/// dark and light terminal palettes.
+pub(crate) fn terminal_palette_css(config: &crate::config::Config) -> String {
+    let semantic = config.semantic_colors();
+    include_str!("terminal_palette.css")
+        .replace("@PAPER@", &config.background.to_string())
+        .replace("@INK@", &config.foreground.to_string())
+        .replace("@ACCENT@", &semantic.accent.to_string())
+        .replace("@WARN@", &semantic.warning.to_string())
+}
+
 /// Configuration broadcasts include temporarily detached pane trees, unlike
 /// focus and input traversal. Walk incomplete splits and visit each identity
 /// once so a reparenting overlap cannot apply a setting twice.
@@ -832,11 +844,7 @@ impl UiState {
                 &self.window.pango_context(),
             ),
         );
-        content.push_str(
-            &include_str!("terminal_palette.css")
-                .replace("@PAPER@", &config.background.to_string())
-                .replace("@INK@", &config.foreground.to_string()),
-        );
+        content.push_str(&terminal_palette_css(&config));
         self.reference_font_css.load_from_string(&content);
         drop(config);
         super::reference_shell::refresh_composer_control_geometry(self.window.upcast_ref());

@@ -18125,6 +18125,7 @@ impl TermView {
         let toggle_bookmark: BookmarkToggle = {
             let bookmarks = block_bookmarks.clone();
             let unified_records = unified_records.clone();
+            let unified_nav_for_bm = unified_navigation.as_ref().map(Rc::downgrade);
             let is_unified = unified;
             let block_filter = block_filter.clone();
             let finished = Rc::downgrade(&finished_blocks_rc);
@@ -18154,6 +18155,9 @@ impl TermView {
                     if toggled.is_some() {
                         if let Some(active) = active.upgrade() {
                             active.borrow().unified_chrome_surface.queue_draw();
+                        }
+                        if let Some(nav) = unified_nav_for_bm.as_ref().and_then(std::rc::Weak::upgrade) {
+                            nav.schedule_refresh();
                         }
                     }
                     return toggled;
@@ -18718,7 +18722,90 @@ impl TermView {
                 cursor: navigated_record_id.clone(),
                 programmatic: programmatic_scroll.clone(),
                 records: unified_records.clone(),
+                bookmarks: block_bookmarks.clone(),
             });
+
+            // Left-rail click-to-select strictly inside the left semantic gutter
+            // (`0 <= x < content_x`). Pointer events over the text grid (`x >= content_x`),
+            // alternate-screen TUIs, and terminal mouse-reporting apps are never intercepted.
+            #[cfg(forge_shared_terminal)]
+            if let Some(shared) = shared_active.as_ref() {
+                let click = gtk4::GestureClick::new();
+                click.set_button(gtk4::gdk::BUTTON_PRIMARY);
+                click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+                let terminal = Rc::downgrade(shared);
+                let fullscreen = fullscreen.clone();
+                let bstate = bstate.clone();
+                let mouse_reporting = mouse_reporting_mode.clone();
+                let cursor = navigated_record_id.clone();
+                let records = unified_records.clone();
+                let chrome_surface = active.borrow().unified_chrome_surface.downgrade();
+                let nav = Rc::downgrade(navigation);
+                click.connect_pressed(move |gesture, n_press, x, y| {
+                    if n_press != 1
+                        || fullscreen.get()
+                        || bstate.get() == BlockState::AltScreen
+                        || mouse_reporting.get().is_reporting()
+                    {
+                        return;
+                    }
+                    let modifiers = gtk4::gdk::ModifierType::CONTROL_MASK
+                        | gtk4::gdk::ModifierType::SHIFT_MASK
+                        | gtk4::gdk::ModifierType::ALT_MASK
+                        | gtk4::gdk::ModifierType::SUPER_MASK;
+                    if gesture.current_event_state().intersects(modifiers) {
+                        return;
+                    }
+                    let Some(terminal) = terminal.upgrade() else {
+                        return;
+                    };
+                    let (left, top, _cw, ch) = terminal.cell_metrics();
+                    let content_x = f64::from(left);
+                    if x < 0.0 || x >= content_x {
+                        return;
+                    }
+                    let Some(transcript) = terminal.transcript() else {
+                        return;
+                    };
+                    let rows: Vec<_> = transcript
+                        .painted_zone_rows()
+                        .into_iter()
+                        .map(|row| (row.row, row.id, row.completed))
+                        .collect();
+                    let Some(zone_id) = unified_navigation::hit_test_left_rail_zone(
+                        x,
+                        y,
+                        content_x,
+                        f64::from(top),
+                        f64::from(ch.max(1)),
+                        &rows,
+                    ) else {
+                        return;
+                    };
+                    let exists = records
+                        .borrow()
+                        .records
+                        .iter()
+                        .any(|record| record.id == zone_id);
+                    if !exists {
+                        return;
+                    }
+                    let next = if cursor.get() == Some(zone_id) {
+                        None
+                    } else {
+                        Some(zone_id)
+                    };
+                    cursor.set(next);
+                    if let Some(surface) = chrome_surface.upgrade() {
+                        surface.queue_draw();
+                    }
+                    if let Some(nav) = nav.upgrade() {
+                        nav.schedule_refresh();
+                    }
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                });
+                shared.screen().add_controller(click);
+            }
         }
 
         // ── Recompute the live grid on viewport resize ────────────────────

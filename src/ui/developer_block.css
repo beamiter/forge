@@ -63,7 +63,8 @@ window.forge-window.reference-shell .reference-developer-active searchbar search
 window.forge-window.reference-shell .reference-developer-active searchbar button { background:#19283c; border-color:#344864; color:#b8c8e0; }
 window.forge-window.reference-shell .reference-developer-active searchbar button:not(:disabled):hover { background:#243857; border-color:#496bba; color:#eef4ff; }
 window.forge-window.reference-shell .reference-developer-active searchbar button:not(:disabled):active { background:#1b2d47; }
-window.forge-window.reference-shell .reference-developer-active searchbar label.dim-label { color:#91a4bf; }
+window.forge-window.reference-shell .reference-developer-active searchbar button:checked { background:#283d6f; border-color:@ACCENT@; color:#ffffff; }
+window.forge-window.reference-shell .reference-developer-active searchbar label.dim-label { color:#91a4bf; opacity:1; }
 window.forge-window.reference-shell .reference-developer-active .reference-block-composer { background:#172338; border-color:#293c57; color:#91a4bf; box-shadow:none; }
 window.forge-window.reference-shell .reference-developer-active .reference-block-composer button,
 window.forge-window.reference-shell .reference-developer-active .reference-block-composer label { color:#91a4bf; }

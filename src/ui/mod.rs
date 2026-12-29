@@ -24,6 +24,8 @@ mod command_correction;
 mod command_palette;
 mod command_review;
 mod config_apply;
+#[cfg(test)]
+pub(crate) use config_apply::terminal_palette_css;
 pub(crate) mod desktop_sessions;
 mod dialogs;
 pub(crate) use dialogs::{block_search_copy_key, context_review_owns_keyboard};

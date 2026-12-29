@@ -1425,6 +1425,24 @@ pub(crate) fn block_css(config: &Config) -> String {
             font-size: 0.88em;
             color: {fg_hex};
         }}
+        .unified-navigation button.unified-bookmark-button {{
+            font-size: 0.96em;
+            border: 1px solid transparent;
+            color: {dim_fg};
+        }}
+        .unified-navigation button.unified-bookmark-button:not(:disabled):hover {{
+            color: {warn_hex};
+            background-color: rgba({warn_r},{warn_g},{warn_b},0.14);
+        }}
+        .unified-navigation button.unified-bookmark-button.bookmarked {{
+            color: {warn_hex};
+            background-color: rgba({warn_r},{warn_g},{warn_b},0.16);
+            border: 1px solid rgba({warn_r},{warn_g},{warn_b},0.42);
+        }}
+        .unified-navigation button.unified-bookmark-button.bookmarked:not(:disabled):hover {{
+            background-color: rgba({warn_r},{warn_g},{warn_b},0.24);
+            border-color: rgba({warn_r},{warn_g},{warn_b},0.56);
+        }}
         .unified-navigation button.unified-live-button.unified-live-away {{
             padding: 2px 9px;
             border-radius: 999px;
@@ -2289,5 +2307,64 @@ mod tests {
         assert_eq!(git_branch_uncached(root.to_str().unwrap()), None);
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unified_bookmark_and_searchbar_css_stay_coherent_across_dark_and_light_themes() {
+        let dark = super::Config::safe_defaults();
+        let mut light = super::Config::safe_defaults();
+        light.background = super::RGBA::new(0.98, 0.97, 0.94, 1.0);
+        light.foreground = super::RGBA::new(0.12, 0.15, 0.20, 1.0);
+
+        for cfg in [&dark, &light] {
+            let css = block_css(cfg);
+            let resting = rule_body(&css, ".unified-navigation button.unified-bookmark-button");
+            assert!(
+                resting.contains("border: 1px solid transparent"),
+                "resting bookmark button reserves border width to prevent layout shift: {resting}"
+            );
+            let active = rule_body(
+                &css,
+                ".unified-navigation button.unified-bookmark-button.bookmarked",
+            );
+            let warn_hex = super::rgba_to_hex(&cfg.semantic_colors().warning);
+            assert!(
+                active.contains(&format!("color: {warn_hex}")),
+                "bookmarked button uses contrast-adjusted semantic warning hue: {active}"
+            );
+
+            let palette = crate::ui::terminal_palette_css(cfg);
+            for token in ["@PAPER@", "@INK@", "@ACCENT@", "@WARN@"] {
+                assert!(
+                    !palette.contains(token),
+                    "unresolved palette token {token} in terminal_palette_css"
+                );
+            }
+            assert!(palette.contains(".reference-developer-active searchbar > revealer > box"));
+            assert!(palette.contains(".reference-developer-active searchbar button:checked"));
+            assert!(palette.contains(".unified-bookmark-button.bookmarked"));
+            assert!(palette.contains(&cfg.background.to_string()));
+            assert!(palette.contains(&cfg.foreground.to_string()));
+        }
+
+        // Light and dark themes must produce distinct searchbar/navigation palettes.
+        assert_ne!(
+            crate::ui::terminal_palette_css(&dark),
+            crate::ui::terminal_palette_css(&light),
+        );
+
+        // Browse & Review dialogs isolate outcome pills from light terminal themes.
+        let dialogs_css = include_str!("../ui/reference_dialogs.css");
+        for selector in [
+            ".forge-workspace-dialog label.block-status-ok",
+            ".forge-workspace-dialog label.block-status-bad",
+            ".forge-workspace-dialog label.block-status-interrupted",
+            ".forge-workspace-dialog button.toggle:checked",
+        ] {
+            assert!(
+                dialogs_css.contains(selector),
+                "missing dialog theme-isolation selector: {selector}"
+            );
+        }
     }
 }

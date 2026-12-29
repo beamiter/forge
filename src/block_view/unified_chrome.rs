@@ -473,6 +473,89 @@ fn paint_badge(
     let _ = cr.show_text(&badge);
 }
 
+pub(super) fn bookmark_indicator_geometry(
+    x_gutter: f64,
+    rail_width: f64,
+    row_y: f64,
+    cell_height: f64,
+) -> (f64, f64, f64) {
+    let cx = x_gutter + rail_width * 0.5;
+    let cy = row_y + cell_height * 0.5;
+    let radius = (rail_width * 0.82)
+        .min((cell_height * 0.24).max(1.5))
+        .clamp(2.0, 2.4);
+    (cx, cy, radius)
+}
+
+pub(super) fn zone_row_hairlines(
+    is_head: bool,
+    is_tail: bool,
+    tone: ZoneChromeTone,
+    colors: &crate::config::SemanticColors,
+) -> (
+    Option<(gtk4::gdk::RGBA, f64)>,
+    Option<(gtk4::gdk::RGBA, f64)>,
+) {
+    let top = is_head.then(|| {
+        if tone == ZoneChromeTone::Selected {
+            (colors.accent, 0.62)
+        } else {
+            zone_divider_style(tone, colors)
+        }
+    });
+    let bottom = (is_tail && tone == ZoneChromeTone::Selected).then_some((colors.accent, 0.62));
+    (top, bottom)
+}
+
+pub(super) fn is_zone_tail_row<T>(
+    rows: &[T],
+    index: usize,
+    key: impl Fn(&T) -> (i64, u64),
+) -> bool {
+    let Some(current) = rows.get(index) else {
+        return false;
+    };
+    let (cur_row, cur_id) = key(current);
+    rows.get(index + 1).is_none_or(|next| {
+        let (next_row, next_id) = key(next);
+        next_id != cur_id || next_row != cur_row + 1
+    })
+}
+
+fn paint_bookmark_rail_indicator(
+    cr: &gtk4::cairo::Context,
+    x_gutter: f64,
+    rail_width: f64,
+    row_y: f64,
+    cell_height: f64,
+    colors: &crate::config::SemanticColors,
+) {
+    let (cx, cy, radius) = bookmark_indicator_geometry(x_gutter, rail_width, row_y, cell_height);
+    let color = colors.warning;
+    let tau = std::f64::consts::TAU;
+    // Soft outer halo keeps the bead readable on both dark and light themes,
+    // even when the left rail itself uses the warning tone (slow/interrupted).
+    cr.set_source_rgba(
+        f64::from(color.red()),
+        f64::from(color.green()),
+        f64::from(color.blue()),
+        0.28,
+    );
+    cr.new_sub_path();
+    cr.arc(cx, cy, radius + 0.8, 0.0, tau);
+    let _ = cr.fill();
+
+    cr.set_source_rgba(
+        f64::from(color.red()),
+        f64::from(color.green()),
+        f64::from(color.blue()),
+        0.98,
+    );
+    cr.new_sub_path();
+    cr.arc(cx, cy, radius, 0.0, tau);
+    let _ = cr.fill();
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_zone_row_band(
     cr: &gtk4::cairo::Context,
@@ -481,6 +564,8 @@ fn paint_zone_row_band(
     width: i32,
     cell_height: f64,
     is_head: bool,
+    is_tail: bool,
+    bookmarked: bool,
     tone: ZoneChromeTone,
     colors: &crate::config::SemanticColors,
 ) {
@@ -506,16 +591,33 @@ fn paint_zone_row_band(
     cr.rectangle(x_gutter, row_y, rail_width, cell_height + 0.5);
     let _ = cr.fill();
 
-    if is_head && band_width > 0.0 {
-        let (div_color, div_alpha) = zone_divider_style(tone, colors);
-        cr.set_source_rgba(
-            f64::from(div_color.red()),
-            f64::from(div_color.green()),
-            f64::from(div_color.blue()),
-            div_alpha,
-        );
-        cr.rectangle(x_gutter, row_y, band_width, 1.0);
-        let _ = cr.fill();
+    if band_width > 0.0 {
+        let (top_hairline, bottom_hairline) = zone_row_hairlines(is_head, is_tail, tone, colors);
+        if let Some((div_color, div_alpha)) = top_hairline {
+            cr.set_source_rgba(
+                f64::from(div_color.red()),
+                f64::from(div_color.green()),
+                f64::from(div_color.blue()),
+                div_alpha,
+            );
+            cr.rectangle(x_gutter, row_y, band_width, 1.0);
+            let _ = cr.fill();
+        }
+        if let Some((div_color, div_alpha)) = bottom_hairline {
+            let bottom_y = (row_y + cell_height - 1.0).max(row_y);
+            cr.set_source_rgba(
+                f64::from(div_color.red()),
+                f64::from(div_color.green()),
+                f64::from(div_color.blue()),
+                div_alpha,
+            );
+            cr.rectangle(x_gutter, bottom_y, band_width, 1.0);
+            let _ = cr.fill();
+        }
+    }
+
+    if is_head && bookmarked {
+        paint_bookmark_rail_indicator(cr, x_gutter, rail_width, row_y, cell_height, colors);
     }
 }
 
@@ -1532,7 +1634,8 @@ impl UnifiedChrome {
                 let Some(transcript) = terminal.transcript() else {
                     return;
                 };
-                for row in transcript.painted_zone_rows() {
+                let painted_rows = transcript.painted_zone_rows();
+                for (index, row) in painted_rows.iter().enumerate() {
                     let row_y = y + row.row as f64 * ch;
                     if row_y >= f64::from(height) || row_y + ch <= 0.0 {
                         continue;
@@ -1542,12 +1645,25 @@ impl UnifiedChrome {
                     };
                     let completed = row.completed && records.is_completed(row.id);
                     let selected = selected_id == Some(row.id);
+                    let bookmarked = bookmarks.contains(row.id);
+                    let is_tail =
+                        is_zone_tail_row(&painted_rows, index, |item| (item.row as i64, item.id));
                     let tone = zone_rail_tone(record, completed, selected);
-                    paint_zone_row_band(cr, x_gutter, row_y, width, ch, row.heading, tone, &colors);
+                    paint_zone_row_band(
+                        cr,
+                        x_gutter,
+                        row_y,
+                        width,
+                        ch,
+                        row.heading,
+                        is_tail,
+                        bookmarked,
+                        tone,
+                        &colors,
+                    );
                     if !row.heading {
                         continue;
                     }
-                    let bookmarked = bookmarks.contains(row.id);
                     if completed || bookmarked {
                         paint_badge(
                             cr,
@@ -1728,7 +1844,7 @@ impl UnifiedChrome {
                 cell_height,
                 columns,
             };
-            for line in &lines {
+            for (index, line) in lines.iter().enumerate() {
                 let Some(record) = authority.record(line.zone_id) else {
                     continue;
                 };
@@ -1746,6 +1862,9 @@ impl UnifiedChrome {
                 let y = content_y + row_y;
                 let completed = authority.is_completed(line.zone_id);
                 let selected = selected_id == Some(line.zone_id);
+                let bookmarked = bookmarks.contains(line.zone_id);
+                let is_tail =
+                    is_zone_tail_row(&lines, index, |item| (item.absolute_row, item.zone_id));
                 let tone = zone_rail_tone(record, completed, selected);
                 paint_zone_row_band(
                     cr,
@@ -1754,6 +1873,8 @@ impl UnifiedChrome {
                     width,
                     cell_height,
                     line.is_head,
+                    is_tail,
+                    bookmarked,
                     tone,
                     &colors,
                 );
@@ -1761,7 +1882,6 @@ impl UnifiedChrome {
                 if !line.is_head {
                     continue;
                 }
-                let bookmarked = bookmarks.contains(line.zone_id);
                 // The open prompt participates in gutter/separator geometry,
                 // but has no outcome yet and must not render a fabricated
                 // `exit:?` badge.
@@ -3668,5 +3788,53 @@ mod tests {
             lifecycle_health: super::super::BlockLifecycleHealth::Healthy,
         };
         assert_eq!(ok.pill_badge_candidates(true, false), vec!["✓ 420ms", "✓"]);
+    }
+
+    #[test]
+    fn bookmark_indicator_stays_inside_left_gutter_for_normal_and_selected_rails() {
+        let content_x = 8.0;
+        let x_gutter = (content_x - SELECTED_GUTTER_WIDTH - 1.5).max(1.0);
+        for rail_width in [GUTTER_WIDTH, SELECTED_GUTTER_WIDTH] {
+            let (cx, cy, radius) = bookmark_indicator_geometry(x_gutter, rail_width, 36.0, 18.0);
+            assert!((cy - 45.0).abs() < 1e-6);
+            assert!(cx - radius >= 1.0, "left edge stays inside viewport");
+            assert!(
+                cx + radius < content_x,
+                "bookmark dot ({cx} + {radius}) must stay strictly clear of column-0 text at {content_x}"
+            );
+        }
+    }
+
+    #[test]
+    fn selected_zone_frames_both_top_and_bottom_hairlines_for_adjacent_commands() {
+        let colors = crate::config::Config::safe_defaults().semantic_colors();
+        // Three adjacent painted zones:
+        // zone 1: rows 0..=1, zone 2 (selected): rows 2..=3, zone 3: row 4 (single-row)
+        let rows = [(0_i64, 1_u64), (1, 1), (2, 2), (3, 2), (4, 3)];
+        assert!(!is_zone_tail_row(&rows, 0, |r| *r));
+        assert!(is_zone_tail_row(&rows, 1, |r| *r));
+        assert!(!is_zone_tail_row(&rows, 2, |r| *r));
+        assert!(is_zone_tail_row(&rows, 3, |r| *r));
+        assert!(is_zone_tail_row(&rows, 4, |r| *r));
+
+        // Selected zone head gets top accent hairline, not bottom.
+        let (top, bottom) = zone_row_hairlines(true, false, ZoneChromeTone::Selected, &colors);
+        assert_eq!(top, Some((colors.accent, 0.62)));
+        assert_eq!(bottom, None);
+
+        // Selected zone tail gets bottom accent hairline, not top.
+        let (top, bottom) = zone_row_hairlines(false, true, ZoneChromeTone::Selected, &colors);
+        assert_eq!(top, None);
+        assert_eq!(bottom, Some((colors.accent, 0.62)));
+
+        // Single-row selected zone gets both top and bottom accent hairlines.
+        let (top, bottom) = zone_row_hairlines(true, true, ZoneChromeTone::Selected, &colors);
+        assert_eq!(top, Some((colors.accent, 0.62)));
+        assert_eq!(bottom, Some((colors.accent, 0.62)));
+
+        // Non-selected zones keep only their subtle top head divider.
+        let (top, bottom) = zone_row_hairlines(true, true, ZoneChromeTone::Success, &colors);
+        assert!(top.is_some());
+        assert_eq!(bottom, None);
     }
 }
