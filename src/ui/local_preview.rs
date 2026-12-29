@@ -547,6 +547,48 @@ impl DenseRow {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum LayoutStep {
+    Retry,
+    Ready,
+    Stalled,
+}
+
+#[derive(Default)]
+struct LayoutWait {
+    last_geometry: Cell<Option<(i32, i32, f64, f64)>>,
+    stalled: Cell<usize>,
+}
+
+impl LayoutWait {
+    fn step(&self, y: i32, height: i32, upper: f64, page_size: f64) -> LayoutStep {
+        let geometry = Some((y, height, upper, page_size));
+        let previous = self.last_geometry.replace(geometry);
+        // At first map GTK can give a line a provisional height, and a
+        // Wrap change reallocates the gutter after the first tick. Require
+        // a stable target across a layout pass. Rows below it can still grow.
+        if height > 0
+            && page_size > 1.0
+            && f64::from(y + height) <= upper
+            && previous.is_some_and(|(top, h, _, page)| (top, h, page) == (y, height, page_size))
+        {
+            return LayoutStep::Ready;
+        }
+        // Long buffers take many frames to measure. Count only consecutive
+        // frames without progress toward the requested line.
+        if previous == geometry {
+            self.stalled.set(self.stalled.get() + 1);
+        } else {
+            self.stalled.set(0);
+        }
+        if self.stalled.get() >= 30 {
+            LayoutStep::Stalled
+        } else {
+            LayoutStep::Retry
+        }
+    }
+}
+
 enum HorizontalTarget {
     Offset(f64),
     MatchStart(usize),
@@ -1455,6 +1497,22 @@ impl PreviewPanel {
         let gutter_scroll_ref = gutter_scroll.clone();
         panel.wrap_toggle.connect_toggled(move |toggle| {
             if let Some(panel) = weak.upgrade() {
+                // Keep a visible search hit in view through reflow, but do
+                // not jump back to it after the reader has scrolled away.
+                let visible_hit = panel.matches.borrow().active().filter(|hit| {
+                    panel.find_tools.is_visible()
+                        && panel
+                            .text
+                            .buffer()
+                            .iter_at_line_index((hit.line - 1) as i32, hit.start as i32)
+                            .is_some_and(|it| {
+                                panel
+                                    .text
+                                    .visible_rect()
+                                    .intersect(&panel.text.iter_location(&it))
+                                    .is_some()
+                            })
+                });
                 let wrap = toggle.is_active();
                 panel.text.set_wrap_mode(if wrap {
                     gtk4::WrapMode::WordChar
@@ -1462,6 +1520,9 @@ impl PreviewPanel {
                     gtk4::WrapMode::None
                 });
                 gutter_scroll_ref.set_visible(!wrap);
+                if let Some(hit) = visible_hit {
+                    panel.reveal_match(hit);
+                }
             }
         });
         let weak = Rc::downgrade(&panel);
@@ -2139,12 +2200,16 @@ impl PreviewPanel {
         if let Some(hit) = hit {
             self.jump_to(hit.line, None, false);
             self.update_active_match();
-            self.scroll_to_line(
-                (hit.line - 1) as i32,
-                HorizontalTarget::MatchStart(hit.start),
-                None,
-            );
+            self.reveal_match(hit);
         }
+    }
+
+    fn reveal_match(&self, hit: Occurrence) {
+        self.scroll_to_line(
+            (hit.line - 1) as i32,
+            HorizontalTarget::MatchStart(hit.start),
+            None,
+        );
     }
 
     fn source_is_current(&self) -> bool {
@@ -2738,9 +2803,7 @@ impl PreviewPanel {
 
     fn scroll_to_line(&self, line: i32, target: HorizontalTarget, offset: Option<f64>) {
         self.cancel_scroll();
-        // The adjustment describes a partially validated layout just after a
-        // buffer replacement. Wait for the target row to have real geometry.
-        let ticks = Cell::new(0);
+        let layout = LayoutWait::default();
         let callback = self.text.add_tick_callback(move |view, _| {
             let Some(scroll) = view.vadjustment() else {
                 return gtk4::glib::ControlFlow::Break;
@@ -2749,13 +2812,10 @@ impl PreviewPanel {
                 return gtk4::glib::ControlFlow::Break;
             };
             let (y, height) = view.line_yrange(&iter);
-            if scroll.page_size() <= 1.0 || height <= 0 || f64::from(y + height) > scroll.upper() {
-                ticks.set(ticks.get() + 1);
-                return if ticks.get() < 30 {
-                    gtk4::glib::ControlFlow::Continue
-                } else {
-                    gtk4::glib::ControlFlow::Break
-                };
+            match layout.step(y, height, scroll.upper(), scroll.page_size()) {
+                LayoutStep::Retry => return gtk4::glib::ControlFlow::Continue,
+                LayoutStep::Stalled => return gtk4::glib::ControlFlow::Break,
+                LayoutStep::Ready => {}
             }
             let limit = (scroll.upper() - scroll.page_size()).max(0.0);
             let offset = offset.unwrap_or_else(|| -scroll.page_size() * 0.12);
@@ -3013,6 +3073,31 @@ mod tests {
         ] {
             assert!(candidate(raw, true).is_none(), "{raw:?}");
         }
+    }
+
+    #[test]
+    fn a_deep_jump_waits_for_progress_but_retires_a_stalled_layout() {
+        let wait = LayoutWait::default();
+        for y in (0..128_000).step_by(1000) {
+            assert_eq!(wait.step(y, 0, f64::from(y), 420.0), LayoutStep::Retry);
+        }
+        for _ in 0..29 {
+            assert_eq!(wait.step(127_000, 0, 127_000.0, 420.0), LayoutStep::Retry);
+        }
+        assert_eq!(wait.step(128_000, 0, 128_000.0, 420.0), LayoutStep::Retry);
+        for _ in 0..29 {
+            assert_eq!(wait.step(128_000, 0, 128_000.0, 420.0), LayoutStep::Retry);
+        }
+        assert_eq!(wait.step(128_000, 0, 128_000.0, 420.0), LayoutStep::Stalled);
+    }
+
+    #[test]
+    fn first_map_waits_for_the_target_row_to_settle() {
+        let wait = LayoutWait::default();
+        assert_eq!(wait.step(27980, 20, 32032.0, 0.0), LayoutStep::Retry);
+        assert_eq!(wait.step(25493, 20, 29545.0, 46.0), LayoutStep::Retry);
+        assert_eq!(wait.step(23783, 17, 27229.0, 46.0), LayoutStep::Retry);
+        assert_eq!(wait.step(23783, 17, 27300.0, 46.0), LayoutStep::Ready);
     }
 
     #[test]
@@ -3552,6 +3637,24 @@ mod tests {
             .iter_at_line_index(0, 8192)
             .unwrap()
             .has_tag(&doc.match_tag));
+
+        // Reflow in either direction must use the new gutter width.
+        // A hit in the middle cannot rely on clamping to the line end.
+        let half = "0,".repeat(1024);
+        show_dense(format!("{half}99,{half}"));
+        doc.find_query.set_text("99");
+        doc.find_next.emit_clicked();
+        let middle = half.len() as i32;
+        wait("wrapped middle match", &|| painted(middle));
+        doc.wrap_toggle.set_active(false);
+        wait("same match after unwrapping", &|| {
+            doc.text.hadjustment().unwrap().value() > 100.0 && painted(middle)
+        });
+        doc.wrap_toggle.set_active(true);
+        wait("same match after rewrapping", &|| {
+            doc.text.vadjustment().unwrap().value() > 100.0 && painted(middle)
+        });
+        assert_eq!(doc.matches.borrow().active().unwrap().start, half.len());
 
         state.close(&stack);
         assert!(!doc.active.get());
