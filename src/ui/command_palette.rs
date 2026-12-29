@@ -340,7 +340,21 @@ fn clear_rows(list: &ListBox) {
     }
 }
 
+fn focused_palette_result(list: &ListBox) -> Option<gtk4::Widget> {
+    list.root()?.focus().filter(|focus| focus.is_ancestor(list))
+}
+
+fn select_palette_row(list: &ListBox, row: &gtk4::ListBoxRow) {
+    list.select_row(Some(row));
+    // Space activates GTK's focused row, whereas Enter uses the selection.
+    // Keep them together after Tab without moving focus out of the editor.
+    if focused_palette_result(list).is_some() {
+        row.grab_focus();
+    }
+}
+
 fn render_rows(list: &ListBox, entries: &[Entry]) {
+    let prior_focus = focused_palette_result(list);
     clear_rows(list);
     for entry in entries {
         let title = jterm_core::review_input::safe_inline_display(&entry.label, 16 * 1024);
@@ -373,6 +387,15 @@ fn render_rows(list: &ListBox, entries: &[Entry]) {
     }
     if let Some(first) = list.row_at_index(0) {
         list.select_row(Some(&first));
+        // GTK can leave focus empty or on a detached row until the next frame.
+        // Hand it off now so keys immediately after a page turn still arrive.
+        // Respect any newer focus owner, including the search editor.
+        if prior_focus.is_some_and(|old| {
+            list.root()
+                .is_some_and(|root| root.focus().is_none_or(|current| current == old))
+        }) {
+            first.grab_focus();
+        }
     }
 }
 
@@ -1422,7 +1445,7 @@ impl UiState {
                 render_rows(&list, &entries);
                 sync(&entries);
                 if let Some(row) = selected.and_then(|index| list.row_at_index(index as i32)) {
-                    list.select_row(Some(&row));
+                    select_palette_row(&list, &row);
                 }
                 if let Some(row) = list.selected_row() {
                     reveal_dialog_selection(&list, &row);
@@ -1860,12 +1883,7 @@ pub(super) fn palette_controller(
             }
             return true.into();
         }
-        if matches!(key, Key::space | Key::KP_Space)
-            && list
-                .root()
-                .and_then(|root| root.focus())
-                .is_some_and(|focus| focus.is_ancestor(&list))
-        {
+        if matches!(key, Key::space | Key::KP_Space) && focused_palette_result(&list).is_some() {
             // GTK activates the focused result itself. Leave spaces typed
             // in the search editor alone, including normal key repeat.
             crate::enter_ownership::claim_shortcut(code);
@@ -1923,7 +1941,7 @@ pub(super) fn palette_controller(
                 },
             );
             if let Some(row) = list.row_at_index(next as i32) {
-                list.select_row(Some(&row));
+                select_palette_row(&list, &row);
                 reveal_dialog_selection(&list, &row);
             }
             return true.into();
@@ -2104,6 +2122,13 @@ mod tests {
             });
             wait_for("frame after explicit navigation", || frame.get());
             assert!(result_focused());
+            // A page switch replaces all rows. A following key may already
+            // be queued, before GTK repairs focus at the next layout.
+            render_rows(&list, &commands());
+            assert!(list.selected_row().unwrap().has_focus());
+            assert!(filter.grab_focus());
+            render_rows(&list, &commands());
+            assert!(text.has_focus());
             dialog.force_close();
             wait_for("closed palette", || window.visible_dialog().is_none());
         }
@@ -2119,7 +2144,9 @@ mod tests {
         let filter = SearchEntry::new();
         let list = ListBox::new();
         let row = gtk4::ListBoxRow::new();
+        let second = gtk4::ListBoxRow::new();
         list.append(&row);
+        list.append(&second);
         list.select_row(Some(&row));
         let body = GBox::new(Orientation::Vertical, 0);
         body.append(&filter);
@@ -2144,9 +2171,18 @@ mod tests {
         };
         crate::enter_ownership::reset_for_test();
         assert!(filter.grab_focus());
+        assert!(press(&keys, Key::Down, 116));
+        assert_eq!(list.selected_row().as_ref(), Some(&second));
+        assert!(filter.delegate().unwrap().has_focus());
         assert!(!press(&keys, Key::space, 65));
         assert!(!press(&terminal, Key::space, 65));
-        assert!(row.grab_focus());
+        assert!(second.grab_focus());
+        assert!(press(&keys, Key::Up, 111));
+        assert_eq!(list.selected_row().as_ref(), Some(&row));
+        assert!(row.has_focus());
+        assert!(press(&keys, Key::Down, 116));
+        assert_eq!(list.selected_row().as_ref(), Some(&second));
+        assert!(second.has_focus());
         assert!(!press(&keys, Key::space, 65)); // GTK handles activation.
         assert!(press(&terminal, Key::space, 65));
         for (key, code) in [(Key::Return, 36), (Key::KP_Enter, 104)] {
