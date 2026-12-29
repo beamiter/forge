@@ -21,15 +21,6 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-fn has_word_boundaries(line: &str, start: usize, end: usize) -> bool {
-    let before_ok = line[..start]
-        .chars()
-        .next_back()
-        .is_none_or(|c| !is_word_char(c));
-    let after_ok = line[end..].chars().next().is_none_or(|c| !is_word_char(c));
-    before_ok && after_ok
-}
-
 impl SourceMatches {
     #[allow(dead_code)]
     pub fn update(&mut self, source: &str, query: &str, match_case: bool) {
@@ -58,23 +49,25 @@ impl SourceMatches {
         };
         let check_left = whole_word && query.chars().next().is_some_and(is_word_char);
         let check_right = whole_word && query.chars().next_back().is_some_and(is_word_char);
+        let can_overlap = (check_left || check_right) && query.chars().any(|c| !is_word_char(c));
         'source: for (row, line) in source.lines().enumerate() {
-            for hit in pattern.find_iter(line) {
-                if whole_word {
-                    let left_ok = !check_left
-                        || line[..hit.start()]
-                            .chars()
-                            .next_back()
-                            .is_none_or(|c| !is_word_char(c));
-                    let right_ok = !check_right
-                        || line[hit.end()..]
-                            .chars()
-                            .next()
-                            .is_none_or(|c| !is_word_char(c));
-                    if !(left_ok && right_ok) {
-                        continue;
+            let mut from = 0;
+            while let Some(hit) = pattern.find_at(line, from) {
+                from = hit.end();
+                if (check_left
+                    && line[..hit.start()]
+                        .chars()
+                        .next_back()
+                        .is_some_and(is_word_char))
+                    || (check_right && line[hit.end()..].chars().next().is_some_and(is_word_char))
+                {
+                    // In "xfoo.foo.foo", the rejected first "foo.foo" contains
+                    // the start of a valid one. A plain identifier has no such
+                    // interior boundary. Accepted matches never overlap.
+                    if can_overlap {
+                        from = line.ceil_char_boundary(hit.start() + 1);
                     }
-                    let _ = has_word_boundaries;
+                    continue;
                 }
                 if self.hits.len() == MATCH_LIMIT {
                     self.truncated = true;
@@ -294,6 +287,26 @@ mod tests {
         assert_eq!(matches.hits(None).len(), 2);
         assert_eq!(matches.hits(None)[0].start, 0);
         assert_eq!(matches.hits(None)[1].start, 17);
+    }
+
+    #[test]
+    fn whole_word_retries_an_overlapping_literal_after_rejecting_its_prefix() {
+        let mut matches = SourceMatches::default();
+        matches.update_with_options("xfoo.FOO.foo\nfoo.foo.foo", "foo.foo", false, true);
+        assert_eq!(matches.hits(None).len(), 2);
+        assert_eq!(matches.hits(Some(1))[0].start, 5);
+        assert_eq!(matches.hits(Some(2))[0].start, 0);
+        matches.update_with_options("甲雪.雪.雪", "雪.雪", true, true);
+        assert_eq!(
+            matches.hits(None),
+            &[Occurrence {
+                line: 1,
+                start: 7,
+                end: 14
+            }]
+        );
+        matches.update_with_options("aaa aaaa", "aa", true, true);
+        assert!(matches.is_empty());
     }
 
     #[test]

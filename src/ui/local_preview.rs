@@ -1915,10 +1915,22 @@ impl PreviewPanel {
         self.update_active_match();
     }
 
+    // The current line and active match each occupy at most one span.
+    // Use GTK's tag index so F3 never requests a document-wide removal.
+    // Replacing the buffer clears its tags and needs no cached offsets.
+    fn remove_single_span(buffer: &gtk4::TextBuffer, tag: &gtk4::TextTag) {
+        let mut start = buffer.start_iter();
+        if !start.has_tag(tag) && !start.forward_to_tag_toggle(Some(tag)) {
+            return;
+        }
+        let mut end = start;
+        end.forward_to_tag_toggle(Some(tag));
+        buffer.remove_tag(tag, &start, &end);
+    }
+
     fn update_active_match(&self) {
         let buffer = self.text.buffer();
-        let (start, end) = buffer.bounds();
-        buffer.remove_tag(&self.active_match_tag, &start, &end);
+        Self::remove_single_span(&buffer, &self.active_match_tag);
         let matches = self.matches.borrow();
         if self.find_tools.is_visible() {
             if let Some(hit) = matches.active() {
@@ -2516,7 +2528,7 @@ impl PreviewPanel {
         }
 
         if let Some(start) = buffer.iter_at_line((line - 1) as i32) {
-            buffer.remove_tag(&self.highlight, &buffer.start_iter(), &buffer.end_iter());
+            Self::remove_single_span(&buffer, &self.highlight);
             let mut end = start;
             if !end.ends_line() {
                 end.forward_to_line_end();
@@ -3263,6 +3275,37 @@ mod tests {
         doc.find_next.emit_clicked();
         assert_eq!(doc.selected_source_line().unwrap(), "sample D");
         assert!(tagged(3, &doc.active_match_tag));
+
+        // Exercise a span starting at offset zero and one at the very end.
+        // The ordinary hit must survive clearing the active one.
+        markdown("sample\nother\nsample");
+        doc.find_query.set_text("");
+        doc.find_query.set_text("sample");
+        doc.select_source_line(1, false);
+        doc.find_next.emit_clicked();
+        assert!(tagged(1, &doc.active_match_tag));
+        assert!(tagged(1, &doc.highlight));
+        let removed = Rc::new(Cell::new(0));
+        let active = doc.active_match_tag.clone();
+        let highlight = doc.highlight.clone();
+        let observed = removed.clone();
+        let buffer = doc.text.buffer();
+        let signal = buffer.connect_remove_tag(move |_, tag, start, end| {
+            if tag == &active || tag == &highlight {
+                observed.set(observed.get().max(end.offset() - start.offset()));
+            }
+        });
+        doc.find_next.emit_clicked();
+        assert!(tagged(3, &doc.active_match_tag));
+        assert!(!tagged(1, &doc.active_match_tag));
+        assert!(!tagged(1, &doc.highlight));
+        assert!(tagged(1, &doc.match_tag));
+        doc.find_previous.emit_clicked();
+        buffer.disconnect(signal);
+        assert_eq!(removed.get(), 7);
+        assert!(!tagged(3, &doc.active_match_tag));
+        assert!(!tagged(3, &doc.highlight));
+        assert!(tagged(1, &doc.active_match_tag));
 
         state.close(&stack);
         assert!(!doc.active.get());
