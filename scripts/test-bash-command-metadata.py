@@ -8,7 +8,7 @@ import runpy
 import tempfile
 import time
 import unittest
-from urllib.parse import unquote_to_bytes
+from urllib.parse import quote_from_bytes, unquote_to_bytes
 
 INTEGRATION = Path(__file__).resolve().parent / 'shell-integration/forge.bash'
 # Reuse the independently tested bounded cleanup, without importing bytecode.
@@ -242,6 +242,17 @@ class Metadata(unittest.TestCase):
             [b"%3A%20%27A._~-09%2F%E4%B8%AD%25%3B%25s%2A%3F%5Bx%5D%3Da%2Bb%27"],
             [b"%3A%20x"],
         ])
+
+    def test_command_url_crosses_multibyte_and_unreserved_chunk_boundaries(self):
+        commands = []
+        for start in (126, 127):
+            # Split a UTF-8 character, then place one complete unescaped
+            # chunk between the split character and more escaped bytes.
+            prefix = ": '" + "x" * (start - 3) + "中"
+            prefix += "y" * (256 - len(prefix.encode()))
+            commands.append(prefix + "Az09._~-" * 16 + "%;? 中文'")
+        expected = [[quote_from_bytes(c.encode(), safe="").encode()] for c in commands]
+        self.assertEqual(observe("IFS=,", commands, raw_urls=True), expected)
 
     def test_functrace_and_prompt_expansion(self):
         self.assertEqual(observe('set -T', [':; :', ':']), [[b':; :'], [b':']])

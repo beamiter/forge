@@ -98,20 +98,30 @@ __forge_history_command_url() {
     local __forge_history_number __forge_history_text
     __forge_history_entry || return
     [[ $__forge_history_number == "$expected" && ${HISTCMD:-} == "$expected" ]] || return
-    local LC_ALL=C i ch __forge_escaped 2>/dev/null || return 1
+    local LC_ALL=C __forge_start __forge_chunk __forge_part 2>/dev/null || return 1
     (( ${#__forge_history_text} > 0 && ${#__forge_history_text} <= 16384 )) || return
-    # Format each byte once. Reformatting the growing prefix on every
-    # escape can stall the shell before a long Unicode command runs.
+    # Bash can copy the whole value for each substring. Slice bytes from
+    # small chunks and keep at most 128 pieces for the final join.
+    local __forge_i __forge_byte __forge_escaped 2>/dev/null || return 1
     local -a __forge_encoded=() 2>/dev/null || return 1
-    for ((i = 0; i < ${#__forge_history_text}; i++)); do
-        ch=${__forge_history_text:i:1}
-        case $ch in
-            [A-Za-z0-9._~-]) __forge_encoded[i]=$ch ;;
-            *)
-                builtin printf -v __forge_escaped '%%%02X' "'$ch" || return 1
-                __forge_encoded[i]=$__forge_escaped
-                ;;
-        esac
+    for ((__forge_start = 0; __forge_start < ${#__forge_history_text}; __forge_start += 128)); do
+        __forge_chunk=${__forge_history_text:__forge_start:128}
+        if [[ $__forge_chunk != *[!A-Za-z0-9._~-]* ]]; then
+            __forge_encoded+=("$__forge_chunk")
+            continue
+        fi
+        __forge_part=''
+        for ((__forge_i = 0; __forge_i < ${#__forge_chunk}; __forge_i++)); do
+            __forge_byte=${__forge_chunk:__forge_i:1}
+            case $__forge_byte in
+                [A-Za-z0-9._~-]) __forge_part+=$__forge_byte ;;
+                *)
+                    builtin printf -v __forge_escaped '%%%02X' "'$__forge_byte" || return 1
+                    __forge_part+=$__forge_escaped
+                    ;;
+            esac
+        done
+        __forge_encoded+=("$__forge_part")
     done
     builtin printf -v __forge_command_url '%s' "${__forge_encoded[@]}"
 }
