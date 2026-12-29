@@ -1064,12 +1064,14 @@ impl PreviewPanel {
 
         let source_scroll = scroll_body();
         source_scroll.set_child(Some(&text));
-        let gutter_vadj = gutter_scroll.vadjustment();
+        // The gutter also receives wheel events. Mirror the position in
+        // both directions, but keep the independently measured ranges.
         source_scroll
             .vadjustment()
-            .connect_value_changed(move |adj| {
-                gutter_vadj.set_value(adj.value());
-            });
+            .bind_property("value", &gutter_scroll.vadjustment(), "value")
+            .bidirectional()
+            .sync_create()
+            .build();
         let source_frame = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         source_frame.add_css_class("local-preview-code-frame");
         source_frame.set_vexpand(true);
@@ -1533,7 +1535,7 @@ impl PreviewPanel {
                 }
                 let rendered = toggle.is_active();
                 if rendered {
-                    panel.rebuild_markdown_view();
+                    panel.ensure_markdown_view();
                     panel.body.set_visible_child_name("markdown");
                     panel.source_tools.set_visible(false);
                     panel.find_tools.set_visible(false);
@@ -1557,7 +1559,7 @@ impl PreviewPanel {
             if let Some(panel) = weak.upgrade() {
                 panel.outline_scroll.set_visible(toggle.is_active());
                 if toggle.is_active() {
-                    panel.rebuild_outline_view();
+                    panel.ensure_outline_view();
                 }
             }
         });
@@ -1894,6 +1896,10 @@ impl PreviewPanel {
         self.gutter.set_width_request(
             self.gutter.left_margin() + digits.pixel_size().0 + self.gutter.right_margin(),
         );
+        let buffer = self.gutter.buffer();
+        if buffer.char_count() > 0 && buffer.line_count() == line_count {
+            return;
+        }
         let mut buf = String::with_capacity(count * (width + 1));
         for n in 1..=count {
             if n > 1 {
@@ -1902,15 +1908,24 @@ impl PreviewPanel {
             use std::fmt::Write;
             let _ = write!(&mut buf, "{n:>width$}");
         }
-        self.gutter.buffer().set_text(&buf);
+        buffer.set_text(&buf);
     }
 
-    fn rebuild_outline_view(self: &Rc<Self>) {
-        while let Some(child) = self.outline_box.first_child() {
-            self.outline_box.remove(&child);
+    // The outline and rendered Markdown belong to the same read-only
+    // snapshot. Toggling either view can keep its selection and widgets.
+    fn clear_document_views(&self) {
+        for container in [&self.outline_box, &self.markdown_box] {
+            while let Some(child) = container.first_child() {
+                container.remove(&child);
+            }
         }
-        let items = self.cached_outline.borrow().clone();
-        for item in items {
+    }
+
+    fn ensure_outline_view(self: &Rc<Self>) {
+        if self.outline_box.first_child().is_some() {
+            return;
+        }
+        for item in self.cached_outline.borrow().iter() {
             let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
             let title = gtk4::Label::builder()
                 .label(&item.label)
@@ -1941,12 +1956,12 @@ impl PreviewPanel {
         }
     }
 
-    fn rebuild_markdown_view(&self) {
-        while let Some(child) = self.markdown_box.first_child() {
-            self.markdown_box.remove(&child);
+    fn ensure_markdown_view(&self) {
+        if self.markdown_box.first_child().is_some() {
+            return;
         }
-        let source = self.cached_source.borrow().clone();
-        for block in parse_markdown_blocks(source.as_str()) {
+        let blocks = parse_markdown_blocks(&self.cached_source.borrow());
+        for block in blocks {
             match block {
                 MdBlock::Heading { level, text } => {
                     let lbl = md_wrapped_label(&text);
@@ -2006,15 +2021,14 @@ impl PreviewPanel {
                     lang_lbl.add_css_class("local-preview-md-code-lang");
                     let copy_btn = gtk4::Button::with_label("Copy");
                     copy_btn.add_css_class("local-preview-md-copy");
-                    let code_copy = code.clone();
+                    let code_lbl = highlighted_code_label(&code, &lang);
                     copy_btn.connect_clicked(move |btn| {
-                        btn.clipboard().set_text(&code_copy);
+                        btn.clipboard().set_text(&code);
                         flash_copied(btn, "Copy");
                     });
                     header.append(&lang_lbl);
                     header.append(&copy_btn);
                     card.append(&header);
-                    let code_lbl = highlighted_code_label(&code, &lang);
                     let code_scroll = gtk4::ScrolledWindow::builder()
                         .hscrollbar_policy(gtk4::PolicyType::Automatic)
                         .vscrollbar_policy(gtk4::PolicyType::Never)
@@ -2632,6 +2646,7 @@ impl PreviewPanel {
                 let byte_size = format_byte_size(source.len());
                 if changed {
                     self.cancel_scroll();
+                    self.clear_document_views();
                     let outline = extract_outline(&source, lang);
                     let has_outline = !outline.is_empty();
                     *self.cached_outline.borrow_mut() = outline;
@@ -2640,14 +2655,14 @@ impl PreviewPanel {
                         self.outline_toggle.set_active(false);
                         self.outline_scroll.set_visible(false);
                     } else if self.outline_toggle.is_active() {
-                        self.rebuild_outline_view();
+                        self.ensure_outline_view();
                     }
                     buffer.set_text(&source);
                     self.apply_syntax_highlighting(&source, lang);
                     *self.cached_source.borrow_mut() = source;
                     self.update_gutter_numbers(buffer.line_count());
                     if showing_md {
-                        self.rebuild_markdown_view();
+                        self.ensure_markdown_view();
                     }
                 }
                 self.set_meta_chips(&[
@@ -2706,6 +2721,7 @@ impl PreviewPanel {
                 self.dense_syntax.borrow_mut().clear();
                 self.cached_source.borrow_mut().clear();
                 self.cached_outline.borrow_mut().clear();
+                self.clear_document_views();
                 self.wrap_toggle.set_visible(false);
                 self.body.set_visible_child_name("image");
                 self.cancel_scroll();
@@ -3216,6 +3232,15 @@ mod tests {
         let digits = panel.gutter.buffer().iter_at_line_offset(1399, 3).unwrap();
         let last_digit = panel.gutter.iter_location(&digits);
         assert!(last_digit.x() + last_digit.width() <= panel.gutter.visible_rect().width());
+        // A wheel event over the line numbers scrolls their own viewport.
+        // Both it and a subsequent source scroll must move the other side.
+        let gutter = panel.gutter.vadjustment().unwrap();
+        let source_scroll = panel.text.vadjustment().unwrap();
+        wait("line numbers ready", &|| gutter.upper() > 1000.0);
+        gutter.set_value(400.0);
+        assert_eq!(source_scroll.value(), 400.0);
+        source_scroll.set_value(600.0);
+        assert_eq!(gutter.value(), 600.0);
         assert_eq!(panel.selected_source_line().unwrap().as_str(), "row 1400");
         let buffer = panel.text.buffer();
         let (start, end) = buffer.bounds();
@@ -3527,6 +3552,11 @@ mod tests {
 
         doc.markdown_toggle.set_active(true);
         doc.outline_toggle.set_active(true);
+        let heading = doc.markdown_box.first_child().unwrap();
+        let first_link = doc.outline_box.first_child().unwrap();
+        doc.outline_toggle.set_active(false);
+        doc.outline_toggle.set_active(true);
+        assert_eq!(doc.outline_box.first_child().as_ref(), Some(&first_link));
         doc.outline_box
             .first_child()
             .unwrap()
@@ -3540,7 +3570,17 @@ mod tests {
         assert_eq!(doc.selected_line(), Some(2));
 
         doc.markdown_toggle.set_active(true);
+        assert_eq!(doc.markdown_box.first_child().as_ref(), Some(&heading));
         markdown("# New\nchanged\nsample D");
+        assert!(heading.parent().is_none() && first_link.parent().is_none());
+        assert_eq!(
+            doc.markdown_box
+                .first_child()
+                .and_downcast::<gtk4::Label>()
+                .unwrap()
+                .text(),
+            "New"
+        );
         doc.markdown_toggle.set_active(false);
         assert_eq!(doc.find_count.text(), "1 match");
         assert!(doc.find_next.is_sensitive());
@@ -3552,7 +3592,15 @@ mod tests {
 
         // Exercise a span starting at offset zero and one at the very end.
         // The ordinary hit must survive clearing the active one.
+        let numbers = doc.gutter.buffer();
+        let updates = Rc::new(Cell::new(0));
+        let observed = updates.clone();
+        let signal = numbers.connect_changed(move |_| observed.set(observed.get() + 1));
         markdown("sample\nother\nsample");
+        numbers.disconnect(signal);
+        assert_eq!(updates.get(), 0, "the line count did not change");
+        assert!(doc.markdown_box.first_child().is_none());
+        assert!(doc.outline_box.first_child().is_none());
         doc.find_query.set_text("");
         doc.find_query.set_text("sample");
         doc.select_source_line(1, false);
