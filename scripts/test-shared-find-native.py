@@ -1322,12 +1322,21 @@ os.read(0, 1)
         wait_for('the hidden mark survived', lambda:
                  accessible_text(focused(field)) == query and first_named(process.pid, 'Copy marked'))
         assert subprocess.check_output(['xclip', '-selection', 'clipboard', '-out'], timeout=3) == copied
-        xdotool('windowsize', '--sync', window_for(process.pid), '320', '410')
+        window = window_for(process.pid)
+        xdotool('windowsize', '--sync', window, '320', '410')
 
         def compact_query():
             node = focused(field)
-            return (accessible_text(node) == query and
-                    0 < node.get_component_iface().get_extents(Atspi.CoordType.WINDOW).width <= 320)
+            if not node or accessible_text(node) != query:
+                return False
+            # Some libadwaita versions enforce a 360 px application minimum.
+            # Check both edges against the actual narrow window. The GTK
+            # fixture separately exercises a dialog constrained to 320 px.
+            geometry = xdotool('getwindowgeometry', '--shell', window)
+            width = int(dict(line.split('=', 1) for line in geometry.splitlines())['WIDTH'])
+            bounds = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
+            return (320 <= width <= 360 and bounds.x >= 0 and bounds.width > 0
+                    and bounds.x + bounds.width <= width and first_named(process.pid, 'Marked'))
 
         wait_for('compact query with both paths', compact_query)
         xdotool('key', '--clearmodifiers', 'ctrl+F1')
