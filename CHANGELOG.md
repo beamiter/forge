@@ -6,6 +6,14 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Prevent held keys from sending extra input to the terminal when the
+  command palette closes. Recalling a command keeps it available for review.
+- Return focus to the active pane or open Find field when the current
+  tab is activated again from the keyboard.
+- Speed up searches in source previews with many short lines. Whole-word
+  search now keeps combining marks and connector punctuation with the word.
+- Reduce memory use when paging through JSON Lines and formatting large
+  JSON previews, especially for deeply nested arrays.
 - Keep Copy Path and terminal insertion from substituting a different
   filename when the original path contains invalid UTF-8.
 - Restore Quick Select mark shortcuts after a key is released in another
