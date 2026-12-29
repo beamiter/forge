@@ -6,6 +6,13 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Keep Copy Path and terminal insertion from substituting a different
+  filename when the original path contains invalid UTF-8.
+- Restore Quick Select mark shortcuts after a key is released in another
+  window. Refresh still requires an observed F5 release.
+- Find whole phrases that overlap a rejected partial word in file previews.
+  Limit active highlight changes to the previous match and selected line.
+- Reduce memory use for large logs, subtitle pages and long Bash commands.
 - Avoid repeatedly copying Bash command metadata while encoding long
   commands with non-ASCII characters.
 - Keep held Enter, keypad Enter and Space from typing into a terminal
