@@ -1323,7 +1323,7 @@ impl PreviewPanel {
             );
             let (iter, _) = panel.text.line_at_y(by);
             let target_line = (iter.line() + 1).max(1) as usize;
-            panel.jump_to(target_line, None, false);
+            panel.select_source_line(target_line, false);
         });
         panel.text.add_controller(text_click);
 
@@ -1361,6 +1361,9 @@ impl PreviewPanel {
                         .find_tools
                         .set_visible(has_source && panel.find.is_active());
                     panel.wrap_toggle.set_visible(has_source);
+                    if panel.find_tools.is_visible() {
+                        panel.update_match_tags();
+                    }
                 }
             }
         });
@@ -1706,7 +1709,7 @@ impl PreviewPanel {
                     if panel.markdown_toggle.is_active() {
                         panel.markdown_toggle.set_active(false);
                     }
-                    panel.jump_to(target_line, None, true);
+                    panel.select_source_line(target_line, true);
                 }
             });
             self.outline_box.append(&btn);
@@ -1872,7 +1875,9 @@ impl PreviewPanel {
     fn update_matches(&self) {
         let query = self.find_query.text();
         let mut matches = self.matches.borrow_mut();
-        if query.is_empty() || !self.source_tools.is_visible() {
+        // Reloading rendered Markdown still replaces its underlying source.
+        // Keep the index current, even while its highlights are hidden.
+        if query.is_empty() || self.cached_source.borrow().is_empty() {
             matches.update_with_options("", "", true, false);
         } else {
             let source = self.cached_source.borrow();
@@ -2298,6 +2303,9 @@ impl PreviewPanel {
         }
         let changed_page = self.page.replace(page) != page;
         if changed_page {
+            // A match at identical line and byte offsets on another page
+            // must not inherit the old page's Find position.
+            self.matches.borrow_mut().clear_active();
             self.seek.set(None);
             self.line.set_text("");
             self.image_scroll.vadjustment().set_value(0.0);
@@ -2329,8 +2337,10 @@ impl PreviewPanel {
                 let same_kind =
                     !changed_page && matches!(previous.as_deref(), Some("source" | "markdown"));
                 let buffer = self.text.buffer();
-                let (start, end) = buffer.bounds();
-                let changed = !same_kind || buffer.text(&start, &end, true).as_str() != source;
+                // This is a read-only buffer. Compare its source directly to
+                // avoid extracting another full copy from GTK on every reload.
+                let changed = !same_kind || self.cached_source.borrow().as_str() != source;
+                let empty = source.is_empty();
                 let anchor = if same_kind && changed {
                     let y = self.text.visible_rect().y();
                     let (line, top) = self.text.line_at_y(y);
@@ -2363,7 +2373,6 @@ impl PreviewPanel {
                 let byte_size = format_byte_size(source.len());
                 if changed {
                     self.cancel_scroll();
-                    *self.cached_source.borrow_mut() = source.clone();
                     let outline = extract_outline(&source, lang);
                     let has_outline = !outline.is_empty();
                     *self.cached_outline.borrow_mut() = outline;
@@ -2376,6 +2385,7 @@ impl PreviewPanel {
                     }
                     buffer.set_text(&source);
                     self.apply_syntax_highlighting(&source, lang);
+                    *self.cached_source.borrow_mut() = source;
                     self.update_gutter_numbers(buffer.line_count());
                     if showing_md {
                         self.rebuild_markdown_view();
@@ -2396,7 +2406,7 @@ impl PreviewPanel {
                     .location
                     .map(|location| (location.line, location.column))
                     .or(self.seek.get());
-                if source.is_empty() {
+                if empty {
                     self.seek.set(None);
                     self.line.set_text("");
                     self.show_status("Empty file");
@@ -2405,14 +2415,16 @@ impl PreviewPanel {
                 } else {
                     self.show_status(&format!("{} lines", buffer.line_count()));
                 }
-                if let Some((line, x, offset)) = anchor.filter(|_| !source.is_empty()) {
+                if let Some((line, x, offset)) = anchor.filter(|_| !empty) {
                     self.scroll_to_line(
                         line.min(buffer.line_count() - 1),
                         HorizontalTarget::Offset(x),
                         Some(offset),
                     );
                 }
-                self.update_matches();
+                if changed {
+                    self.update_matches();
+                }
             }
             PreviewContent::Image(image) => {
                 // Hiding the focused Find entry or text view drops GTK key events.
@@ -2473,15 +2485,20 @@ impl PreviewPanel {
             return;
         }
         match self.line.text().trim().parse() {
-            Ok(line) => {
-                if (1..=self.text.buffer().line_count() as usize).contains(&line) {
-                    self.matches.borrow_mut().clear_active();
-                    self.update_active_match();
-                }
-                self.jump_to(line, None, true);
-            }
+            Ok(line) => self.select_source_line(line, true),
             Err(_) => self.show_status("Enter a line number."),
         }
+    }
+
+    fn select_source_line(&self, line: usize, reveal: bool) {
+        if (1..=self.text.buffer().line_count() as usize).contains(&line) {
+            self.cancel_scroll();
+            if self.matches.borrow().active().is_some() {
+                self.matches.borrow_mut().clear_active();
+                self.update_active_match();
+            }
+        }
+        self.jump_to(line, None, reveal);
     }
 
     fn jump_to(&self, line: usize, column: Option<usize>, reveal: bool) {
@@ -3114,6 +3131,20 @@ mod tests {
         assert_eq!(doc.page.get(), 0);
         assert!(doc.requested_page.get().is_none());
 
+        // The first two CSV pages have the same text and match positions.
+        doc.find.set_active(true);
+        doc.find_query.set_text("Apple");
+        doc.find_next.emit_clicked();
+        let first = doc.matches.borrow().active().unwrap();
+        let first_is_active = || {
+            doc.text
+                .buffer()
+                .iter_at_line_index((first.line - 1) as i32, first.start as i32)
+                .unwrap()
+                .has_tag(&doc.active_match_tag)
+        };
+        assert!(first_is_active());
+
         // A jump back to the visible page cancels queued forward movement.
         // Keep a new, unsubmitted draft intact while the read completes.
         doc.next_page.emit_clicked();
@@ -3127,9 +3158,17 @@ mod tests {
         wait("reverse page jump", &|| !doc.loading.get());
         assert_eq!(doc.page.get(), 0);
         assert_eq!(doc.page_number.text().as_str(), "2");
+        assert_eq!(doc.matches.borrow().active(), Some(first));
+        assert!(first_is_active());
         doc.page_number.emit_activate();
         wait("submit preserved draft", &|| !doc.loading.get());
         assert_eq!(doc.page.get(), 1);
+        assert_eq!(doc.matches.borrow().active(), None);
+        assert!(!first_is_active());
+        doc.find_next.emit_clicked();
+        assert_eq!(doc.matches.borrow().active(), Some(first));
+        assert!(first_is_active());
+        doc.find.set_active(false);
 
         // A failed read cannot commit a queued page or replay it on retry.
         assert!(doc.close.grab_focus());
@@ -3173,6 +3212,57 @@ mod tests {
         assert!(doc.owns_focus() && doc.close.is_focus());
         assert!(!doc.find.is_active() && !doc.find_tools.is_visible());
         assert_eq!(doc.find_query.text().as_str(), "sample");
+
+        let markdown = |source: &str| {
+            doc.finish(Ok(PreviewSnapshot::single(LoadedPreview {
+                path: fixture.join("notes.md"),
+                content: PreviewContent::Text(source.into()),
+                location: None,
+            })));
+        };
+        markdown("# First\nsample A\nsample B\n# Last\nsample C");
+        doc.find.set_active(true);
+        doc.find_next.emit_clicked();
+        assert_eq!(doc.selected_line(), Some(2));
+        let tagged = |line: i32, tag: &gtk4::TextTag| {
+            doc.text
+                .buffer()
+                .iter_at_line(line - 1)
+                .unwrap()
+                .has_tag(tag)
+        };
+        assert!(tagged(2, &doc.active_match_tag));
+        doc.select_source_line(5, false);
+        assert!(!tagged(2, &doc.active_match_tag));
+        assert!(tagged(2, &doc.match_tag));
+        assert!(doc.pending_scroll.borrow().is_none());
+        doc.find_next.emit_clicked();
+        assert_eq!(doc.selected_source_line().unwrap(), "sample C");
+
+        doc.markdown_toggle.set_active(true);
+        doc.outline_toggle.set_active(true);
+        doc.outline_box
+            .first_child()
+            .unwrap()
+            .downcast::<gtk4::Button>()
+            .unwrap()
+            .emit_clicked();
+        assert!(!doc.markdown_toggle.is_active());
+        assert_eq!(doc.selected_line(), Some(1));
+        assert!(!tagged(5, &doc.active_match_tag));
+        doc.find_next.emit_clicked();
+        assert_eq!(doc.selected_line(), Some(2));
+
+        doc.markdown_toggle.set_active(true);
+        markdown("# New\nchanged\nsample D");
+        doc.markdown_toggle.set_active(false);
+        assert_eq!(doc.find_count.text(), "1 match");
+        assert!(doc.find_next.is_sensitive());
+        assert!(!tagged(2, &doc.active_match_tag));
+        assert!(tagged(3, &doc.match_tag));
+        doc.find_next.emit_clicked();
+        assert_eq!(doc.selected_source_line().unwrap(), "sample D");
+        assert!(tagged(3, &doc.active_match_tag));
 
         state.close(&stack);
         assert!(!doc.active.get());
