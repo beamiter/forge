@@ -1957,51 +1957,32 @@ impl FileTreeModel {
             .insert(dir.to_path_buf(), SnapshotMeta::now());
     }
 
-    fn snapshot_is_stale(&self, dir: &Path, now: Instant) -> bool {
-        self.snapshot_completed
-            .borrow()
-            .get(dir)
-            .copied()
-            .is_some_and(|snapshot| snapshot_meta_is_stale(snapshot, now))
-    }
-
-    fn directory_scan_is_pending(&self, dir: &Path) -> bool {
-        self.directory_scan_revisions
-            .borrow()
-            .get(dir)
-            .is_some_and(|request| request.pending)
-    }
-
     fn visible_stale_directories(&self, now: Instant, limit: usize) -> Vec<PathBuf> {
-        let mut paths = Vec::new();
-        let root = self.root_path.borrow().clone();
-        if !root.as_os_str().is_empty()
-            && self.snapshot_is_stale(&root, now)
-            && !self.directory_scan_is_pending(&root)
-        {
-            paths.push(root);
-        }
-        for index in 0..self.tree_model.n_items() {
-            if paths.len() == limit {
-                break;
-            }
-            let Some(row) = self.tree_model.row(index) else {
-                continue;
-            };
-            let Some(entry) = entry_from_row(&row) else {
-                continue;
-            };
-            if entry.is_item()
-                && entry.is_dir
-                && row.is_expanded()
-                && self.snapshot_is_stale(&entry.path, now)
-                && !self.directory_scan_is_pending(&entry.path)
-                && !paths.contains(&entry.path)
-            {
-                paths.push(entry.path);
+        // Most ticks have no expired children. Check the snapshot timestamps
+        // before walking GTK rows, and never spend a slot on a pending retry.
+        let snapshots = self.snapshot_completed.borrow();
+        let scans = self.directory_scan_revisions.borrow();
+        let mut due: HashSet<&Path> = snapshots
+            .iter()
+            .filter(|(path, snapshot)| {
+                snapshot_meta_is_stale(**snapshot, now)
+                    && scans.get(path.as_path()).is_none_or(|scan| !scan.pending)
+            })
+            .map(|(path, _)| path.as_path())
+            .collect();
+        let authority = self.committed_authority.borrow();
+        for ((owner, path), failure) in self.directory_failures.borrow().iter() {
+            if authority.as_ref() == Some(owner) && failure.retry_not_before > now {
+                due.remove(path.as_path());
             }
         }
-        paths
+        visible_refresh_paths(
+            &self.root_path.borrow(),
+            &self.tree_model,
+            &self.filter_state.borrow(),
+            due,
+            limit,
+        )
     }
 
     fn request_selection_after_refresh(&self, dir: &Path, paths: Vec<PathBuf>) {
@@ -2685,6 +2666,48 @@ fn scan_timing_is_slow(timing: ScanTiming, reconcile_elapsed: Duration) -> bool 
     timing.queued_for >= Duration::from_secs(1)
         || timing.listed_for >= Duration::from_secs(2)
         || reconcile_elapsed >= Duration::from_millis(100)
+}
+
+// The root has no row. Only expanded children still visible under the
+// current search and dotfile policy share the remaining refresh budget.
+fn visible_refresh_paths(
+    root: &Path,
+    tree: &TreeListModel,
+    state: &FilterState,
+    mut due: HashSet<&Path>,
+    limit: usize,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if limit != 0 && !root.as_os_str().is_empty() && due.remove(root) {
+        paths.push(root.to_path_buf());
+    }
+    for index in 0..tree.n_items() {
+        if paths.len() == limit || due.is_empty() {
+            break;
+        }
+        let Some(row) = tree.row(index) else {
+            continue;
+        };
+        if !row.is_expanded() {
+            continue;
+        }
+        let Some(boxed) = boxed_entry_from_row(&row) else {
+            continue;
+        };
+        let Ok(entry) = boxed.try_borrow::<FileEntry>() else {
+            continue;
+        };
+        // Retire hidden candidates too, so they cannot force a walk of
+        // every trailing file after the last expanded directory.
+        if entry.is_item()
+            && entry.is_dir
+            && due.remove(entry.path.as_path())
+            && file_tree_row_visible(&row, state)
+        {
+            paths.push(entry.path.clone());
+        }
+    }
+    paths
 }
 
 fn collect_loaded_filter_paths(
@@ -8853,7 +8876,26 @@ mod tests {
         assert_eq!(changes.get(), 2, "the same matching path stays visible");
         check_filtered_file_activation_keys(&file_tree);
 
-        model.set_root_path(Path::new("/r"));
+        let root = Path::new("/r");
+        model.set_committed_authority(remote_authority("tree.example"));
+        model.set_root_path(root);
+        model.mark_snapshot_completed(root);
+        let now = Instant::now() + REMOTE_SNAPSHOT_TTL;
+        assert!(model.visible_stale_directories(now, 0).is_empty());
+        let scan = model.issue_directory_scan(root);
+        assert!(model.visible_stale_directories(now, 1).is_empty());
+        assert!(model.complete_directory_scan(root, scan.revision));
+        record_directory_failure(
+            &mut model.directory_failures.borrow_mut(),
+            (remote_authority("tree.example"), root.to_path_buf()),
+            &io::Error::from(io::ErrorKind::PermissionDenied),
+            now,
+        );
+        assert!(model.visible_stale_directories(now, 1).is_empty());
+        assert_eq!(
+            model.visible_stale_directories(now + Duration::from_secs(30), 1),
+            [root.to_path_buf()]
+        );
         assert!(model.set_root_status(
             model.generation.get(),
             Path::new("/r"),
@@ -9052,6 +9094,18 @@ mod tests {
         });
         let shown = gtk4::FilterListModel::new(Some(model.clone()), Some(filter.clone()));
         assert_eq!(shown.n_items(), 2, "public directory and root status");
+        let refresh = |limit| {
+            visible_refresh_paths(
+                Path::new("/fixture"),
+                &model,
+                &state.borrow(),
+                [Path::new("/fixture/.hidden"), Path::new("/fixture/public")]
+                    .into_iter()
+                    .collect(),
+                limit,
+            )
+        };
+        assert_eq!(refresh(1), [PathBuf::from("/fixture/public")]);
         let query = "match";
         {
             let mut state = state.borrow_mut();
@@ -9065,6 +9119,7 @@ mod tests {
             1,
             "hidden matches do not retain a public ancestor"
         );
+        assert!(refresh(2).is_empty(), "no expanded match is visible");
         state.borrow_mut().show_hidden = true;
         reapply_filter_parts(&root, &stores, &state, &filter);
         assert_eq!(
@@ -9072,6 +9127,8 @@ mod tests {
             6,
             "revealing hidden rows restores both matches and status"
         );
+        assert_eq!(refresh(1), [PathBuf::from("/fixture/.hidden")]);
+        assert_eq!(refresh(2).len(), 2);
         state.borrow_mut().show_hidden = false;
         reapply_filter_parts(&root, &stores, &state, &filter);
         assert_eq!(shown.n_items(), 1, "root status remains visible");
