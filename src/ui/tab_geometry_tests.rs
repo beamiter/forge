@@ -540,7 +540,9 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
                                 .set_visible(true);
                         }
                         scroll.set_child(Some(&strip));
-                        last_strip = Some(strip.clone());
+                        // Retain the measured label itself. The title can be
+                        // wrapped in a JVide slot or other presentation widget.
+                        last_strip = Some((strip.clone(), tabs[0].1.clone()));
                         after_paint(&window);
                         // Exercise authoritative selection, not a fixture-only toggle.
                         super::tab_strip::sync_strip_buttons_active(&strip, (count - 1) as u32);
@@ -555,7 +557,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
     }
     assert_eq!(measurements, 432, "all matrix measurements must complete");
     println!("TAB_GEOMETRY_MATRIX_COMPLETE measurements={measurements}");
-    let live_strip = last_strip.unwrap();
+    let (live_strip, title) = last_strip.unwrap();
     super::tab_strip::sync_strip_buttons_active(&live_strip, 19);
     after_paint(&window);
     let trailing = live_strip
@@ -589,21 +591,7 @@ fn production_top_tabs_bound_viewport_minimum_across_font_extremes() {
             scale,
         ));
         after_paint(&window);
-        // Find the title after the decorative connection dot in the retained strip.
-        let button = live_strip
-            .first_child()
-            .unwrap()
-            .downcast::<ToggleButton>()
-            .unwrap();
-        let title = button
-            .child()
-            .unwrap()
-            .first_child()
-            .unwrap()
-            .next_sibling()
-            .unwrap()
-            .downcast::<Label>()
-            .unwrap();
+        assert!(title.is_mapped() && title.is_ancestor(&live_strip));
         let actual = title.pango_context().font_description().unwrap();
         let px = f64::from(actual.size()) / f64::from(gtk::pango::SCALE)
             * if actual.is_size_absolute() {

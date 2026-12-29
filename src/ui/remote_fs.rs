@@ -4561,7 +4561,15 @@ mod tests {
             reader.read(&mut bytes).unwrap_err().kind(),
             io::ErrorKind::TimedOut
         );
+        // A concurrent fork can briefly retain the socket even after drop.
+        // Model that extra descriptor and explicitly hang up the endpoint.
+        let inherited = writer.try_clone().unwrap();
         drop(writer);
+        assert_eq!(
+            reader.read(&mut bytes).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        inherited.shutdown(std::net::Shutdown::Both).unwrap();
         reader.read_exact(&mut bytes).unwrap();
         assert_eq!(&bytes, b"pending");
         pipes.set_timeout(Duration::ZERO);

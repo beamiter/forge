@@ -12538,10 +12538,8 @@ impl RenderBackend for UnifiedBackend {
             #[cfg(forge_shared_terminal)]
             UnifiedSurface::Shared(terminal) => {
                 let screen = terminal.screen();
-                let point = widget.compute_point(
-                    screen,
-                    &gtk4::graphene::Point::new(x as f32, y as f32),
-                )?;
+                let point = widget
+                    .compute_point(screen, &gtk4::graphene::Point::new(x as f32, y as f32))?;
                 let (left, top, _, ch) = terminal.cell_metrics();
                 let content_x = f64::from(left);
                 if gutter_only && (f64::from(point.x()) < 0.0 || f64::from(point.x()) >= content_x)
@@ -12565,11 +12563,10 @@ impl RenderBackend for UnifiedBackend {
                 if gutter_only {
                     return None;
                 }
-                let point = widget.compute_point(
-                    &legacy.vte,
-                    &gtk4::graphene::Point::new(x as f32, y as f32),
-                )?;
-                self.chrome.completed_zone_at_y(&legacy.vte, f64::from(point.y()))
+                let point = widget
+                    .compute_point(&legacy.vte, &gtk4::graphene::Point::new(x as f32, y as f32))?;
+                self.chrome
+                    .completed_zone_at_y(&legacy.vte, f64::from(point.y()))
             }
         }
     }
@@ -18216,7 +18213,9 @@ impl TermView {
                         if let Some(active) = active.upgrade() {
                             active.borrow().unified_chrome_surface.queue_draw();
                         }
-                        if let Some(nav) = unified_nav_for_bm.as_ref().and_then(std::rc::Weak::upgrade) {
+                        if let Some(nav) =
+                            unified_nav_for_bm.as_ref().and_then(std::rc::Weak::upgrade)
+                        {
                             nav.schedule_refresh();
                         }
                     }
@@ -38071,12 +38070,34 @@ mod tests {
         if view.unified_navigation.is_some() {
             assert_eq!(view.navigated_record_id.get(), Some(42));
         }
-        // The explicit action still wins when the user actually requests it.
-        view.reveal_live_input();
-        chat_display_settle();
-        let bottom = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
-        assert!((adjustment.value() - bottom).abs() < 1.0);
-        assert!(!view.user_scrolled_up.get());
+        // A long return to live can take more than one settle interval.
+        // Wait for the frame-driven pin to finish before moving focus again.
+        let reveal_live = || {
+            view.reveal_live_input();
+            let context = gtk4::glib::MainContext::default();
+            let started = std::time::Instant::now();
+            chat_display_settle();
+            loop {
+                let bottom = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+                if (adjustment.value() - bottom).abs() < 1.0
+                    && !view.user_scrolled_up.get()
+                    && (view.unified_navigation.is_some()
+                        || view.scroll_debouncer.reference_state()["pin_active"] == false)
+                {
+                    return bottom;
+                }
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(2),
+                    "{mode:?}: expected live edge {bottom}, got {} ({})",
+                    adjustment.value(),
+                    view.scroll_debouncer.reference_state()
+                );
+                if !context.iteration(false) {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+        };
+        let bottom = reveal_live();
         if view.unified_navigation.is_none() {
             let viewport = view
                 .block_scroll
@@ -38102,8 +38123,7 @@ mod tests {
                 adjustment.value() < bottom - 20.0,
                 "manual focus must still reveal history"
             );
-            view.reveal_live_input();
-            chat_display_settle();
+            reveal_live();
         }
         // Returning a following tab continues to reveal its current live edge.
         for page in [1_u32, 0] {

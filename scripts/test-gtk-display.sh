@@ -90,6 +90,7 @@ tests=(
     ui::reference_conversation::tests::user_capsules_follow_reading_edge_and_wrap_in_narrow_windows
     block_view::chat_layout_tests::chat_bubbles_keep_alignment_through_resize_and_font_changes
     ui::sidebar_tabs::layout_tests::sidebar_resize_and_vertical_scroll_keep_the_leading_edge_visible
+    jvide_tab::tests::narrow_jvide_tabs_preserve_status_and_the_public_label
     ui::tab_geometry_tests::sidebar_reveals_active_tab_through_nested_viewports
     ui::sidebar_resize::tests::native_sidebar_drags_preserve_requests_and_input_focus
     ui::file_tree::tests::stable_file_filter_results_do_not_refilter_the_model

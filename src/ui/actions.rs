@@ -1353,12 +1353,10 @@ impl UiState {
                 };
                 self.toast_overlay.add_toast(adw::Toast::new(message));
             }
-            Action::ToggleCurrentCommandBookmark => {
-                match view.toggle_current_command_bookmark() {
-                    Ok(_) => view.return_focus_from_unified_navigation_bar(),
-                    Err(message) => self.toast_overlay.add_toast(adw::Toast::new(message)),
-                }
-            }
+            Action::ToggleCurrentCommandBookmark => match view.toggle_current_command_bookmark() {
+                Ok(_) => view.return_focus_from_unified_navigation_bar(),
+                Err(message) => self.toast_overlay.add_toast(adw::Toast::new(message)),
+            },
             Action::ToggleSearch => self.show_search_for(view),
             Action::CrossBlockSearch => self.show_cross_block_search_for(view.clone()),
             Action::CompareSelectedOutputs => {

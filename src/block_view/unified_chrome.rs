@@ -530,6 +530,8 @@ pub(super) fn bookmark_indicator_geometry(
     (cx, cy, radius)
 }
 
+type Hairline = (gtk4::gdk::RGBA, f64);
+
 pub(super) fn zone_row_hairlines(
     is_head: bool,
     is_tail: bool,
@@ -537,10 +539,7 @@ pub(super) fn zone_row_hairlines(
     hovered: bool,
     light_bg: bool,
     colors: &crate::config::SemanticColors,
-) -> (
-    Option<(gtk4::gdk::RGBA, f64)>,
-    Option<(gtk4::gdk::RGBA, f64)>,
-) {
+) -> (Option<Hairline>, Option<Hairline>) {
     let selected_alpha = if light_bg { 0.72 } else { 0.62 };
     let hover_alpha = if light_bg { 0.38 } else { 0.30 };
     let top = is_head.then(|| {
@@ -2412,7 +2411,7 @@ impl UnifiedChrome {
                 && span.row_epoch == projection.row_epoch
                 && span.head <= target_row
                 && span.end_exclusive.is_some_and(|end| target_row < end))
-                .then_some(record.id)
+            .then_some(record.id)
         })?;
         Some(zone_id)
     }
