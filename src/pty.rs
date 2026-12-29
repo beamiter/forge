@@ -865,6 +865,11 @@ impl OwnedPty {
         shell_fallback_ptrs.extend(c_argv.iter().skip(1).map(|argument| argument.as_ptr()));
         shell_fallback_ptrs.push(std::ptr::null());
         let mut c_environment = child_environment(env_extra)?;
+        if !host_bridge && crate::terminal_vim::interactive_child(&argv_owned) {
+            crate::terminal_vim::detach_parent(&mut c_environment, env_extra, |entry| {
+                entry.as_bytes()
+            });
+        }
         let token_channel = if host_bridge || !enable_shell_token {
             None
         } else {
