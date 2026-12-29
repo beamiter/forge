@@ -810,6 +810,55 @@ def run_compact_tab_filter(binary, root):
     print('Forge native compact tab filtering opens the drawer and returns focus to the original PTY.')
 
 
+def run_tab_button_activation(binary, root):
+    config, env = fixture(root, 'vte', TAB_SHELL)
+    with config.open('a') as settings:
+        settings.write('sidebar_visible = true\nsidebar_view = "tabs"\n'
+                       'agent_workspace_enabled = false\neva_companion_enabled = false\n'
+                       'jsh_update_check = "never"\n')
+    with application(binary, config, env, root / 'forge.log', restore=False) as process:
+        pid = process.pid
+        xdotool('windowsize', '--sync', window_for(pid), '1200', '720')
+        focused = Atspi.StateType.FOCUSED
+
+        def receipts():
+            return set(root.glob('input-*'))
+
+        def focused_terminal(receipt):
+            screen = first_named(pid, 'Shared terminal screen', focused)
+            leader = receipt.name.removeprefix('input-')
+            return f'tab-find-probe-second-{leader}' in accessible_text(screen)
+
+        first, = wait_for('first terminal starts', receipts)
+        wait_for('first terminal takes focus', lambda: focused_terminal(first))
+        xdotool('key', '--clearmodifiers', 'ctrl+shift+t')
+        second, = wait_for('new tab starts its own PTY', lambda: receipts() - {first})
+        wait_for('new tab takes focus', lambda: focused_terminal(second))
+        expected = b''
+        for key, fresh in [('Return', b'x\r'), ('KP_Enter', b'x\r'), ('space', b'x ')]:
+            xdotool('key', '--clearmodifiers', 'ctrl+shift+l')
+            wait_for('tab filter is focused', lambda: first_named(pid, 'Filter tabs', focused))
+            xdotool('key', '--clearmodifiers', 'Tab')
+            wait_for('traversal reaches a tab button', lambda: any(
+                node.get_role() == Atspi.Role.TOGGLE_BUTTON and node.get_state_set().contains(focused)
+                for node in application_nodes(pid)))
+            # The button transfers focus on press, before X11 starts repeating.
+            xdotool('keydown', key)
+            try:
+                wait_for('activation focuses the first terminal', lambda: focused_terminal(first))
+                time.sleep(1.3)
+            finally:
+                xdotool('keyup', key)
+            assert first.read_bytes() == expected, (key, first.read_bytes())
+            xdotool('key', '--clearmodifiers', '--delay', '75', 'x', key)
+            expected += fresh
+            wait_for('fresh input reaches the selected tab', lambda: first.read_bytes() == expected)
+            xdotool('key', '--clearmodifiers', 'ctrl+2')
+            wait_for('shortcut restores second tab focus', lambda: focused_terminal(second))
+            assert second.read_bytes() == b'', (key, second.read_bytes())
+    print('Forge tab button activation keeps held Enter, keypad Enter and Space out of both PTYs.')
+
+
 def run_find_follows_pane_shortcut(binary, root):
     config, env = fixture(root, 'vte', TAB_SHELL)
     with config.open('a') as settings:
@@ -1328,8 +1377,8 @@ if __name__ == '__main__':
     workspace_exit_modes = ('chats-split', 'chats-zoom', 'chats-tab', 'chats-last', 'tasks-split', 'tasks-last')
     modes = ('unified', 'block', 'chat', 'vte', 'rapid-previous', 'resize-during-find', 'standalone-tab', 'find-pane-shortcut',
              *exit_modes, *workspace_exit_modes,
-             'compact-command-center', 'compact-tab-filter', 'zoomed-close-cancel', 'remote-reconnect-focus',
-             'workspace-find', 'quick-select')
+             'compact-command-center', 'compact-tab-filter', 'tab-button-activation', 'zoomed-close-cancel',
+             'remote-reconnect-focus', 'workspace-find', 'quick-select')
     parser.add_argument('--mode', choices=modes, action='append')
     args = parser.parse_args()
     start_accessibility()
@@ -1353,6 +1402,8 @@ if __name__ == '__main__':
                 run_compact_command_center(binary, Path(directory) / mode)
             elif mode == 'compact-tab-filter':
                 run_compact_tab_filter(binary, Path(directory) / mode)
+            elif mode == 'tab-button-activation':
+                run_tab_button_activation(binary, Path(directory) / mode)
             elif mode == 'zoomed-close-cancel':
                 run_zoomed_close_preserves_pane(binary, Path(directory) / mode)
             elif mode == 'remote-reconnect-focus':

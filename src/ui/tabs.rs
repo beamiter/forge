@@ -439,8 +439,15 @@ impl UiState {
         keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let ui = self.clone();
         let page_name = page_name.to_string();
-        keys.connect_key_pressed(move |_, keyval, _, modifiers| {
+        keys.connect_key_pressed(move |_, keyval, keycode, modifiers| {
             if is_plain_tab_activation_key(keyval, modifiers) {
+                // Activation moves focus to the PTY on press. Keep repeats
+                // of the activating key out of that terminal until release.
+                if keyval == Key::space {
+                    crate::enter_ownership::claim_shortcut(keycode);
+                } else {
+                    crate::enter_ownership::claim_pressed();
+                }
                 ui.activate_tab_named(&page_name);
                 glib::Propagation::Stop
             } else {
