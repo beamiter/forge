@@ -335,6 +335,30 @@ class Documents(unittest.TestCase):
             self.assertEqual(decode("records", ext, "字幕".encode("gb18030"))[2], "字幕")
         self.assertEqual(json.loads(decode("map", "geojson", b'{"type":"Point"}')[2])["type"], "Point")
 
+    def test_log_pages_keep_mixed_separators_and_split_crlf_as_one(self):
+        prefix = "甲\n" * 299
+        first = prefix + "x" * (16383 - len(prefix)) + "\r\n"
+        second = "雪\v\u2028\u2029\f\r" * 299 + "end\n"
+        for last in ("", "尾", "\r", "尾\r\n"):
+            data = (first + second + last).encode("utf-16")
+            expected = [first, second] + ([last] if last else [])
+            for i, body in enumerate(expected):
+                pages, label, result = decode("records", "log", data, i)
+                self.assertEqual((pages, result), (len(expected), body))
+                self.assertIn("/ 601" if last else "/ 600", label)
+        self.assertEqual(decode("records", "log", b""), (1, "LOG", ""))
+
+    def test_log_tail_validation_and_bounded_long_line(self):
+        raw = b"x\n" * 300 + b"y" * (180 * 1024 - 1) + "雪".encode() + b"z" * 1000000
+        pages, _, result = decode("records", "srt", raw, 1)
+        self.assertEqual(pages, 2)
+        self.assertEqual(result, "y" * (180 * 1024 - 1) + "\n... [preview truncated]")
+        for data, page, missing in [(raw, 2, True), (raw + b"\0", 2, False),
+                                    (b"\n" * 3000001, 0, False)]:
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                decode("records", "vtt", data, page)
+            self.assertEqual(failure.exception.returncode == 42, missing)
+
     def test_archive_pages_reach_late_entries_without_extracting_them(self):
         import tarfile
         paths = [f"data/entry-{i:04d}" for i in range(1, 503)]

@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 MIB = 1024 * 1024
+TEXT_BYTES = 180 * 1024
 source = sys.stdin.buffer
 kind, ext, number = sys.argv[1:]
 page = int(number)
@@ -49,9 +50,10 @@ def window(records, per_page):
 def emit(label, data, pages=1, width=0, height=0):
     check_page(pages)
     if isinstance(data, str):
-        data = data.encode("utf-8", "replace")
-        if len(data) > 180 * 1024:
-            data = data[:180 * 1024].decode("utf-8", "ignore").encode() + b"\n... [preview truncated]"
+        # One extra character detects truncation even for all-ASCII input.
+        data = data[:TEXT_BYTES + 1].encode("utf-8", "replace")
+        if len(data) > TEXT_BYTES:
+            data = data[:TEXT_BYTES].decode("utf-8", "ignore").encode() + b"\n... [preview truncated]"
     elif len(data) != width * height * 4 or len(data) > 16 * MIB:
         raise ValueError("pixels")
     header = f"{pages} {width} {height} {label}\n"
@@ -219,6 +221,41 @@ def table(rows, limit=200):
     raise ValueError("oversized table page")
 
 
+def log_page(text):
+    """Count physical lines in blocks and locate just the two page edges."""
+    if "\0" in text:
+        raise ValueError("binary input")
+    per_page = 300
+    first = page * per_page
+    stop = first + per_page
+    start, end = 0, len(text)
+    breaks = re.compile(r"\r\n?|\n")
+    pos = count = 0
+    while pos < len(text):
+        limit = min(len(text), pos + 16384)
+        # Keep CRLF together. Like StringIO(newline=""), preserve the original
+        # separators, including lone CR, and ignore Unicode paragraph breaks.
+        if text.startswith("\r\n", limit - 1):
+            limit += 1
+        total = count + text.count("\n", pos, limit)
+        if text.find("\r", pos, limit) >= 0:
+            total += text.count("\r", pos, limit) - text.count("\r\n", pos, limit)
+        if count < first <= total or count < stop <= total:
+            for n, match in enumerate(breaks.finditer(text, pos, limit), count + 1):
+                if n == first:
+                    start = match.end()
+                if n == stop:
+                    end = match.end()
+                    break
+        count, pos = total, limit
+    if text and not text.endswith(("\r", "\n")):
+        count += 1
+    pages = max(1, (count + per_page - 1) // per_page)
+    check_page(pages)
+    span = f" · {first + 1}–{min(stop, count)} / {count}" if pages > 1 else ""
+    return emit(ext.upper() + span, text[start:min(end, start + TEXT_BYTES + 1)], pages)
+
+
 def data_file():
     import csv
     import json
@@ -240,9 +277,8 @@ def data_file():
             raw = data.decode("utf-8-sig")
         except UnicodeDecodeError:
             raw = data.decode("gb18030")
+    del data
     if ext in ("csv", "tsv", "tab", "psv"):
-        # Keep just one input copy while scanning and indexing large tables.
-        del data
         delimiter = "|" if ext == "psv" else "\t"
         if ext == "csv":
             # Compare logical rows. Sniffer counts physical lines on some
@@ -293,12 +329,11 @@ def data_file():
         body = table(itertools.chain([project(header)], map(project, rows)), limit=201)
         return emit(ext.upper() + span, body, pages)
     if ext in ("log", "srt", "vtt", "lrc"):
-        if "\0" in raw:
-            raise ValueError("binary input")
-        lines, pages, span = window(io.StringIO(raw, newline=""), 300)
-        return emit(ext.upper() + span, "".join(lines), pages)
+        return log_page(raw)
     if ext in ("jsonl", "ndjson"):
-        lines = (line for line in io.StringIO(raw) if line.strip())
+        stream = io.StringIO(raw)
+        del raw
+        lines = (line for line in stream if line.strip())
         rows, pages, span = window(lines, 100)
         try:
             value = [json.loads(line) for line in rows]
