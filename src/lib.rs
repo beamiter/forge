@@ -97,12 +97,14 @@ mod quick_select_dialog;
 pub mod process {
     pub use jterm_core::process::*;
 
-    /// Refuse path text whose terminal rendering can disagree with the bytes
-    /// inserted into the interactive shell editor.
+    /// Keep the same path text policy for clipboard and shell insertion.
+    pub(crate) fn is_safe_path_text(path: &str) -> bool {
+        !path.chars().any(char::is_control)
+            && !jterm_core::review_input::contains_visual_spoofing(path)
+    }
+
     pub fn try_shell_quote_path(path: &str) -> Option<String> {
-        if path.chars().any(char::is_control)
-            || jterm_core::review_input::contains_visual_spoofing(path)
-        {
+        if !is_safe_path_text(path) {
             return None;
         }
         if path.is_empty() {

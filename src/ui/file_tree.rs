@@ -4696,15 +4696,15 @@ impl UiState {
                 return;
             }
 
-            let file_path = entry.path.to_string_lossy();
-            if let Some(snippet) = file_insert_snippet(file_path.as_ref()) {
-                if let Some(pane) = ui.current_pane_leaf() {
-                    ui.insert_review_text(&pane, &snippet);
+            let snippet = match file_insert_snippet(&entry.path) {
+                Ok(snippet) => snippet,
+                Err(message) => {
+                    ui.toast_overlay.add_toast(adw::Toast::new(message));
+                    return;
                 }
-            } else {
-                log::warn!("refusing to insert a path with unsafe display text");
-                ui.toast_overlay
-                    .add_toast(adw::Toast::new("Path contains hidden or control text"));
+            };
+            if let Some(pane) = ui.current_pane_leaf() {
+                ui.insert_review_text(&pane, &snippet);
             }
         });
 
@@ -5234,20 +5234,12 @@ impl UiState {
                     ) {
                         return;
                     }
-                    let mut texts = Vec::with_capacity(entries.len());
-                    for entry in entries.iter() {
-                        match copy_path_payload(&entry.path) {
-                            Some(text) => texts.push(text),
-                            None => {
-                                log::warn!("refusing to copy a path with unsafe display text");
-                                ui.toast_overlay.add_toast(adw::Toast::new(
-                                    "A path contains hidden or control text",
-                                ));
-                                return;
-                            }
+                    match copy_path_payload(&entries) {
+                        Ok(text) => ui.window.clipboard().set_text(&text),
+                        Err(message) => {
+                            ui.toast_overlay.add_toast(adw::Toast::new(message));
                         }
                     }
-                    ui.window.clipboard().set_text(&texts.join("\n"));
                 });
             }
             vbox.append(&item);
@@ -6288,18 +6280,32 @@ fn display_path(path: &Path) -> String {
     safe_file_label(&path.to_string_lossy())
 }
 
-/// Shell-quoted path plus the trailing space that separates it from whatever
-/// the user types next. Obviously safe paths stay unquoted for readability.
-fn file_insert_snippet(path: &str) -> Option<String> {
-    crate::process::try_shell_quote_path(path).map(|path| format!("{path} "))
+/// A lossy display label can name a different file. Only text destinations
+/// require UTF-8. Filesystem operations keep the original PathBuf.
+fn utf8_path_text(path: &Path) -> Result<&str, &'static str> {
+    path.to_str()
+        .ok_or("Cannot use this path as text because it contains invalid UTF-8")
 }
 
-/// The clipboard payload for Copy Path: the full path text as-is, or `None`
-/// when the path carries hidden or control text — the same refusal as file
-/// activation, so neither path text channel can smuggle spoofing out.
-fn copy_path_payload(path: &Path) -> Option<String> {
-    let text = path.to_string_lossy();
-    crate::process::try_shell_quote_path(text.as_ref()).map(|_| text.into_owned())
+fn file_insert_snippet(path: &Path) -> Result<String, &'static str> {
+    let mut quoted = crate::process::try_shell_quote_path(utf8_path_text(path)?)
+        .ok_or("Path contains hidden or control text")?;
+    quoted.push(' ');
+    Ok(quoted)
+}
+
+/// Borrow the original paths until every entry passes validation. A rejected
+/// multi-selection leaves the previous clipboard intact.
+fn copy_path_payload(entries: &[FileEntry]) -> Result<String, &'static str> {
+    let mut paths = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let text = utf8_path_text(&entry.path)?;
+        if !crate::process::is_safe_path_text(text) {
+            return Err("Path contains hidden or control text");
+        }
+        paths.push(text);
+    }
+    Ok(paths.join("\n"))
 }
 
 #[cfg(test)]
@@ -7583,15 +7589,15 @@ mod tests {
     #[test]
     fn inserted_snippets_quote_unsafe_paths_and_keep_safe_paths_readable() {
         assert_eq!(
-            file_insert_snippet("a'b c").as_deref(),
-            Some("'a'\"'\"'b c' ")
+            file_insert_snippet(Path::new("a'b c")).as_deref(),
+            Ok("'a'\"'\"'b c' ")
         );
         assert_eq!(
-            file_insert_snippet("/home/u/notes.txt").as_deref(),
-            Some("/home/u/notes.txt ")
+            file_insert_snippet(Path::new("/home/u/notes.txt")).as_deref(),
+            Ok("/home/u/notes.txt ")
         );
-        assert_eq!(file_insert_snippet("left\nright"), None);
-        assert_eq!(file_insert_snippet("left\u{202e}right"), None);
+        assert!(file_insert_snippet(Path::new("left\nright")).is_err());
+        assert!(file_insert_snippet(Path::new("left\u{202e}right")).is_err());
     }
 
     #[test]
@@ -7773,19 +7779,54 @@ mod tests {
 
     #[test]
     fn copy_path_payload_keeps_safe_paths_and_refuses_unsafe_ones() {
+        let first = test_entry("/home/u/notes.txt", false);
+        let second = test_entry("/data/a'b c", true);
         assert_eq!(
-            copy_path_payload(Path::new("/home/u/notes.txt")).as_deref(),
-            Some("/home/u/notes.txt")
+            copy_path_payload(std::slice::from_ref(&first)).as_deref(),
+            Ok("/home/u/notes.txt")
         );
         assert_eq!(
-            copy_path_payload(Path::new("/data/a'b c")).as_deref(),
-            Some("/data/a'b c")
+            copy_path_payload(std::slice::from_ref(&second)).as_deref(),
+            Ok("/data/a'b c")
         );
-        assert_eq!(copy_path_payload(Path::new("/data/left\nright")), None);
         assert_eq!(
-            copy_path_payload(Path::new("/data/left\u{202e}right")),
-            None
+            copy_path_payload(&[second, first]).as_deref(),
+            Ok("/data/a'b c\n/home/u/notes.txt")
         );
+        for path in [
+            "/data/left\nright",
+            "/data/left\u{202e}right",
+            "/data/a\u{200b}b",
+        ] {
+            let reason = file_insert_snippet(Path::new(path)).unwrap_err();
+            assert_eq!(copy_path_payload(&[test_entry(path, false)]), Err(reason));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_path_text_rejects_lossy_selection_without_rejecting_literal_replacement_characters() {
+        use std::os::unix::ffi::OsStrExt;
+
+        for bytes in [b"/r/file-\xff".as_slice(), b"/r/dir-\xfe/file.txt"] {
+            let path = Path::new(std::ffi::OsStr::from_bytes(bytes));
+            let spelling = path.to_string_lossy();
+            let valid = test_entry(&spelling, false);
+            let mut invalid = valid.clone();
+            invalid.path = path.to_path_buf();
+            assert_eq!(valid.name, invalid.name);
+            assert_ne!(valid.path, invalid.path);
+            assert_eq!(
+                copy_path_payload(std::slice::from_ref(&valid)).as_deref(),
+                Ok(spelling.as_ref())
+            );
+            assert!(file_insert_snippet(&valid.path)
+                .unwrap()
+                .contains(spelling.as_ref()));
+            let reason = file_insert_snippet(&invalid.path).unwrap_err();
+            assert!(reason.contains("UTF-8"));
+            assert_eq!(copy_path_payload(&[valid, invalid]), Err(reason));
+        }
     }
 
     #[test]
