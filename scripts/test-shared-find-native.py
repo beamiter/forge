@@ -829,19 +829,45 @@ def run_tab_button_activation(binary, root):
             leader = receipt.name.removeprefix('input-')
             return f'tab-find-probe-second-{leader}' in accessible_text(screen)
 
-        first, = wait_for('first terminal starts', receipts)
-        wait_for('first terminal takes focus', lambda: focused_terminal(first))
-        xdotool('key', '--clearmodifiers', 'ctrl+shift+t')
-        second, = wait_for('new tab starts its own PTY', lambda: receipts() - {first})
-        wait_for('new tab takes focus', lambda: focused_terminal(second))
-        expected = b''
-        for key, fresh in [('Return', b'x\r'), ('KP_Enter', b'x\r'), ('space', b'x ')]:
+        def focus_first_button():
             xdotool('key', '--clearmodifiers', 'ctrl+shift+l')
             wait_for('tab filter is focused', lambda: first_named(pid, 'Filter tabs', focused))
             xdotool('key', '--clearmodifiers', 'Tab')
             wait_for('traversal reaches a tab button', lambda: any(
                 node.get_role() == Atspi.Role.TOGGLE_BUTTON and node.get_state_set().contains(focused)
                 for node in application_nodes(pid)))
+
+        first, = wait_for('first terminal starts', receipts)
+        wait_for('first terminal takes focus', lambda: focused_terminal(first))
+        # Reselecting an existing page has no Notebook switch signal to move focus.
+        focus_first_button()
+        xdotool('key', '--clearmodifiers', 'Return')
+        wait_for('current tab takes back focus', lambda: focused_terminal(first))
+        xdotool('key', '--clearmodifiers', 'a')
+        expected = b'a'
+        wait_for('only deliberate input reaches the current PTY', lambda: first.read_bytes() == expected)
+
+        def find_entry():
+            return first_named(pid, 'Find in terminal history', focused)
+
+        xdotool('key', '--clearmodifiers', 'ctrl+shift+f')
+        wait_for('Find opens on the current tab', find_entry)
+        query = 'tab-find-probe-second'
+        type_query(query)
+        wait_for('Find query entered', lambda: find_entry() and accessible_text(find_entry()) == query)
+        focus_first_button()
+        xdotool('key', '--clearmodifiers', 'space')
+        wait_for('current tab restores Find and its query',
+                 lambda: find_entry() and accessible_text(find_entry()) == query)
+        xdotool('key', '--clearmodifiers', 'Escape')
+        wait_for('dismissing Find refocuses the terminal', lambda: focused_terminal(first))
+        assert first.read_bytes() == expected
+
+        xdotool('key', '--clearmodifiers', 'ctrl+shift+t')
+        second, = wait_for('new tab starts its own PTY', lambda: receipts() - {first})
+        wait_for('new tab takes focus', lambda: focused_terminal(second))
+        for key, fresh in [('Return', b'x\r'), ('KP_Enter', b'x\r'), ('space', b'x ')]:
+            focus_first_button()
             # The button transfers focus on press, before X11 starts repeating.
             xdotool('keydown', key)
             try:

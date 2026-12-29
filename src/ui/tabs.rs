@@ -439,7 +439,7 @@ impl UiState {
         keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let ui = self.clone();
         let page_name = page_name.to_string();
-        keys.connect_key_pressed(move |_, keyval, keycode, modifiers| {
+        keys.connect_key_pressed(move |controller, keyval, keycode, modifiers| {
             if is_plain_tab_activation_key(keyval, modifiers) {
                 // Activation moves focus to the PTY on press. Keep repeats
                 // of the activating key out of that terminal until release.
@@ -448,7 +448,23 @@ impl UiState {
                 } else {
                     crate::enter_ownership::claim_pressed();
                 }
+                // Reselecting the current page emits no switch-page signal.
+                // Only hand off focus if activation left it on this button.
+                let current = ui
+                    .notebook
+                    .current_page()
+                    .and_then(|index| ui.notebook.nth_page(Some(index)))
+                    .filter(|page| page.widget_name() == page_name);
                 ui.activate_tab_named(&page_name);
+                if let Some(page) = current.filter(|page| {
+                    page.is_mapped() && controller.widget().is_some_and(|button| button.has_focus())
+                }) {
+                    if ui.search_bar.is_search_mode() {
+                        ui.search_entry.grab_focus();
+                    } else {
+                        ui.focus_terminal_in_page(&page);
+                    }
+                }
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
