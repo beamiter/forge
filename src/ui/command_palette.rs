@@ -1779,6 +1779,9 @@ pub(super) fn palette_controller(
 ) -> (EventControllerKey, FindInput) {
     let keys = EventControllerKey::new();
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    // A modal sheet may receive the press before the window's controller.
+    // Track it here too, so the next focus owner can suppress its repeats.
+    crate::enter_ownership::install_controller(&keys);
     // A compact sheet can select all text and move focus to a result
     // during its first allocation. Finish that handoff before GTK
     // dispatches the next key. Waiting for another tick can lose text
@@ -1828,7 +1831,7 @@ pub(super) fn palette_controller(
     input.bind(filter);
     let keyboard_input = input.clone();
     let filter = filter.clone();
-    keys.connect_key_pressed(move |controller, key, _, state| {
+    keys.connect_key_pressed(move |controller, key, code, state| {
         // The dialog owns this controller; callbacks must not own it back.
         let Some(dialog) = dialog.upgrade() else {
             return false.into();
@@ -1837,11 +1840,18 @@ pub(super) fn palette_controller(
             return false.into();
         }
         if key == Key::Escape || is_toggle(key, state) {
+            crate::enter_ownership::claim_shortcut(code);
             dialog_slot.borrow_mut().take();
             dialog.force_close();
             return true.into();
         }
         if matches!(key, Key::Return | Key::KP_Enter) {
+            // Recall inserts text for review. Never let a held confirmation
+            // submit it after the sheet closes. A programmatic activation
+            // without a physical key has no matching release to wait for.
+            if code != 0 || controller.current_event().is_some() {
+                crate::enter_ownership::claim_pressed();
+            }
             // search-changed is delayed; accept against the text that is
             // visible now, while retaining selection if it has not changed.
             refresh(&filter.text(), PaletteRefresh::Query);
@@ -1849,6 +1859,16 @@ pub(super) fn palette_controller(
                 activate(row.index() as usize);
             }
             return true.into();
+        }
+        if matches!(key, Key::space | Key::KP_Space)
+            && list
+                .root()
+                .and_then(|root| root.focus())
+                .is_some_and(|focus| focus.is_ancestor(&list))
+        {
+            // GTK activates the focused result itself. Leave spaces typed
+            // in the search editor alone, including normal key repeat.
+            crate::enter_ownership::claim_shortcut(code);
         }
         if state & gtk4::accelerator_get_default_mod_mask() == ModifierType::ALT_MASK {
             let page = match key {
@@ -2088,7 +2108,55 @@ mod tests {
             wait_for("closed palette", || window.visible_dialog().is_none());
         }
         check_history_page_keys(&window);
+        check_history_confirmation_keys(&window);
         window.close();
+    }
+
+    fn check_history_confirmation_keys(window: &libadwaita::ApplicationWindow) {
+        use super::*;
+
+        let dialog = unified_palette_dialog(PaletteMode::History);
+        let filter = SearchEntry::new();
+        let list = ListBox::new();
+        let row = gtk4::ListBoxRow::new();
+        list.append(&row);
+        list.select_row(Some(&row));
+        let body = GBox::new(Orientation::Vertical, 0);
+        body.append(&filter);
+        body.append(&list);
+        window.set_content(Some(&body));
+        let recalled = Rc::new(Cell::new(0));
+        let observed = recalled.clone();
+        let (keys, _) = palette_controller(
+            |_, _| false,
+            &list,
+            &dialog,
+            Rc::new(RefCell::new(None)),
+            (&filter, PaletteMode::History),
+            Rc::new(|_, _| {}),
+            Rc::new(move |_| observed.set(observed.get() + 1)),
+        );
+        // A repeat is dispatched to a different controller after dismissal.
+        let terminal = EventControllerKey::new();
+        crate::enter_ownership::install_controller(&terminal);
+        let press = |controller: &EventControllerKey, key: Key, code: u32| {
+            controller.emit_by_name::<bool>("key-pressed", &[&key, &code, &ModifierType::empty()])
+        };
+        crate::enter_ownership::reset_for_test();
+        assert!(filter.grab_focus());
+        assert!(!press(&keys, Key::space, 65));
+        assert!(!press(&terminal, Key::space, 65));
+        assert!(row.grab_focus());
+        assert!(!press(&keys, Key::space, 65)); // GTK handles activation.
+        assert!(press(&terminal, Key::space, 65));
+        for (key, code) in [(Key::Return, 36), (Key::KP_Enter, 104)] {
+            assert!(press(&keys, key, code));
+            assert!(press(&terminal, key, code));
+            assert!(press(&keys, key, code));
+            assert!(!press(&terminal, Key::x, 53));
+        }
+        assert_eq!(recalled.get(), 2);
+        crate::enter_ownership::reset_for_test();
     }
 
     fn check_history_page_keys(window: &libadwaita::ApplicationWindow) {
