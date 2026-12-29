@@ -737,6 +737,17 @@ window.forge-window.reference-shell .reference-inspector .local-preview entry te
 .reference-shell .reference-inspector .local-preview dropdown > button { min-height: 24px; padding: 2px 7px; border-radius: 6px; border: 1px solid #30425f; background: #18263b; color: #d6e1f2; }
 .reference-shell .reference-inspector .local-preview-approval { padding: 10px; border-radius: 8px; background: #1b2433; border: 1px solid #594b2d; }
 .reference-shell .reference-inspector .local-preview-code-frame { border: 1px solid #27374f; border-radius: 8px; background: #0a111d; }
+/* Allow for the overlay's hover border in both the gutter and text. */
+.reference-shell .reference-inspector .local-preview-code-frame textview {
+    padding-bottom: 14px;
+}
+.reference-shell .reference-inspector .local-preview-code-frame scrollbar.horizontal slider {
+    min-width: 24px;
+    min-height: 6px;
+}
+.reference-shell .reference-inspector .local-preview-code-frame scrollbar.horizontal.overlay-indicator:not(.dragging):not(.hovering) slider {
+    min-height: 3px;
+}
 window.forge-window.reference-shell .reference-inspector textview.local-preview-gutter,
 window.forge-window.reference-shell .reference-inspector textview.local-preview-gutter text { background: #0e1726; color: #617594; font-family: "DejaVu Sans Mono", monospace; font-size: 10.5px; }
 .reference-shell .reference-inspector textview.local-preview-gutter { border-right: 1px solid #202f46; }
