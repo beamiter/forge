@@ -2618,7 +2618,11 @@ impl PreviewPanel {
                     let y = self.text.visible_rect().y();
                     let (line, top) = self.text.line_at_y(y);
                     let x = self.text.hadjustment().map_or(0.0, |scroll| scroll.value());
-                    Some((line.line(), x, f64::from(y - top)))
+                    // visible_rect uses integer buffer coordinates, excluding
+                    // the top margin. Restore in adjustment coordinates so
+                    // repeated reloads keep both the margin and subpixel offset.
+                    let scroll_y = self.text.vadjustment().map_or(0.0, |scroll| scroll.value());
+                    Some((line.line(), x, scroll_y - f64::from(top)))
                 } else {
                     None
                 };
@@ -3293,9 +3297,13 @@ mod tests {
             .contains("Showing the last preview"));
         assert_eq!(panel.text.buffer().line_count(), 1601);
         std::fs::write(&path, format!("{source}updated\n")).unwrap();
+        let before_reload = source_scroll.value();
         panel.reload.emit_clicked();
         wait("source reload", &|| {
-            !panel.loading.get() && target_visible()
+            !panel.loading.get()
+                && target_visible()
+                && (source_scroll.value() - before_reload).abs() < 0.01
+                && (gutter.value() - before_reload).abs() < 0.01
         });
         assert_eq!(panel.target.borrow().as_ref().unwrap().path, path);
         assert_eq!(panel.text.buffer().line_count(), 1602);
