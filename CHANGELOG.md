@@ -6,6 +6,15 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Keep all four Quick Select copy buttons within narrow windows by
+  arranging them in two rows. Preserve filter focus and the text
+  selection when the buttons change layout.
+- Keep the reading position stable when reloading updated source text.
+- Reduce peak memory use when paging through large logs, subtitles,
+  JSONL and NDJSON files.
+- Speed up command palette searches by skipping impossible matches.
+  In Files, check surviving selections before scanning the full list
+  after a folder refresh.
 - Speed up repeated host and port filtering in Quick Select.
 - Skip collapsed and filtered-out remote folders during background
   refreshes in Files.
