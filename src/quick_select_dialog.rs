@@ -873,6 +873,37 @@ impl MarkKeys {
     }
 }
 
+// When the buttons reflow inside a floating sheet, Adwaita can briefly
+// unmap the editor and leave focus on the sheet itself. Restore only that
+// transfer, never a focus change to another control or a covering dialog.
+fn preserve_query_focus(query: &gtk::Entry, dialog: &adw::Dialog) {
+    let Some(editor) = query.delegate().and_downcast::<gtk::Text>() else {
+        return;
+    };
+    let focused = Rc::new(Cell::new(false));
+    editor.connect_unmap({
+        let focused = focused.clone();
+        move |text| focused.set(text.is_focus())
+    });
+    let dialog = dialog.downgrade();
+    editor.connect_map(move |text| {
+        if !focused.replace(false) || text.is_focus() {
+            return;
+        }
+        let (Some(root), Some(dialog)) = (text.root(), dialog.upgrade()) else {
+            return;
+        };
+        let current = root
+            .downcast_ref::<adw::ApplicationWindow>()
+            .and_then(|window| window.visible_dialog());
+        if current.as_ref() == Some(&dialog)
+            && root.focus().is_some_and(|focus| text.is_ancestor(&focus))
+        {
+            text.grab_focus_without_selecting();
+        }
+    });
+}
+
 pub(crate) fn present(
     window: &adw::ApplicationWindow,
     owner: &gtk::Widget,
@@ -969,10 +1000,16 @@ pub(crate) fn present(
     copy.add_css_class("suggested-action");
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     actions.set_hexpand(true);
-    actions.append(&json);
-    actions.append(&all);
-    actions.append(&args);
-    actions.append(&copy);
+    // Keep the same buttons and tab order when the compact layout stacks
+    // the two pairs. Even the short labels can overflow a single row.
+    let batch = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    batch.append(&json);
+    batch.append(&all);
+    let paths_and_copy = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    paths_and_copy.append(&args);
+    paths_and_copy.append(&copy);
+    actions.append(&batch);
+    actions.append(&paths_and_copy);
     for (button, shortcut) in [
         (&json, "Shift+Enter"),
         (&all, "Control+Enter"),
@@ -986,7 +1023,7 @@ pub(crate) fn present(
     footer.append(&actions);
     let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
         adw::BreakpointConditionLengthType::MaxWidth,
-        450.0,
+        540.0,
         adw::LengthUnit::Sp,
     ));
     compact.add_setter(
@@ -1001,8 +1038,15 @@ pub(crate) fn present(
     compact_title.add_css_class("heading");
     compact_title.set_justify(gtk::Justification::Center);
     compact.add_setter(&header, "title-widget", Some(&compact_title.to_value()));
-    // Leave room for the wider "Marked" label and both margins at 320 px.
-    compact.add_setter(&actions, "spacing", Some(&2i32.to_value()));
+    compact.add_setter(
+        &actions,
+        "orientation",
+        Some(&gtk::Orientation::Vertical.to_value()),
+    );
+    compact.add_setter(&actions, "spacing", Some(&3i32.to_value()));
+    for pair in [&batch, &paths_and_copy] {
+        compact.add_setter(pair, "homogeneous", Some(&true.to_value()));
+    }
     for margin in ["margin-start", "margin-end"] {
         compact.add_setter(&body, margin, Some(&6i32.to_value()));
     }
@@ -1061,6 +1105,7 @@ pub(crate) fn present(
     let find_input = crate::find_input::FindInput::default();
     find_input.bind(&query);
     let restore_query = crate::find_input::preserve_query_selection(&query);
+    preserve_query_focus(&query, &dialog);
     let filters = filters::menu(&query, &find_input);
     header.pack_start(&filters);
     let mark_matches = gtk::Button::builder()

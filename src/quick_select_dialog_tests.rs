@@ -723,13 +723,21 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         .filter_map(|widget| widget.downcast_ref::<gtk::Label>())
         .find(|label| label.accessible_role() == gtk::AccessibleRole::Status)
         .expect("Quick Select status");
-    let check_layout = || {
+    let check_layout = |compact: bool| {
         wait_for("result area and actions fit", || {
             let Some(status_bounds) = status_line.compute_bounds(&window) else {
                 return false;
             };
             let Some(copy_bounds) = copy.compute_bounds(&window) else {
                 return false;
+            };
+            let Some(json_bounds) = json.compute_bounds(&window) else {
+                return false;
+            };
+            let actions_fit = if compact {
+                json_bounds.y() + json_bounds.height() <= copy_bounds.y() + 0.5
+            } else {
+                (json_bounds.y() - copy_bounds.y()).abs() <= 0.5
             };
             let Some(list_bounds) = scroll.compute_bounds(&window) else {
                 return false;
@@ -743,12 +751,14 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
                 && status_bounds.width() > 100.0
                 && status_bounds.y() + status_bounds.height() <= list_bounds.y() + 0.5
                 && list_bounds.height() >= 80.0
+                && actions_fit
+                && json_bounds.height() > 0.0
                 && copy_bounds.height() > 0.0
                 && copy_bounds.height() <= expected as f32 + 2.0
                 && copy_bounds.y() + copy_bounds.height() <= window.height() as f32 + 0.5
         });
     };
-    check_layout();
+    check_layout(false);
     press(Key::F1, ModifierType::CONTROL_MASK);
     wait_for("keyboard guide mapped", || {
         keyboard.popover().is_some_and(|p| p.is_mapped())
@@ -785,11 +795,16 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     // A delayed X11 SelectionClear from the first sheet can otherwise
     // collapse the next selection, even after it has already been mapped.
     text.select_region(5, 12);
-    for (width, height) in [(1000, 610), (320, 410), (1000, 610), (320, 410)] {
+    // The floating sheet has less room for buttons than the outer window
+    // near the breakpoint, even when all four would fit the window itself.
+    for (width, height) in [(1000, 610), (320, 410), (1000, 610), (550, 470), (320, 410)] {
         window.set_default_size(width, height);
         wait_for("remapped query selection", || {
             (window.width() - width).abs() <= 20 && text.is_mapped() && text.is_focus()
         });
+        if width == 550 {
+            check_layout(true);
+        }
         let primary = gtk::glib::MainContext::default()
             .block_on(text.primary_clipboard().read_text_future())
             .unwrap();
@@ -797,7 +812,7 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
         assert_eq!((text.selection_bound(), text.position()), (5, 12));
     }
     text.set_position(-1);
-    check_layout();
+    check_layout(true);
     assert_visible(48);
     press(Key::F1, ModifierType::empty());
     wait_for("compact filter menu", || popup.is_mapped());
