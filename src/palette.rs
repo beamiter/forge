@@ -932,10 +932,23 @@ fn match_score(
     if needle.is_empty() {
         return Some(base);
     }
-    let primary = matcher.fuzzy_match(label, needle);
-    let secondary = detail
-        .and_then(|text| matcher.fuzzy_match(text, needle))
-        .map(|score| score / 2);
+    // Skim expands both strings to char buffers even on misses. Its smart
+    // case comparison folds ASCII only, so every match must also be a byte
+    // subsequence under that fold. Let Skim check case and UTF-8 boundaries
+    // and score surviving candidates, including matches in the detail alone.
+    let score = |text: &str| {
+        let mut bytes = text.bytes();
+        if needle.len() > text.len()
+            || !needle
+                .bytes()
+                .all(|wanted| bytes.any(|byte| byte.eq_ignore_ascii_case(&wanted)))
+        {
+            return None;
+        }
+        matcher.fuzzy_match(text, needle)
+    };
+    let primary = score(label);
+    let secondary = detail.and_then(score).map(|score| score / 2);
     primary
         .max(secondary)
         .map(|score| base.saturating_add(score.saturating_mul(FUZZY_SCORE_WEIGHT)))
@@ -2074,6 +2087,34 @@ mod tests {
             assert!(missing.is_empty());
         }
     }
+
+    #[test]
+    fn palette_prefilter_preserves_skim_scores_and_detail_only_matches() {
+        for needle in [
+            "", "gt", "GT", "gT", "g g", "部署", "Ê", "🚀", "あ", "bogus",
+        ] {
+            let matcher = matcher_for(needle);
+            // "ぁア" includes the bytes of "あ" in order across two scalars.
+            for label in ["", "GIT", "Git Tag", "go get", "部署 🚀", "Être", "ぁア"] {
+                for detail in [None, Some("success · /GIT/部署"), Some("🚀 Go Test")] {
+                    let expected = matcher
+                        .fuzzy_match(label, needle)
+                        .max(
+                            detail
+                                .and_then(|s| matcher.fuzzy_match(s, needle))
+                                .map(|n| n / 2),
+                        )
+                        .map(|n| 42 + n * FUZZY_SCORE_WEIGHT);
+                    assert_eq!(
+                        match_score(&matcher, needle, label, detail, 42),
+                        expected,
+                        "{needle:?} in {label:?} / {detail:?}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn bounded_matcher_preserves_short_query_scores() {
         let original = SkimMatcherV2::default().smart_case();
