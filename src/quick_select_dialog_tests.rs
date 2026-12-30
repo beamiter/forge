@@ -797,17 +797,23 @@ fn filtered_navigation_and_preedit_keep_the_current_row() {
     text.select_region(5, 12);
     // The floating sheet has less room for buttons than the outer window
     // near the breakpoint, even when all four would fit the window itself.
-    for (width, height) in [(1000, 610), (320, 410), (1000, 610), (550, 470), (320, 410)] {
+    for (width, height) in [
+        (1000, 610),
+        (320, 410),
+        (1000, 610),
+        (550, 470),
+        (1000, 610),
+        (550, 470),
+        (320, 410),
+    ] {
         window.set_default_size(width, height);
         wait_for("remapped query selection", || {
             (window.width() - width).abs() <= 20 && text.is_mapped() && text.is_focus()
         });
-        if width == 550 {
-            check_layout(true);
-        }
+        check_layout(width < 1000);
         let primary = gtk::glib::MainContext::default()
             .block_on(text.primary_clipboard().read_text_future())
-            .unwrap();
+            .unwrap_or_else(|error| panic!("PRIMARY after resize to {width}×{height}: {error}"));
         assert_eq!(primary.as_deref(), Some("e:histo"));
         assert_eq!((text.selection_bound(), text.position()), (5, 12));
     }

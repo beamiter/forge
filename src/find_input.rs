@@ -207,22 +207,33 @@ pub(crate) fn preserve_query_selection(
     // even with a review on top. Preserve the original direction.
     let selection = Rc::new(Cell::new(None));
     let provider = Rc::new(RefCell::new(None));
+    let held = Rc::new(RefCell::new(None));
     editor.connect_unmap({
         let selection = selection.clone();
         let provider = provider.clone();
         move |text| {
             if text.is_focus() || text.selection_bounds().is_some() {
                 selection.set(Some((text.selection_bound(), text.position())));
-                *provider.borrow_mut() = text.selection_bounds().and_then(|_| {
-                    let primary = text.primary_clipboard();
-                    let previous = primary.content()?;
-                    let temporary = if text.is_focus() && primary.is_local() {
-                        hold_primary(primary, &previous)
-                    } else {
-                        None
-                    };
-                    Some((previous.downgrade(), temporary))
-                });
+                *provider.borrow_mut() = text
+                    .selection_bounds()
+                    .and_then(|_| text.primary_clipboard().content())
+                    .map(|owner| owner.downgrade());
+            }
+        }
+    });
+    // A breakpoint can hide a still-realized editor for a frame. Replacing
+    // its live PRIMARY provider then would collapse the selection and let
+    // idle cleanup clear it before remap. Only unrealize detaches it.
+    editor.connect_unrealize({
+        let provider = provider.clone();
+        let held = held.clone();
+        move |text| {
+            let Some(owner) = provider.borrow().as_ref().and_then(|weak| weak.upgrade()) else {
+                return;
+            };
+            let primary = text.primary_clipboard();
+            if text.is_focus() && primary.is_local() && primary.content().as_ref() == Some(&owner) {
+                held.replace(hold_primary(primary, &owner));
             }
         }
     });
@@ -251,10 +262,8 @@ pub(crate) fn preserve_query_selection(
         let Some((anchor, caret)) = selection.take() else {
             return;
         };
-        let (previous, temporary) = provider
-            .take()
-            .map(|(owner, hold)| (owner.upgrade(), hold.and_then(|weak| weak.upgrade())))
-            .unwrap_or_default();
+        let previous = provider.take().and_then(|weak| weak.upgrade());
+        let temporary = held.take().and_then(|weak| weak.upgrade());
         // GtkText can keep the old caret's blink tick across unmap.
         // Before forwarding the first edit, let it recheck blinking
         // while unmapped. Collapsing a new selection instead would
