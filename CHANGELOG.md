@@ -6,6 +6,8 @@ All notable user-visible and operational changes are recorded here.
 
 ## Unreleased
 
+- Open the companion inspector with focus on the scrollable report.
+  Opening it no longer selects the first label or replaces the primary selection.
 - Keep all four Quick Select copy buttons within narrow windows by
   arranging them in two rows. Preserve filter focus and the text
   selection when the buttons change layout.

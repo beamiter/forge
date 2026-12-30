@@ -292,9 +292,16 @@ pub(crate) fn present(
     scrolled.set_child(Some(&body));
     toolbar.set_content(Some(&scrolled));
     dialog.set_child(Some(&toolbar));
-    // Start on the scrollable report, not on a selectable label that GTK
-    // would automatically highlight. Arrow/Page keys can inspect the rest.
+    // Opening a bottom sheet can run forward focus traversal after map.
+    // Let the report receive it before its first selectable label can
+    // auto-select the text and replace PRIMARY. Then allow normal tabbing.
+    body.set_can_focus(false);
     scrolled.set_focusable(true);
+    scrolled.connect_has_focus_notify(move |scroll| {
+        if scroll.has_focus() {
+            body.set_can_focus(true);
+        }
+    });
     dialog.set_focus(Some(&scrolled));
     dialog.present(Some(window));
     dialog
@@ -346,6 +353,9 @@ mod tests {
         let care = Rc::new(RefCell::new(CompanionCare::default()));
         let preference = Rc::new(std::cell::Cell::new(None));
         let recorded = preference.clone();
+        let primary = window.primary_clipboard();
+        primary.set_text("previous selection");
+        let original = primary.content().unwrap();
         let dialog = present(
             &window,
             snapshot,
@@ -367,6 +377,19 @@ mod tests {
             dialog.width() > 0,
             "wait for the presented sheet to finish its first allocation"
         );
+        // The sheet takes focus after the first allocation. Check the
+        // actual focus and selection once that traversal has finished.
+        let clock = dialog.frame_clock().unwrap();
+        let frame = clock.frame_counter();
+        let start = std::time::Instant::now();
+        while clock.frame_counter() < frame + 2
+            && start.elapsed() < std::time::Duration::from_secs(3)
+        {
+            window.queue_draw();
+            while main.iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(clock.frame_counter() >= frame + 2);
         let toolbar = dialog
             .child()
             .unwrap()
@@ -383,6 +406,8 @@ mod tests {
             dialog.focus().as_ref(),
             Some(scrolled.upcast_ref::<gtk::Widget>())
         );
+        assert!(scrolled.is_focus());
+        assert_eq!(primary.content().as_ref(), Some(&original));
         assert!(dialog.width() <= window.width());
         fn descendants(widget: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
             out.push(widget.clone());
@@ -394,6 +419,10 @@ mod tests {
         }
         let mut widgets = Vec::new();
         descendants(dialog.upcast_ref(), &mut widgets);
+        assert!(widgets
+            .iter()
+            .filter_map(|widget| widget.downcast_ref::<gtk::Label>())
+            .all(|label| label.selection_bounds().is_none()));
         let story = widgets
             .iter()
             .find_map(|widget| {
@@ -401,6 +430,7 @@ mod tests {
                 (button.label().as_deref() == Some("Tell a story")).then_some(button)
             })
             .expect("story action is reachable in the real inspector");
+        assert!(story.grab_focus());
         story.emit_clicked();
         let first = voice.borrow().last_reply().unwrap();
         story.emit_clicked();
@@ -426,20 +456,6 @@ mod tests {
                 closed.set(true);
             }
         });
-        // Adwaita completes its initial presentation after the first paint.
-        // A close in the map/allocation stack can precede that setup. Observe
-        // two real frames so this tests the shown sheet's normal close path.
-        let clock = dialog.frame_clock().unwrap();
-        let frame = clock.frame_counter();
-        let start = std::time::Instant::now();
-        while clock.frame_counter() < frame + 2
-            && start.elapsed() < std::time::Duration::from_secs(3)
-        {
-            window.queue_draw();
-            while main.iteration(false) {}
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        assert!(clock.frame_counter() >= frame + 2);
         dialog.force_close();
         let start = std::time::Instant::now();
         while dialog.is_mapped() && start.elapsed() < std::time::Duration::from_secs(3) {
