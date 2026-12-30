@@ -227,6 +227,23 @@ fn active_shell_paper(config: &Config) -> Option<gtk4::gdk::RGBA> {
         .then(|| crate::block_view::WallpaperLayer::shell_background(config.background, true))
 }
 
+/// The cursor already guarantees its own row and every row above it.
+/// Output below the cursor can still determine the live card's height.
+fn drawn_row_count(frame: &jterm_engine::frame::CellFrame) -> usize {
+    let minimum = frame.cursor().row + 1;
+    frame
+        .rows()
+        .iter()
+        .enumerate()
+        .skip(minimum)
+        .rfind(|(_, row)| {
+            row.cells
+                .iter()
+                .any(|cell| !cell.is_reflow_trimmable_blank())
+        })
+        .map_or(minimum, |(index, _)| index + 1)
+}
+
 impl SharedActiveTerminal {
     pub(super) fn new(
         config: &Config,
@@ -696,14 +713,9 @@ impl SharedActiveTerminal {
 
     pub(super) fn drawn_rows(&self) -> u16 {
         self.terminal.inspect(|terminal| {
-            terminal.frame().map_or(1, |frame| {
-                let drawn = frame.rows().iter().rposition(|row| {
-                    row.cells
-                        .iter()
-                        .any(|cell| !cell.is_reflow_trimmable_blank())
-                });
-                (1 + drawn.unwrap_or(0).max(frame.cursor().row)) as u16
-            })
+            terminal
+                .frame()
+                .map_or(1, |frame| drawn_row_count(&frame) as u16)
         })
     }
 
@@ -803,6 +815,35 @@ impl SubmissionSurface for SharedActiveTerminal {
     fn suffix_is_empty(&self, _suggestion_rgb: [u8; 3]) -> Option<bool> {
         self.terminal
             .inspect(|terminal| terminal.primary_suffix_is_empty())
+    }
+}
+
+#[test]
+fn drawn_rows_match_full_scan_at_every_cursor_row() {
+    for (output, last) in [
+        ("", 0),
+        ("ascii", 1),
+        ("\x1b[3;1H中", 3),
+        ("\x1b[4;1H👩🏽‍💻", 4),
+        ("\x1b[5;1H\x1b[44m \x1b[0m", 5),
+        ("\x1b[6;1H ", 6),
+    ] {
+        let mut terminal = jterm_engine::terminal::Terminal::new(6, 16).unwrap();
+        terminal.enable_grapheme_clusters();
+        terminal.track_printed_spaces();
+        terminal.feed(output.as_bytes()).unwrap();
+        for row in 1_usize..=6 {
+            terminal.feed(format!("\x1b[{row};1H").as_bytes()).unwrap();
+            let frame = terminal.frame().unwrap();
+            let drawn = frame.rows().iter().rposition(|line| {
+                line.cells
+                    .iter()
+                    .any(|cell| !cell.is_reflow_trimmable_blank())
+            });
+            let previous = 1 + drawn.unwrap_or(0).max(frame.cursor().row);
+            assert_eq!(previous, row.max(last), "{output:?} at row {row}");
+            assert_eq!(drawn_row_count(&frame), previous, "{output:?} at row {row}");
+        }
     }
 }
 
