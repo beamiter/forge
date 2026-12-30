@@ -221,62 +221,88 @@ def table(rows, limit=200):
     raise ValueError("oversized table page")
 
 
-def log_page(text):
+def record_blocks(data):
+    """Decode the bounded snapshot without widening the entire file for one emoji."""
+    import codecs
+
+    decoder = codecs.getincrementaldecoder(record_encoding(data))()
+    # Keep split CRLF together, but preserve every original separator.
+    decoder = io.IncrementalNewlineDecoder(decoder, translate=False)
+    size = 64 * 1024
+    for start in range(0, len(data), size):
+        end = start + size
+        if block := decoder.decode(data[start:end], final=end >= len(data)):
+            yield block
+
+
+def log_page(blocks):
     """Count physical lines in blocks and locate just the two page edges."""
-    if "\0" in text:
-        raise ValueError("binary input")
     per_page = 300
     first = page * per_page
     stop = first + per_page
-    start, end = 0, len(text)
     breaks = re.compile(r"\r\n?|\n")
-    pos = count = 0
-    while pos < len(text):
-        limit = min(len(text), pos + 16384)
-        # Keep CRLF together. Like StringIO(newline=""), preserve the original
-        # separators, including lone CR, and ignore Unicode paragraph breaks.
-        if text.startswith("\r\n", limit - 1):
-            limit += 1
-        total = count + text.count("\n", pos, limit)
-        if text.find("\r", pos, limit) >= 0:
-            total += text.count("\r", pos, limit) - text.count("\r\n", pos, limit)
-        if count < first <= total or count < stop <= total:
-            for n, match in enumerate(breaks.finditer(text, pos, limit), count + 1):
-                if n == first:
-                    start = match.end()
-                if n == stop:
-                    end = match.end()
-                    break
-        count, pos = total, limit
-    if text and not text.endswith(("\r", "\n")):
-        count += 1
+    count = 0
+    parts = []
+    remaining = TEXT_BYTES + 1
+    unterminated = False
+    for text in blocks:
+        if "\0" in text:
+            raise ValueError("binary input")
+        total = count + text.count("\n")
+        if "\r" in text:
+            total += text.count("\r") - text.count("\r\n")
+        if remaining and count < stop and total >= first:
+            start, end = 0, len(text)
+            if count < first or total >= stop:
+                for n, match in enumerate(breaks.finditer(text), count + 1):
+                    if n == first:
+                        start = match.end()
+                    if n == stop:
+                        end = match.end()
+                        break
+            part = text[start:min(end, start + remaining)]
+            parts.append(part)
+            remaining -= len(part)
+        count = total
+        unterminated = not text.endswith(("\r", "\n"))
+    count += unterminated
     pages = max(1, (count + per_page - 1) // per_page)
     check_page(pages)
     span = f" · {first + 1}–{min(stop, count)} / {count}" if pages > 1 else ""
-    return emit(ext.upper() + span, text[start:min(end, start + TEXT_BYTES + 1)], pages)
+    return emit(ext.upper() + span, "".join(parts), pages)
 
 
-def json_lines_page(text):
+def json_lines_page(blocks):
     """Count nonblank LF records, preserving original separators for fallback."""
     per_page = 100
     first = page * per_page
     stop = first + per_page
     rows = []
-    pos = count = 0
-    while pos < len(text):
-        # End each batch at a record boundary. Unlike splitlines(), a literal
-        # LF preserves CR and Unicode separators inside a JSON string.
-        end = text.find("\n", pos + 16384) + 1 or len(text)
-        lines = text[pos:end].split("\n")
+    count = 0
+    pending = []
+    for text in blocks:
+        # Only LF ends a record. Join split records once, even for long lines.
+        lines = text.split("\n")
+        tail = lines.pop()
+        if lines and pending:
+            pending.append(lines[0])
+            lines[0] = "".join(pending)
+            pending.clear()
         size = len(lines) - lines.count("") - sum(map(str.isspace, lines))
         if count < stop and count + size > first:
-            records = (line + "\n" if i < len(lines) - 1 else line
-                       for i, line in enumerate(lines) if line and not line.isspace())
+            records = (line + "\n" for line in lines if line and not line.isspace())
             rows.extend(itertools.islice(records, max(0, first - count), stop - count))
         count += size
         if count > per_page * 10000:
             raise ValueError("too many pages")
-        pos = end
+        # Outside the requested page, one nonblank fragment suffices to
+        # count even a multi-megabyte record. Keep selected records intact.
+        if tail and (first <= count < stop or (not pending and not tail.isspace())):
+            pending.append(tail)
+    if pending and not all(map(str.isspace, pending)):
+        if first <= count < stop:
+            rows.append("".join(pending))
+        count += 1
     pages = max(1, (count + per_page - 1) // per_page)
     check_page(pages)
     span = f" · {first + 1}–{first + len(rows)} / {count}" if pages > 1 else ""
@@ -297,14 +323,14 @@ def json_preview(value):
     return "".join(parts)
 
 
-def delimited_encoding(data):
+def record_encoding(data):
     import codecs
 
     if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return "utf-16"
     if data.isascii():
         return "utf-8"
-    # Determine the encoding of the entire file before interpreting quotes.
+    # Determine the encoding of the entire file before interpreting records.
     # A non-UTF-8 byte in the last row can change how the header is decoded.
     decoder = codecs.getincrementaldecoder("utf-8")()
     try:
@@ -333,7 +359,7 @@ def data_file():
     if ext in ("csv", "tsv", "tab", "psv"):
         # Keep a single bounded snapshot. A full StringIO copy of decoded
         # rows would use four bytes per character even for ASCII exports.
-        stream = io.TextIOWrapper(io.BytesIO(data), encoding=delimited_encoding(data), newline="")
+        stream = io.TextIOWrapper(io.BytesIO(data), encoding=record_encoding(data), newline="")
         del data
         delimiter = "|" if ext == "psv" else "\t"
         if ext == "csv":
@@ -410,6 +436,17 @@ def data_file():
 
         body = table(itertools.chain([project(header)], map(project, rows)), limit=201)
         return emit(ext.upper() + span, body, pages)
+    if ext in ("log", "srt", "vtt", "lrc"):
+        return log_page(record_blocks(data))
+    if ext in ("jsonl", "ndjson"):
+        rows, pages, span = json_lines_page(record_blocks(data))
+        del data
+        try:
+            value = [json.loads(line) for line in rows]
+            body = json_preview(value)
+        except (ValueError, RecursionError):
+            return emit(ext.upper() + span + " · unformatted", "".join(rows), pages)
+        return emit(ext.upper() + span, body, pages)
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         raw = data.decode("utf-16")
     else:
@@ -418,17 +455,6 @@ def data_file():
         except UnicodeDecodeError:
             raw = data.decode("gb18030")
     del data
-    if ext in ("log", "srt", "vtt", "lrc"):
-        return log_page(raw)
-    if ext in ("jsonl", "ndjson"):
-        rows, pages, span = json_lines_page(raw)
-        del raw
-        try:
-            value = [json.loads(line) for line in rows]
-            body = json_preview(value)
-        except (ValueError, RecursionError):
-            return emit(ext.upper() + span + " · unformatted", "".join(rows), pages)
-        return emit(ext.upper() + span, body, pages)
     if ext == "ipynb":
         # Validate every cell before declaring a page missing. Never fall
         # back to raw JSON, which would include outputs and attachments.

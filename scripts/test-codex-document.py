@@ -421,6 +421,20 @@ class Documents(unittest.TestCase):
                 decode("records", "jsonl", data, page)
             self.assertEqual(failure.exception.returncode == 42, missing)
 
+    def test_json_lines_split_long_records_before_and_after_the_page(self):
+        # The only nonblank fragment can occur several blocks from either
+        # edge of a record. A whitespace-only line must not change the page.
+        spaces = " " * 140000
+        first = "1\n" * 99 + spaces + "\u2003\r\n" + spaces + "42" + spaces + "\r\n"
+        last = '"雪🌱"\r\n  {unfinished' + spaces
+        raw = (first + last).encode("gb18030")
+        pages, label, body = decode("records", "jsonl", raw)
+        self.assertEqual((pages, json.loads(body)), (2, [1] * 99 + [42]))
+        self.assertIn("1–100 / 102", label)
+        _, label, body = decode("records", "jsonl", raw, 1)
+        self.assertIn("101–102 / 102 · unformatted", label)
+        self.assertEqual(body, last)
+
     def test_json_formatting_keeps_exact_prefix_and_validates_beyond_it(self):
         value = {"雪": ["雪" * 49] * 3000}
         raw = json.dumps(value, ensure_ascii=False).encode()
@@ -484,6 +498,32 @@ class Documents(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError) as failure:
                 decode("records", "vtt", data, page)
             self.assertEqual(failure.exception.returncode == 42, missing)
+
+    def test_record_blocks_keep_crlf_and_split_characters_across_log_pages(self):
+        for bom, encoding in ((b"\xef\xbb\xbf", "utf-8"), (b"", "gb18030"),
+                              (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+            # Split the page-ending CRLF at 64 KiB and the four-byte
+            # character (or surrogate pair) at the next read boundary.
+            width = len("x".encode(encoding))
+            first = "\n" * 299 + "x" * ((65536 - len(bom)) // width - 300) + "\r\n"
+            last = "y" * (65536 // width - 2) + "🌱尾\r"
+            raw = bom + (first + last).encode(encoding)
+            self.assertEqual(decode("records", "srt", raw), (2, "SRT · 1–300 / 301", first))
+            self.assertEqual(decode("records", "srt", raw, 1), (2, "SRT · 301–301 / 301", last))
+
+    def test_record_pages_check_tail_encoding_before_returning(self):
+        for ext, limit in (("log", 300), ("ndjson", 100)):
+            # The first record also decodes as "é" in UTF-8. The final
+            # record determines the encoding after the first page is full.
+            raw = b'"\xc3\xa9"\n' + (b'"' + b"x" * 700 + b'"\n') * (limit - 1)
+            raw += '"中"'.encode("gb18030")
+            pages, _, body = decode("records", ext, raw)
+            self.assertEqual(pages, 2)
+            self.assertIn('"茅"', body)
+            for page in (0, 2):
+                with self.assertRaises(subprocess.CalledProcessError) as failure:
+                    decode("records", ext, raw + b"\xff", page)
+                self.assertNotEqual(failure.exception.returncode, 42)
 
     def test_archive_pages_reach_late_entries_without_extracting_them(self):
         import tarfile
