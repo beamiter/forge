@@ -267,6 +267,22 @@ fn entries_remain_current(
     false
 }
 
+/// An in-place refresh often preserves the selected rows, even if a splice
+/// moved them. Check only their current filtered positions first. Matching
+/// every distinct target also excludes status rows and retyped replacements.
+fn selection_survived_refresh(
+    before: &[FileEntry],
+    selected_count: u64,
+    rows: impl IntoIterator<Item = (u32, glib::BoxedAnyObject)>,
+) -> bool {
+    if selected_count != before.len() as u64 {
+        return false;
+    }
+    let mut matched = 0;
+    visit_reconciled_selection(before, None, rows, |_| matched += 1);
+    matched == before.len()
+}
+
 /// Resolve all targets in one pass over visible rows. A prior selection
 /// requires the same file/directory kind. Explicit create/rename targets
 /// override it and can be either kind. Status rows can share a real path.
@@ -1911,18 +1927,30 @@ impl FileTreeModel {
         if selected_before.is_empty() && preferred.is_none() {
             return;
         }
-        let visible = (0..self.filter_model.n_items()).filter_map(|position| {
+        let lookup = |position| {
             let row = self
                 .filter_model
                 .item(position)
                 .and_downcast::<TreeListRow>()?;
             Some((position, boxed_entry_from_row(&row)?))
-        });
+        };
+        let selected = self.selection.selection();
+        let count = self.filter_model.n_items();
+        // Dense selections already benefit from the sequential pass. Explicit
+        // create/rename requests must always override the current selection.
+        if preferred.is_none() && selected.size() * 2 < u64::from(count) {
+            if let Some((iter, first)) = gtk4::BitsetIter::init_first(&selected) {
+                let rows = std::iter::once(first).chain(iter).filter_map(lookup);
+                if selection_survived_refresh(selected_before, selected.size(), rows) {
+                    return;
+                }
+            }
+        }
+        let visible = (0..count).filter_map(lookup);
         let desired = gtk4::Bitset::new_empty();
         visit_reconciled_selection(selected_before, preferred, visible, |position| {
             desired.add(position);
         });
-        let selected = self.selection.selection();
         if !selected.equals(&desired) {
             let mask = desired.copy();
             mask.union(&selected);
@@ -8445,6 +8473,26 @@ mod tests {
     }
 
     #[test]
+    fn refresh_checks_only_selected_positions_before_falling_back() {
+        let before = [test_entry("/p/a", false), test_entry("/p/b", true)];
+        let survives = |last: FileEntry| {
+            let rows = [(32, before[1].clone()), (4095, last)]
+                .map(|(position, entry)| (position, glib::BoxedAnyObject::new(entry)));
+            selection_survived_refresh(&before, 2, rows)
+        };
+        assert!(survives(before[0].clone()), "reordered targets survive");
+        assert!(!survives(test_entry("/p/a", true)));
+        assert!(!survives(test_entry("/p/different", false)));
+        assert!(!survives(before[1].clone()));
+        assert!(!survives(FileEntry::directory_status(
+            Path::new("/p/a"),
+            DirectoryRowStatus::Loading,
+        )));
+        let unread = std::iter::once_with(|| panic!("changed count requires reconciliation"));
+        assert!(!selection_survived_refresh(&before, 1, unread));
+    }
+
+    #[test]
     fn refresh_resolves_a_full_selection_in_one_visible_pass() {
         let selected: Vec<_> = (0..MAX_DIRECTORY_ENTRIES)
             .map(|i| test_entry(&format!("/p/{i}"), false))
@@ -9000,6 +9048,24 @@ mod tests {
         assert_eq!(model.filter_model.n_items(), 5);
         model.set_show_hidden(false);
         assert_eq!(model.filter_model.n_items(), 4);
+
+        // A splice can shift a surviving selection without changing its path.
+        assert!(model.selection.select_item(3, true));
+        let selected = model.selected_entries_snapshot();
+        model.root_store.remove(0);
+        assert!(model.selection.is_selected(2));
+        let before = selection_changes.get();
+        model.reconcile_selection(&selected, None);
+        assert_eq!(selection_changes.get(), before);
+        assert!(model.selection.select_item(0, true));
+        model.reconcile_selection(&selected, None);
+        assert!(model.selection.is_selected(2), "same count, wrong path");
+        model.reconcile_selection(&selected, Some(&[PathBuf::from("/r/other.txt")]));
+        assert!(
+            model.selection.is_selected(0),
+            "preferred paths take priority"
+        );
+        assert!(!model.selection.is_selected(2));
     }
 
     fn check_filtered_file_activation_keys(tree: &ListView) {
