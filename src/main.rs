@@ -1999,6 +1999,18 @@ pub fn run() -> glib::ExitCode {
         ui.apply_tab_placement();
         ui.install_tab_bar_pane_drop();
 
+        #[cfg(target_os = "linux")]
+        {
+            let weak = Rc::downgrade(&ui);
+            crate::terminal_remote_gtk::install_tabs(move || {
+                if let Some(job) = crate::terminal_remote_gtk::take_tab() {
+                    job.open_tab(|source, start| {
+                        weak.upgrade().ok_or(crate::terminal_remote::Reply::Gone)?.open_phone_tab(source, start)
+                    });
+                }
+            });
+        }
+
         // Wire "+" button — inherit working directory from current session
         let ui_for_add = ui.clone();
         add_tab_button.connect_clicked(move |_| {

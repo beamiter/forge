@@ -1474,6 +1474,70 @@ impl UiState {
         leaf.grab_focus();
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open_phone_tab(
+        &self,
+        source: &str,
+        start: crate::terminal_remote::wire::Start,
+    ) -> Result<String, crate::terminal_remote::Reply> {
+        use crate::config::TerminalMode;
+        use crate::terminal_remote::{wire::Start, Reply};
+        use crate::terminal_remote_gtk::pane_id;
+        let mode = match start {
+            Start::Shell | Start::Codex | Start::Agy => TerminalMode::Vte,
+            Start::Block => TerminalMode::Block,
+            Start::Unified => TerminalMode::Unified,
+            Start::Chat => TerminalMode::Chat,
+        };
+        if std::env::var_os("FORGE_SAFE_MODE").is_some() || self.window.visible_dialog().is_some() {
+            return Err(Reply::Busy);
+        }
+        let (page, leaf) = (0..self.notebook.n_pages())
+            .find_map(|index| {
+                let page = self.notebook.nth_page(Some(index))?;
+                let leaf = PaneNode::from_widget(&page)?
+                    .leaves()
+                    .into_iter()
+                    .find(|leaf| pane_id(&leaf.root_widget()).as_deref() == Some(source))?;
+                Some((page, leaf))
+            })
+            .ok_or(Reply::Gone)?;
+        if leaf.is_remote() || tab_private_title_cell(&page).is_some_and(|flag| flag.get()) {
+            return Err(Reply::ReadOnly);
+        }
+        let (working_directory, argv_override) = match start {
+            Start::Shell | Start::Block | Start::Unified | Start::Chat => {
+                (leaf.working_directory(), None)
+            }
+            Start::Codex | Start::Agy => {
+                let action = if start == Start::Codex {
+                    Action::OpenCodexCli
+                } else {
+                    Action::OpenAgyCli
+                };
+                let (cwd, argv) =
+                    crate::cli_tab::prepare(action, false, Some(leaf.process_probe().1))
+                        .map_err(|_| Reply::Unavailable)?;
+                (Some(cwd), Some(argv))
+            }
+        };
+        let leaf = self.add_tab_with_argv(TabLaunch {
+            working_directory,
+            tab_name: argv_override
+                .as_deref()
+                .and_then(crate::cli_tab::title)
+                .map(str::to_owned),
+            private_title: false,
+            session_id: None,
+            initial_commands: crate::terminal::InitialCommands::default(),
+            argv_override,
+            remote: None,
+            terminal_mode: mode,
+            task: None,
+        });
+        pane_id(&leaf.root_widget()).ok_or(Reply::Unconfirmed)
+    }
+
     pub(crate) fn add_new_tab(
         &self,
         working_directory: Option<String>,
