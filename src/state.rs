@@ -1054,7 +1054,14 @@ fn widget_hosts_task_terminal(widget: &gtk4::Widget) -> bool {
                 .end_child()
                 .is_some_and(|child| widget_hosts_task_terminal(&child));
     }
-    PaneLeaf::from_widget(widget).is_some_and(|leaf| leaf.task_role().is_some())
+    PaneLeaf::from_widget(widget).is_some_and(|leaf| {
+        // Session managers and mirrors are local, single-use commands.
+        #[cfg(all(forge_shared_terminal, target_os = "linux"))]
+        if matches!(&leaf, PaneLeaf::Shared(view) if view.session_helper) {
+            return true;
+        }
+        leaf.task_role().is_some()
+    })
 }
 
 /// Select which tabs survive snapshot capture when some hold task terminals.

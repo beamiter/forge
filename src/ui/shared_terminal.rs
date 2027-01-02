@@ -331,6 +331,7 @@ pub(crate) struct SharedPane {
     live: Option<SharedTerminal>,
     failure: Option<String>,
     hosted_directory: Option<String>,
+    pub(crate) session_helper: bool,
     detached_focus: Option<gtk4::Button>,
     detached_style: Option<gtk4::CssProvider>,
     clipboard_allowed: Rc<std::cell::Cell<bool>>,
@@ -508,6 +509,7 @@ impl SharedPane {
         hosted_directory: Option<&str>,
         inline_task: bool,
     ) -> Option<Rc<Self>> {
+        let session_helper = crate::shared_session::is_helper(argv);
         let open = |runtime: Rc<RuntimeShell>| {
             let pid = runtime
                 .child_pid()
@@ -527,8 +529,9 @@ impl SharedPane {
                 jterm_core::review_input::safe_inline_display,
                 SharedTerminal::links(),
             )?;
-            #[cfg(target_os = "linux")]
-            crate::terminal_remote_gtk::runtime(crate::terminal_remote::App::Forge, &pane);
+            if !session_helper {
+                crate::terminal_remote_gtk::runtime(crate::terminal_remote::App::Forge, &pane);
+            }
             pane.set_history_row_limit(config.terminal_scrollback_lines as usize);
             SharedTerminal::refresh_clipboard_policy(&pane, config.allow_remote_clipboard_write)
                 .unwrap_or_else(|error| {
@@ -681,6 +684,7 @@ impl SharedPane {
             live,
             failure,
             hosted_directory: hosted_directory.map(str::to_owned),
+            session_helper,
             detached_focus,
             detached_style,
             clipboard_allowed,

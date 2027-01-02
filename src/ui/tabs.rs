@@ -1475,6 +1475,36 @@ impl UiState {
     }
 
     #[cfg(target_os = "linux")]
+    fn shareable_pane(&self, page_name: &str) -> Option<String> {
+        let page = notebook_page_named(&self.notebook, page_name)?;
+        let leaf = PaneNode::from_widget(&page)?.active_leaf()?;
+        if leaf.is_remote() || tab_private_title_cell(&page).is_some_and(|flag| flag.get()) {
+            return None;
+        }
+        #[cfg(forge_shared_terminal)]
+        if let PaneLeaf::Shared(view) = &leaf {
+            if !view.terminal_pane()?.view_is_attached() {
+                return None;
+            }
+        }
+        crate::terminal_remote_gtk::pane_id(&leaf.root_widget())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_shared_session(&self, action: crate::shared_session::Action<'_>) {
+        if std::env::var_os("FORGE_SAFE_MODE").is_some() || self.window.visible_dialog().is_some() {
+            self.toast_overlay.add_toast(adw::Toast::new(
+                "Shared sessions need a regular window with no open dialogs.",
+            ));
+            return;
+        }
+        match action.prepare(std::env::var_os("PATH").as_deref()) {
+            Ok((label, argv)) => self.add_named_tab_with_argv(label, argv),
+            Err(message) => self.toast_overlay.add_toast(adw::Toast::new(message)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn open_phone_tab(
         &self,
         source: &str,
@@ -3200,6 +3230,37 @@ impl UiState {
                     {
                         ui_duplicate_ctx.duplicate_tab(&page);
                     }
+                });
+                vbox.append(&item);
+            }
+
+            #[cfg(target_os = "linux")]
+            {
+                // Capture the clicked tab's selected leaf while opening the
+                // menu. A replaced split must never inherit the user's click.
+                let ui = ui_for_ctx.clone();
+                let page = tab_name_for_ctx.clone();
+                let pane = ui.shareable_pane(&page);
+                let item = make_item("Share / Manage Session…");
+                let popup = popover.clone();
+                item.connect_clicked(move |_| {
+                    popup.popdown();
+                    let Some(pane) = pane.as_ref().filter(|id| ui.shareable_pane(&page).as_ref() == Some(*id)) else {
+                        ui.toast_overlay.add_toast(adw::Toast::new(
+                            "Reopen the menu on a live, non-private local pane with terminal sharing enabled.",
+                        ));
+                        return;
+                    };
+                    ui.open_shared_session(crate::shared_session::Action::Manage(pane));
+                });
+                vbox.append(&item);
+
+                let ui = ui_for_ctx.clone();
+                let item = make_item("Mirror Shared Session");
+                let popup = popover.clone();
+                item.connect_clicked(move |_| {
+                    popup.popdown();
+                    ui.open_shared_session(crate::shared_session::Action::Mirror);
                 });
                 vbox.append(&item);
             }

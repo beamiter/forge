@@ -20,6 +20,8 @@ mod terminal_remote_gtk;
 mod cli_tab;
 mod codex_document;
 mod codex_presentation;
+#[cfg(target_os = "linux")]
+mod shared_session;
 mod tab_filter;
 #[path = "../vendor/tab_scope.rs"]
 #[allow(
