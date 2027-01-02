@@ -3241,7 +3241,7 @@ impl UiState {
                 let ui = ui_for_ctx.clone();
                 let page = tab_name_for_ctx.clone();
                 let pane = ui.shareable_pane(&page);
-                let item = make_item("Share / Manage Session…");
+                let item = make_item("Share to Pool / Manage…");
                 let popup = popover.clone();
                 item.connect_clicked(move |_| {
                     popup.popdown();
@@ -3256,7 +3256,7 @@ impl UiState {
                 vbox.append(&item);
 
                 let ui = ui_for_ctx.clone();
-                let item = make_item("Mirror Shared Session");
+                let item = make_item("Probe Session Pool…");
                 let popup = popover.clone();
                 item.connect_clicked(move |_| {
                     popup.popdown();
